@@ -6,7 +6,7 @@
  */
 import { chromium } from 'playwright-core';
 
-const BASE = process.env.WMS_URL ?? 'http://127.0.0.1:8080';
+const BASE = process.env.WMS_URL ?? 'http://127.0.0.1';
 
 const browser = await chromium.launch({ channel: 'msedge', headless: true });
 const context = await browser.newContext({ viewport: { width: 1600, height: 900 }, locale: 'zh-CN' });

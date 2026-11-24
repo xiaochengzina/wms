@@ -5,7 +5,7 @@
  *
  * 运行：node scripts/e2e-api.mjs
  */
-const BASE = process.env.WMS_URL ?? 'http://127.0.0.1:8080/api';
+const BASE = process.env.WMS_URL ?? 'http://127.0.0.1/api';
 const SN1 = `E2E${Date.now().toString(36).toUpperCase()}A`;
 const SN2 = `E2E${Date.now().toString(36).toUpperCase()}B`;
 

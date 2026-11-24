@@ -32,7 +32,7 @@ if (!process.env.DATABASE_URL || process.env.DATABASE_URL.startsWith('file:')) {
 }
 
 export const config = {
-  port: Number(process.env.PORT ?? 8080),
+  port: Number(process.env.PORT ?? 80),
   host: process.env.HOST ?? '0.0.0.0',
   sessionDays: Number(process.env.SESSION_DAYS ?? 7),
   dbFile,

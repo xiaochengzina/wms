@@ -114,14 +114,16 @@ async function main() {
   }
 
   const hasWeb = fs.existsSync(config.webDist);
+  // 80 端口就不显示 :80 了，地址更干净
+  const hostUrl = (host: string) => (config.port === 80 ? `http://${host}` : `http://${host}:${config.port}`);
   const lines = [
     '',
     '  ╔══════════════════════════════════════════════════════╗',
     '  ║        笔记本电脑仓库管理系统  已启动                ║',
     '  ╚══════════════════════════════════════════════════════╝',
     '',
-    `  本机访问   http://localhost:${config.port}`,
-    ...lanAddresses().map((ip) => `  局域网访问 http://${ip}:${config.port}`),
+    `  本机访问   ${hostUrl('localhost')}`,
+    ...lanAddresses().map((ip) => `  局域网访问 ${hostUrl(ip)}`),
     '',
     `  数据库     ${config.dbFile}`,
     `  前端资源   ${hasWeb ? config.webDist : '未构建（开发模式请访问 http://localhost:5173）'}`,

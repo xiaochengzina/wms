@@ -9,7 +9,7 @@ import { chromium } from 'playwright-core';
 import fs from 'node:fs';
 import path from 'node:path';
 
-const BASE = process.env.WMS_URL ?? 'http://127.0.0.1:8080';
+const BASE = process.env.WMS_URL ?? 'http://127.0.0.1';
 const OUT = path.resolve('.artifacts');
 fs.mkdirSync(OUT, { recursive: true });
 

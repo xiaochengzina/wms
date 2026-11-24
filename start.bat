@@ -29,7 +29,7 @@ if not exist "data\wms.db" (
 
 echo.
 echo 正在启动服务，启动后请勿关闭本窗口...
-echo 局域网内其它电脑请用本机 IP 加端口 8080 访问。
+echo 局域网内其它电脑请用 http://本机IP 访问（端口 80）。
 echo.
 call npm start
 

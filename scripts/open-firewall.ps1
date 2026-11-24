@@ -2,7 +2,7 @@
 # 用法：右键"使用 PowerShell 运行"（需要管理员权限）
 
 $ErrorActionPreference = 'Stop'
-$port = 8080
+$port = 80
 $name = "WMS 仓库管理系统 (TCP $port)"
 
 $isAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
@@ -25,4 +25,4 @@ Write-Host ""
 Write-Host "本机所有 IPv4 地址：" -ForegroundColor Cyan
 Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notlike '127.*' } |
   Select-Object IPAddress, InterfaceAlias | Format-Table -AutoSize
-Write-Host "局域网内其它电脑请访问：http://<上面任一非 169.254 开头的地址>:8080"
+Write-Host "局域网内其它电脑请访问：http://<上面任一非 169.254 开头的地址>"

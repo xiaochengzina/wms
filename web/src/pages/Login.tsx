@@ -72,7 +72,7 @@ export default function Login() {
         </Form>
 
         <Typography.Paragraph type="secondary" style={{ fontSize: 12, textAlign: 'center', marginBottom: 0 }}>
-          局域网内其它电脑请用 <b>http://服务器IP:8080</b> 访问
+          局域网内其它电脑请用 <b>http://服务器IP</b> 访问【端口见服务器启动窗口】
         </Typography.Paragraph>
       </Card>
     </div>
