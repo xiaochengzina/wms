@@ -22,14 +22,20 @@ if (fs.existsSync(envFile)) {
 fs.mkdirSync(DATA_DIR, { recursive: true });
 
 /**
- * 把 DATABASE_URL 固定成绝对路径。
+ * 数据库文件位置。
+ *
+ * 默认固定成 <项目>/data/wms.db 的**绝对路径**。
  * 原因：SQLite 的相对路径在 Prisma CLI 与运行时 client 里的解析基准不同（schema 所在目录 vs 生成目录），
  * 是极常见的数据"丢失"事故来源。这里统一成绝对路径，彻底规避。
+ *
+ * 打包/测试时需要写到别处，可以用环境变量 WMS_DB_FILE 显式指定（绝对路径优先）。
  */
-const dbFile = path.join(DATA_DIR, 'wms.db');
-if (!process.env.DATABASE_URL || process.env.DATABASE_URL.startsWith('file:')) {
-  process.env.DATABASE_URL = `file:${dbFile.replace(/\\/g, '/')}`;
-}
+const dbFile = process.env.WMS_DB_FILE
+  ? path.resolve(process.env.WMS_DB_FILE)
+  : path.join(DATA_DIR, 'wms.db');
+
+fs.mkdirSync(path.dirname(dbFile), { recursive: true });
+process.env.DATABASE_URL = `file:${dbFile.replace(/\\/g, '/')}`;
 
 export const config = {
   port: Number(process.env.PORT ?? 80),

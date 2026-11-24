@@ -342,12 +342,25 @@ D:\WMS
 **打一个发布包**：
 
 ```bash
-npm run release              # 生成 release/wms-0.0.1.zip，约 1.5MB（不含依赖）
-npm run release -- --with-deps   # 连 node_modules 一起打，约 150MB，目标机器可离线
+npm run release                    # 小包，约 1.5MB：源码 + 已构建前端，目标机器自己装 Node
+npm run release -- --with-deps     # 含依赖，约 150MB：可离线，但仍需装 Node
+npm run release -- --green         # 绿色版，约 100MB：零安装，解压即用
 ```
 
-包里包含源码、prisma、scripts、已构建的 `dist`、`start.bat`、`.env.example`、README 和一份**《安装说明.txt》**；
-不包含 `node_modules`、`data`、`backups`、`.env`（这些跟具体机器相关）。
+三个包的区别：
+
+| | 小包 | 含依赖 | **绿色版** |
+|---|---|---|---|
+| 大小 | 1.5 MB | ~150 MB | **~100 MB** |
+| 目标机器要装 Node | 要 | 要 | **不用** |
+| 目标机器要联网 npm install | 要 | 不用 | **不用** |
+| 首次启动要做初始化命令 | 要（`npm run setup`） | 要 | **不用，双击就跑** |
+
+**绿色版做了什么**：把当前跑着的 `node.exe` 复制进 `runtime\`；`node_modules` 里删掉纯前端和开发用的包（antd、react、typescript、vite、prisma CLI 等约 200MB，这些要么已经打进 `dist`，要么只在开发期用）；内置一个建好表、建好管理员账号的空数据库（`data\wms.db`）和一份空库模板（`data\wms-template.db`）。
+
+绿色版里另附 **`重置数据.bat`**：一键把数据库恢复成刚装好的样子（会先把当前库另存为 `wms.db.bak`）。
+
+包内都附带《安装说明.txt》；发版流程：改 `package.json` 的 `version` → `npm run release -- --green` → `git tag v0.0.1 && git push --tags` → 把 zip 传到 Gitee 的「发行版」里。
 
 发版流程：
 

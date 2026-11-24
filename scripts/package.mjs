@@ -1,27 +1,31 @@
 /**
  * 打包发布。
  *
- * 生成 release/wms-<版本>/ 目录和同名 zip：
- *   - 含源码、prisma、scripts、已构建的 dist（前端）
- *   - 不含 node_modules / data / backups / .env（这些跟机器相关）
- *   - 附一份「安装说明.txt」
+ * 三种模式：
+ *   node scripts/package.mjs                 小包（约 1.5MB）：源码 + 已构建前端，目标机器自己 npm install
+ *   node scripts/package.mjs --with-deps     含依赖（约 150MB）：目标机器可离线，但仍需装 Node
+ *   node scripts/package.mjs --green         绿色版（约 80MB）：连 Node 运行时都带上，解压即用、零安装
  *
- * 用法：
- *   node scripts/package.mjs              小包（约 2MB），到目标机器再 npm install
- *   node scripts/package.mjs --with-deps  连 node_modules 一起打（约 150MB），目标机器可离线
+ * 绿色版额外做了三件事：
+ *   1. 把当前跑着的 node.exe 复制进包里的 runtime\ 目录
+ *   2. 精简 node_modules：删掉纯前端/开发用的包（antd、react、typescript、vite…），只留服务端运行需要的
+ *   3. 内置一个已经建好表和管理员账号的空数据库，第一次打开就能登录，不需要任何命令
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, execSync } from 'node:child_process';
 
 const ROOT = process.cwd();
 const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
 const VERSION = pkg.version;
-const WITH_DEPS = process.argv.includes('--with-deps');
+
+const GREEN = process.argv.includes('--green');
+const WITH_DEPS = process.argv.includes('--with-deps') || GREEN;
 
 const RELEASE_DIR = path.join(ROOT, 'release');
-const STAGE = path.join(RELEASE_DIR, `wms-${VERSION}`);
-const ZIP = path.join(RELEASE_DIR, `wms-${VERSION}.zip`);
+const SUFFIX = GREEN ? '-green' : '';
+const STAGE = path.join(RELEASE_DIR, `wms-${VERSION}${SUFFIX}`);
+const ZIP = path.join(RELEASE_DIR, `wms-${VERSION}${SUFFIX}.zip`);
 
 /** 要打进包里的东西 */
 const INCLUDE = [
@@ -35,12 +39,24 @@ const INCLUDE = [
   'package-lock.json',
   'tsconfig.json',
   'vite.config.ts',
-  'start.bat',
   '.env.example',
   'README.md',
 ];
 
 const SKIP_INSIDE = new Set(['node_modules', '.git', 'data', 'backups', '.artifacts', 'release', '.env']);
+
+/**
+ * 绿色版里可以删掉的包：全部是前端（已经打进 dist）或开发期工具，服务端运行时不 import。
+ * 服务端实际只用到：fastify、@fastify/cookie、@fastify/static、@prisma/client、zod、selfsigned。
+ */
+const GREEN_PRUNE = [
+  'antd', '@ant-design', '@rc-component', 'effect', 'react', 'react-dom', 'react-router-dom', 'scheduler',
+  '@tanstack', '@zxing', 'jsbarcode',
+  'typescript', 'playwright-core', 'vite', '@vitejs', '@types', 'concurrently',
+  'prisma', '@prisma/engines', '.cache',
+];
+
+const mb = (bytes) => `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 
 function copyRecursive(src, dest) {
   const stat = fs.statSync(src);
@@ -66,10 +82,26 @@ function dirSize(dir) {
   return total;
 }
 
-const mb = (bytes) => `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+// ---------------------------------------------------------------- 准备一个干净的数据库
+function buildDatabase(targetFile) {
+  const tmp = path.join(RELEASE_DIR, '.tmp-db');
+  fs.rmSync(tmp, { recursive: true, force: true });
+  fs.mkdirSync(tmp, { recursive: true });
+  const url = `file:${path.join(tmp, 'wms.db').replace(/\\/g, '/')}`;
+  // DATABASE_URL 给 prisma CLI 用；WMS_DB_FILE 给 seed.ts 用（它会经过 env.ts，那里以 WMS_DB_FILE 为准）
+  const env = { ...process.env, DATABASE_URL: url, WMS_DB_FILE: path.join(tmp, 'wms.db') };
 
-// ---------------------------------------------------------------- 准备
-console.log(`\n打包 v${VERSION}${WITH_DEPS ? '（含依赖）' : '（不含依赖）'}\n`);
+  console.log('  建表 + 初始化管理员账号…');
+  execSync('npx prisma db push --skip-generate', { cwd: ROOT, env, stdio: 'pipe' });
+  execSync('npx tsx prisma/seed.ts', { cwd: ROOT, env, stdio: 'pipe' });
+
+  fs.mkdirSync(path.dirname(targetFile), { recursive: true });
+  fs.copyFileSync(path.join(tmp, 'wms.db'), targetFile);
+  fs.rmSync(tmp, { recursive: true, force: true });
+}
+
+// ---------------------------------------------------------------- 开始
+console.log(`\n打包 v${VERSION}${GREEN ? '（绿色版 · 零安装）' : WITH_DEPS ? '（含依赖）' : '（不含依赖）'}\n`);
 
 if (!fs.existsSync(path.join(ROOT, 'dist', 'web', 'index.html'))) {
   console.error('dist/web 不存在，先跑 npm run build');
@@ -89,13 +121,136 @@ for (const item of INCLUDE) {
   copyRecursive(src, path.join(STAGE, item));
 }
 
-if (WITH_DEPS) {
-  console.log('  复制 node_modules（较慢）…');
-  copyRecursive(path.join(ROOT, 'node_modules'), path.join(STAGE, 'node_modules'));
+// ---------------------------------------------------------------- 绿色版：Node 运行时 + 精简依赖 + 内置数据库
+if (GREEN) {
+  // 1. Node 运行时（直接用当前跑着的这个 node.exe，版本肯定对）
+  const runtimeDir = path.join(STAGE, 'runtime');
+  fs.mkdirSync(runtimeDir, { recursive: true });
+  fs.copyFileSync(process.execPath, path.join(runtimeDir, 'node.exe'));
+  console.log(`  已内置 Node ${process.version}`);
+
+  // 2. 依赖
+  console.log('  复制依赖（约 1 分钟）…');
+  try {
+    execFileSync(
+      'robocopy',
+      [path.join(ROOT, 'node_modules'), path.join(STAGE, 'node_modules'), '/E', '/MT:8', '/NFL', '/NDL', '/NJH', '/NJS', '/NC', '/NS', '/NP'],
+      { stdio: 'ignore' },
+    );
+  } catch (err) {
+    // robocopy 用 0~7 表示成功（1=有文件被复制），8 以上才是真失败
+    if ((err.status ?? 99) > 7) throw err;
+  }
+  console.log('  精简依赖（删掉纯前端和开发用的包）…');
+  for (const name of GREEN_PRUNE) {
+    for (const target of [path.join(STAGE, 'node_modules', name)]) {
+      if (fs.existsSync(target)) fs.rmSync(target, { recursive: true, force: true });
+    }
+  }
+  for (const entry of fs.readdirSync(path.join(STAGE, 'node_modules'))) {
+    if (entry.startsWith('rc-')) fs.rmSync(path.join(STAGE, 'node_modules', entry), { recursive: true, force: true });
+  }
+
+  // 3. 内置数据库（建好表 + 管理员账号，业务数据为空）
+  buildDatabase(path.join(STAGE, 'data', 'wms.db'));
+  fs.copyFileSync(path.join(STAGE, 'data', 'wms.db'), path.join(STAGE, 'data', 'wms-template.db'));
+
+  // 4. 启动脚本：用包里的 node，而不是系统的
+  fs.writeFileSync(
+    path.join(STAGE, 'start.bat'),
+    [
+      '@echo off',
+      'chcp 65001 >nul',
+      'cd /d "%~dp0"',
+      'title 笔记本仓库管理系统  v' + VERSION,
+      'if not exist "runtime\\node.exe" (',
+      '  echo [错误] 找不到 runtime\\node.exe，包可能解压不完整。',
+      '  pause',
+      '  exit /b 1',
+      ')',
+      'if not exist "data\\wms.db" (',
+      '  echo [提示] 没有数据库，正在用模板重建一份空库…',
+      '  copy /y "data\\wms-template.db" "data\\wms.db" >nul',
+      ')',
+      '"%~dp0runtime\\node.exe" "%~dp0node_modules\\tsx\\dist\\cli.mjs" "%~dp0src\\server\\index.ts"',
+      'echo.',
+      'echo 服务已停止。按任意键关闭窗口。',
+      'pause >nul',
+      '',
+    ].join('\r\n'),
+    'utf8',
+  );
+
+  fs.writeFileSync(
+    path.join(STAGE, '重置数据.bat'),
+    [
+      '@echo off',
+      'chcp 65001 >nul',
+      'cd /d "%~dp0"',
+      'echo 这会把数据库恢复成刚装好的样子（账号 admin/123456，业务数据清空）。',
+      'echo 如果只是想清空业务数据、保留自己建的账号，请改用「系统设置」里的备份/或在系统内操作。',
+      'echo.',
+      'set /p ok=确定要继续吗？输入 y 回车：',
+      'if /i not "%ok%"=="y" ( echo 已取消。& pause & exit /b 0 )',
+      'if exist "data\\wms.db" copy /y "data\\wms.db" "data\\wms.db.bak" >nul',
+      'copy /y "data\\wms-template.db" "data\\wms.db" >nul',
+      'del /q "data\\wms.db-wal" "data\\wms.db-shm" 2>nul',
+      'echo 已重置。原数据库备份为 data\\wms.db.bak',
+      'pause',
+      '',
+    ].join('\r\n'),
+    'utf8',
+  );
 }
 
 // ---------------------------------------------------------------- 安装说明
-const readme = `笔记本电脑仓库管理系统  v${VERSION}
+const readme = GREEN
+  ? `笔记本电脑仓库管理系统 v${VERSION} —— 绿色版（零安装）
+${'='.repeat(46)}
+
+这个版本**不用装任何东西**：Node 运行时、依赖、数据库都在包里。
+
+【一、开始用（三步）】
+  1. 把整个文件夹解压到比如 D:\\WMS
+     （路径建议用英文，别放桌面或压缩包里直接双击）
+  2. 双击 start.bat
+  3. 窗口里会显示访问地址，浏览器打开：
+       本机访问   http://localhost
+       局域网访问 http://192.168.x.x
+     手机扫码头：https://192.168.x.x（首次提示证书不受信任，点「继续访问」）
+
+  默认账号 admin / 123456，登录后请立刻在右上角改密码。
+
+【二、让其它电脑和手机能访问】
+  用管理员 PowerShell 运行：scripts\\open-firewall.ps1
+  （放行 80 和 443 端口，只需做一次）
+
+【三、开机自动启动】
+  浏览器里「系统设置 → 开机自动启动」点一下即可（不需要管理员权限）。
+
+【四、备份】
+  「系统设置」里默认已开启自动备份（每天一次，保留 30 份），备份在 backups\\ 目录。
+  恢复：停服务 → 把备份文件复制成 data\\wms.db（删掉 data\\wms.db-wal 和 wms.db-shm）→ 启动。
+
+【五、想恢复成刚装好的样子】
+  双击 重置数据.bat（会把当前数据库另存为 data\\wms.db.bak，再套用模板）。
+
+【六、这个包里有什么】
+  runtime\\node.exe        这就是 Node 运行时（88MB），系统里不用装
+  node_modules\\           运行依赖（已删掉前端构建用的包）
+  dist\\web\\               已经构建好的网页
+  data\\wms.db              数据库（已建好表和管理员账号）
+  data\\wms-template.db     空库模板，重置时用
+  src\\ prisma\\ scripts\\   源码和脚本（想改代码的话）
+
+【七、注意】
+  - 不要把这个文件夹放在网盘同步目录里（数据库文件被同步会损坏）
+  - 不要在两个地方同时启动同一份数据（会锁库）
+  - 想改端口：新建 .env 文件，写一行 PORT=8080（参考 .env.example）
+
+版本：v${VERSION}
+`
+  : `笔记本电脑仓库管理系统  v${VERSION}
 ${'='.repeat(40)}
 
 【一、准备】
@@ -146,8 +301,13 @@ ${WITH_DEPS ? '    npm run setup' : '    npm install\n    npm run build\n    npm
 `;
 fs.writeFileSync(path.join(STAGE, '安装说明.txt'), readme, 'utf8');
 
+// 非绿色版用仓库里的 start.bat
+if (!GREEN) {
+  fs.copyFileSync(path.join(ROOT, 'start.bat'), path.join(STAGE, 'start.bat'));
+}
+
 // ---------------------------------------------------------------- 压缩
-console.log('  压缩中…');
+console.log('  压缩中（绿色版比较慢，请稍等）…');
 const stageSize = dirSize(STAGE);
 execFileSync(
   'powershell.exe',
@@ -155,7 +315,6 @@ execFileSync(
     '-NoProfile',
     '-NonInteractive',
     '-Command',
-    // 压缩整个文件夹（而不是里面的内容），解压后就是 wms-<版本>/ 一层目录
     `Compress-Archive -Path '${STAGE}' -DestinationPath '${ZIP}' -CompressionLevel Optimal -Force`,
   ],
   { stdio: 'inherit' },
@@ -166,6 +325,6 @@ console.log('');
 console.log(`  目录   ${path.relative(ROOT, STAGE)}  （${mb(stageSize)}）`);
 console.log(`  压缩包 ${path.relative(ROOT, ZIP)}  （${mb(zipSize)}）`);
 console.log('');
-console.log(`  含：${INCLUDE.join('、')}${WITH_DEPS ? '、node_modules' : ''}`);
+console.log(`  含：${INCLUDE.join('、')}${WITH_DEPS ? '、node_modules' : ''}${GREEN ? '、runtime/node.exe、data/wms.db' : ''}`);
 console.log(`  不含：data、backups、.env${WITH_DEPS ? '' : '、node_modules'}`);
 console.log('');
