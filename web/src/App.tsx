@@ -23,6 +23,7 @@ import {
 import { useAuth } from './auth';
 import { api } from './api';
 import { useIsMobile } from './hooks/useIsMobile';
+import { useVersion } from './version';
 import Login from './pages/Login';
 import Screen from './pages/Screen';
 import Inbound from './pages/Inbound';
@@ -76,6 +77,7 @@ function Shell() {
   const [pwdOpen, setPwdOpen] = useState(false);
   const [pwdForm] = Form.useForm();
   const isMobile = useIsMobile();
+  const version = useVersion();
 
   const items = useMemo(() => {
     const daily = DAILY.filter((n) => can(n.perm)).map((n) => ({ key: n.key, icon: n.icon, label: n.label }));
@@ -135,9 +137,32 @@ function Shell() {
   return (
     <Layout style={{ minHeight: '100vh' }}>
       {!isMobile && (
-        <Sider collapsible collapsed={collapsed} trigger={null} width={200} theme="dark">
-          {logoNode(collapsed)}
-          {menuNode}
+        <Sider
+          collapsible
+          collapsed={collapsed}
+          trigger={null}
+          width={200}
+          theme="dark"
+          // 固定在视口高度：菜单长了内部滚动，版本号始终贴在左下角
+          style={{ position: 'sticky', top: 0, height: '100vh', overflow: 'hidden' }}
+        >
+          <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+            {logoNode(collapsed)}
+            <div style={{ flex: 1, overflowY: 'auto' }}>{menuNode}</div>
+            <div
+              style={{
+                padding: '10px 16px',
+                color: 'rgba(255,255,255,0.38)',
+                fontSize: 12,
+                textAlign: collapsed ? 'center' : 'left',
+                borderTop: '1px solid rgba(255,255,255,0.08)',
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+              }}
+            >
+              {version ? `v${version}` : ''}
+            </div>
+          </div>
         </Sider>
       )}
 
@@ -151,8 +176,20 @@ function Shell() {
           closable={false}
           styles={{ body: { padding: 0, background: '#001529' } }}
         >
-          {logoNode(false)}
-          {menuNode}
+          <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+            {logoNode(false)}
+            <div style={{ flex: 1, overflowY: 'auto' }}>{menuNode}</div>
+            <div
+              style={{
+                padding: '10px 16px',
+                color: 'rgba(255,255,255,0.38)',
+                fontSize: 12,
+                borderTop: '1px solid rgba(255,255,255,0.08)',
+              }}
+            >
+              {version ? `v${version}` : ''}
+            </div>
+          </div>
         </Drawer>
       )}
 

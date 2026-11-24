@@ -11,6 +11,7 @@ import {
 } from '@ant-design/icons';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, fmtDateTime } from '../api';
+import { useVersion } from '../version';
 
 interface BackupFile {
   name: string;
@@ -52,6 +53,7 @@ const sizeText = (bytes: number) =>
 export default function Settings() {
   const { message, modal } = AntApp.useApp();
   const qc = useQueryClient();
+  const version = useVersion();
 
   const [draft, setDraft] = useState<BackupSettings | null>(null);
   const [saving, setSaving] = useState(false);
@@ -279,6 +281,22 @@ export default function Settings() {
                 原理：在<b>当前用户</b>的「启动」文件夹里放一个{' '}
                 <code>{autostart.data?.taskName ?? 'WMS-Laptop.bat'}</code>，登录 Windows 时系统会自动执行它。
                 这个操作不需要管理员权限；但如果需要「开机即启、不用登录」，就得改成 Windows 服务（需要管理员）。
+              </Typography.Text>
+            </Space>
+          </Card>
+
+          <Card size="small" title="关于" style={{ marginTop: 16 }}>
+            <Space direction="vertical" size={8} style={{ width: '100%' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span style={{ color: '#888' }}>版本</span>
+                <b style={{ fontFamily: 'Consolas, monospace' }}>{version ? `v${version}` : '-'}</b>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span style={{ color: '#888' }}>数据库</span>
+                <span>SQLite（单文件 data/wms.db）</span>
+              </div>
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                遇到问题时把这个版本号一起发出来，方便定位。
               </Typography.Text>
             </Space>
           </Card>

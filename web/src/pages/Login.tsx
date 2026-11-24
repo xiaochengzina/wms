@@ -2,11 +2,13 @@ import { useState } from 'react';
 import { Button, Card, Form, Input, Typography, App as AntApp } from 'antd';
 import { LaptopOutlined, LockOutlined, UserOutlined } from '@ant-design/icons';
 import { useAuth } from '../auth';
+import { useVersion } from '../version';
 
 export default function Login() {
   const { login } = useAuth();
   const { message } = AntApp.useApp();
   const [loading, setLoading] = useState(false);
+  const version = useVersion();
 
   const onFinish = async (values: { username: string; password: string }) => {
     setLoading(true);
@@ -75,6 +77,23 @@ export default function Login() {
           局域网内其它电脑请用 <b>http://服务器IP</b> 访问【端口见服务器启动窗口】
         </Typography.Paragraph>
       </Card>
+
+      {version && (
+        <div
+          style={{
+            position: 'fixed',
+            bottom: 16,
+            left: 0,
+            right: 0,
+            textAlign: 'center',
+            color: 'rgba(255,255,255,0.45)',
+            fontSize: 12,
+            letterSpacing: 0.5,
+          }}
+        >
+          v{version}
+        </div>
+      )}
     </div>
   );
 }

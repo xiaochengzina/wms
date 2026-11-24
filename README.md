@@ -330,22 +330,56 @@ D:\WMS
 
 ---
 
-## 九、开发与自检
+## 九、版本与发版
+
+**当前版本：v0.0.1**。版本号只在 `package.json` 的 `version` 里写一次，服务端启动时读它，前端通过 `/api/health` 拿，所以三处永远一致：
+
+- 页面左下角（侧边栏底部）
+- 登录页底部
+- 「系统设置 → 关于」
+- 服务端启动窗口顶部横幅 + `GET /api/health` 返回的 `version` 字段
+
+**打一个发布包**：
+
+```bash
+npm run release              # 生成 release/wms-0.0.1.zip，约 1.5MB（不含依赖）
+npm run release -- --with-deps   # 连 node_modules 一起打，约 150MB，目标机器可离线
+```
+
+包里包含源码、prisma、scripts、已构建的 `dist`、`start.bat`、`.env.example`、README 和一份**《安装说明.txt》**；
+不包含 `node_modules`、`data`、`backups`、`.env`（这些跟具体机器相关）。
+
+发版流程：
+
+1. 改 `package.json` 的 `version`
+2. `npm run release`
+3. 提交并打标签：`git tag v0.0.1 && git push --tags`
+4. 把 `release/wms-0.0.1.zip` 传到 Gitee 的「发行版」里，或直接拷给要部署的机器
+
+目标机器上的安装步骤写在包内的《安装说明.txt》里，核心就三步：`npm install` → `npm run build` → `npm run setup`，然后双击 `start.bat`。
+
+---
+
+## 十、开发与自检
 
 ```bash
 npm run dev         # 开发模式（后端 80 + 前端 5173 热更新）
 npm run typecheck   # 全量类型检查
 npm run build       # 构建前端
-npm run test:api    # 接口回归 78 项（防重、撤销、归还、盘点、对账、粘贴入库、库位移动）
+npm run test:api    # 接口回归 96 项（防重、撤销、归还、盘点、对账、粘贴入库、库位移动、备份）
 npm run test:ui     # 界面自检：真实浏览器走一遍并截图
 npm run test:label  # 标签打印自检：尺寸、条码、是否只出一页
+npm run test:label-shot # 标签版式自检：真入库一次，放大截图并核对 8 项内容与尺寸
 npm run test:mobile # 手机端自检：390×844 视口逐页检查横向溢出与报错
+npm run test:camera # 相机自检：https 能出画面、http 有提示
+npm run test:qr     # 扫码端到端：12 个二维码喂给假摄像头，验证全部识别
+npm run test:bench  # 扫码性能基准：对比新旧解码配置的每帧耗时
 npx tsx scripts/parser-check.ts   # 只测 Excel 行解析规则（28 项）
 ```
 
 ---
 
-## 十、常见问题
+## 十一、常见问题
 
 **双击 start.bat 闪退**
 在该目录打开 PowerShell 执行 `npm start`，把红字发出来。最常见是 80 端口被占用（比如 IIS、迅雷之类），改 `.env` 里的 `PORT` 即可。
@@ -377,7 +411,7 @@ npx tsx -e "import{PrismaClient}from'@prisma/client';import{hashPassword}from'./
 
 ---
 
-## 十一、改代码时必须守住的底线
+## 十二、改代码时必须守住的底线
 
 1. **序列号 = 单件实物**，出库必须落到具体 SN，不能只减数量。
 2. **流水是唯一真相**：`StockLedger` 只追加不修改，`StockBalance` 只是缓存，随时能用 `/stock/verify` 重算验证。

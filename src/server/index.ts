@@ -20,6 +20,7 @@ import stocktakeRoutes from './routes/stocktakes.js';
 import systemRoutes from './routes/system.js';
 import { startBackupScheduler } from './services/backup.js';
 import { ensureCertificate } from './services/https.js';
+import { APP_VERSION } from './version.js';
 import userRoutes from './routes/users.js';
 import auditRoutes from './routes/audit.js';
 import dashboardRoutes from './routes/dashboard.js';
@@ -85,7 +86,7 @@ export function buildApp(opts: { https?: { key: string; cert: string } } = {}) {
   app.register(auditRoutes, { prefix: '/api/audit' });
   app.register(dashboardRoutes, { prefix: '/api/dashboard' });
 
-  app.get('/api/health', async () => ({ ok: true, time: new Date().toISOString() }));
+  app.get('/api/health', async () => ({ ok: true, version: APP_VERSION, time: new Date().toISOString() }));
 
   app.setNotFoundHandler((req, reply) => {
     if (req.url.startsWith('/api/')) {
@@ -117,6 +118,26 @@ function lanAddresses(): string[] {
     }
   }
   return out;
+}
+
+// ---------------------------------------------------------------- 启动横幅
+const BOX_WIDTH = 54;
+
+/** 中文占两个字符宽，按显示宽度算才能在终端里对齐 */
+function displayWidth(s: string): number {
+  let w = 0;
+  for (const ch of s) {
+    w += /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe4f\uff00-\uff60\uffe0-\uffe6]/.test(ch)
+      ? 2
+      : 1;
+  }
+  return w;
+}
+
+function boxLine(text: string): string {
+  const pad = Math.max(0, BOX_WIDTH - displayWidth(text));
+  const left = Math.floor(pad / 2);
+  return `  ║${' '.repeat(left)}${text}${' '.repeat(pad - left)}║`;
 }
 
 async function main() {
@@ -155,9 +176,10 @@ async function main() {
 
   const lines = [
     '',
-    '  ╔══════════════════════════════════════════════════════╗',
-    '  ║        笔记本电脑仓库管理系统  已启动                ║',
-    '  ╚══════════════════════════════════════════════════════╝',
+    `  ╔${'═'.repeat(BOX_WIDTH)}╗`,
+    boxLine('笔记本电脑仓库管理系统'),
+    boxLine(`版本 v${APP_VERSION}`),
+    `  ╚${'═'.repeat(BOX_WIDTH)}╝`,
     '',
     `  本机访问   ${u('http', 'localhost', config.port)}`,
     ...lanAddresses().map((ip) => `  局域网访问 ${u('http', ip, config.port)}`),
@@ -169,6 +191,7 @@ async function main() {
         ]
       : []),
     '',
+    `  版本       v${APP_VERSION}`,
     `  数据库     ${config.dbFile}`,
     `  前端资源   ${hasWeb ? config.webDist : '未构建（开发模式请访问 http://localhost:5173）'}`,
     '',

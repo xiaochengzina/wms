@@ -1,25 +1,21 @@
-# 依赖
+# 渚濊禆
 node_modules/
 
-# 构建产物（npm run build 生成）
-dist/
+# 鏋勫缓浜х墿锛坣pm run build 鐢熸垚锛?dist/
 
-# 本机数据库与备份 —— 业务数据，绝对不进仓库
-data/
+# 鏈満鏁版嵁搴撲笌澶囦唤 鈥斺€?涓氬姟鏁版嵁锛岀粷瀵逛笉杩涗粨搴?data/
 backups/
 
-# 自检脚本产生的截图和日志
+# 鑷鑴氭湰浜х敓鐨勬埅鍥惧拰鏃ュ織
 .artifacts/
 
-# 本机环境变量（参考 .env.example）
-.env
+# 鏈満鐜鍙橀噺锛堝弬鑰?.env.example锛?.env
 
-# 日志与系统临时文件
-*.log
+# 鏃ュ織涓庣郴缁熶复鏃舵枃浠?*.log
 npm-debug.log*
 .DS_Store
 Thumbs.db
 
-# 编辑器
-.vscode/
+# 缂栬緫鍣?.vscode/
 .idea/
+release/
