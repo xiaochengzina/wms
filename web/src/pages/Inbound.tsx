@@ -180,7 +180,7 @@ export default function Inbound() {
                 <div>
                   <div style={{ fontSize: 15, fontWeight: 600 }}>
                     已入库 · 单据 {result.orderNo}
-                    {result.createdProduct && <Tag color="blue" style={{ marginLeft: 8 }}>自动新建了型号 {result.product.sku}</Tag>}
+                    {result.createdProduct && <Tag color="blue" style={{ marginLeft: 8 }}>新建了型号</Tag>}
                   </div>
                   <div style={{ marginTop: 6, fontSize: 15 }}>
                     请放到库位

@@ -234,11 +234,8 @@ export default function Loans() {
               title: '型号',
               width: 200,
               render: (_, r) => (
-                <div>
-                  <div style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{r.product?.name}</div>
-                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                    {r.product?.sku}
-                  </Typography.Text>
+                <div style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  {r.product?.name}
                 </div>
               ),
             },

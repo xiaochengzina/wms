@@ -179,14 +179,7 @@ export default function Query() {
               {
                 title: '型号',
                 width: 220,
-                render: (_, r) => (
-                  <div>
-                    <div>{r.product?.name}</div>
-                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                      {r.product?.sku}
-                    </Typography.Text>
-                  </div>
-                ),
+                render: (_, r) => <div>{r.product?.name}</div>,
               },
               { title: 'CPU', width: 130, render: (_, r) => r.product?.cpu || '-' },
               { title: '显卡', width: 100, render: (_, r) => r.product?.gpu || '-' },

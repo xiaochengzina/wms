@@ -221,7 +221,7 @@ export default function Screen() {
               width: 80,
               render: (v) => (v === 'IN' ? <Tag color="green">入库</Tag> : <Tag color="orange">出库</Tag>),
             },
-            { title: '商品', render: (_, r: any) => `${r.product?.sku ?? ''} ${r.product?.name ?? ''}` },
+            { title: '商品', render: (_, r: any) => r.product?.name ?? '' },
             { title: '序列号', width: 170, render: (_, r: any) => <span style={{ fontFamily: 'Consolas, monospace' }}>{r.serial?.sn ?? '-'}</span> },
             { title: '单据号', dataIndex: 'bizNo', width: 160 },
           ]}
