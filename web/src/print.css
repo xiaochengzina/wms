@@ -1,0 +1,51 @@
+/* ==========================================================================
+   打印标签专用样式。
+   
+   关键点：打印时其它内容必须 display:none（完全不参与排版），
+   而不是 visibility:hidden。
+   —— 用 visibility 隐藏时，元素仍然占着排版空间，整个页面会被切成十几页，
+      而 position:fixed 的标签会在每一页都画一次，结果就是打出一堆重复标签。
+   
+   所以标签单独挂到 body 下的 #print-root 里，打印时只让它参与排版，
+   文档高度就只有一张标签的高度，必然只有一页。
+   ========================================================================== */
+
+/* 平时不显示，也不占位置 */
+#print-root {
+  display: none;
+}
+
+@media print {
+  html,
+  body {
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #fff !important;
+    height: auto !important;
+    overflow: visible !important;
+  }
+
+  /* 除了打印容器，其它一切都不参与排版 */
+  body > *:not(#print-root) {
+    display: none !important;
+  }
+
+  #print-root {
+    display: block !important;
+    position: static !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  * {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+}
+
+/* 屏幕上的预览：按真实尺寸显示，加个虚线框方便看边界 */
+.serial-label-preview {
+  outline: 1px dashed #d9d9d9;
+  outline-offset: 2px;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
+}

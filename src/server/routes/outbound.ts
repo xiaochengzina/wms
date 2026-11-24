@@ -1,0 +1,243 @@
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import { prisma } from '../db.js';
+import { badRequest, conflict, notFound, nextOrderNo, pageParams, paged, parse } from '../lib/http.js';
+import { currentUser, requirePermission } from '../lib/auth.js';
+import { writeAudit } from '../lib/audit.js';
+import { cancelOutboundOrder, confirmOutboundOrder, parseSnList } from '../services/stock.js';
+import { OUTBOUND_TYPES } from '../../shared/constants.js';
+
+const lineSchema = z.object({
+  productId: z.string().min(1, '请选择商品'),
+  qty: z.number().int().positive('数量必须大于 0'),
+  unitPriceCents: z.number().int().min(0).default(0),
+  snList: z.union([z.array(z.string()), z.string()]).optional().nullable(),
+  remark: z.string().trim().max(300).optional().nullable(),
+});
+
+const orderSchema = z.object({
+  type: z.enum(['SALE', 'LOAN', 'REPAIR', 'SCRAP', 'TRANSFER', 'OTHER']).default('SALE'),
+  partnerId: z.string().optional().nullable(),
+  warehouseId: z.string().min(1, '请选择仓库'),
+  targetWarehouseId: z.string().optional().nullable(),
+  bizDate: z.string().optional().nullable(),
+  dueDate: z.string().optional().nullable(),
+  refNo: z.string().trim().max(60).optional().nullable(),
+  remark: z.string().trim().max(500).optional().nullable(),
+  lines: z.array(lineSchema).min(1, '至少需要一行明细'),
+});
+
+function normalizeLines(lines: z.infer<typeof lineSchema>[], type: string) {
+  const meta = OUTBOUND_TYPES[type];
+  let totalQty = 0;
+  let totalAmount = 0;
+
+  const rows = lines.map((line, idx) => {
+    const sns = parseSnList(line.snList);
+    if (meta?.requireSn && sns.length !== line.qty) {
+      throw badRequest(`第 ${idx + 1} 行：数量 ${line.qty} 与序列号个数 ${sns.length} 不一致`);
+    }
+    totalQty += line.qty;
+    totalAmount += line.qty * line.unitPriceCents;
+    return {
+      productId: line.productId,
+      qty: line.qty,
+      unitPriceCents: line.unitPriceCents,
+      snList: sns.length ? JSON.stringify(sns) : null,
+      remark: line.remark ?? null,
+    };
+  });
+
+  return { rows, totalQty, totalAmount };
+}
+
+async function validateRefs(body: z.infer<typeof orderSchema>) {
+  const warehouse = await prisma.warehouse.findUnique({ where: { id: body.warehouseId } });
+  if (!warehouse) throw badRequest('仓库不存在');
+
+  if (body.type === 'TRANSFER') {
+    if (!body.targetWarehouseId) throw badRequest('调拨出库必须选择目标仓库');
+    if (body.targetWarehouseId === body.warehouseId) throw badRequest('目标仓库不能与调出仓库相同');
+    const target = await prisma.warehouse.findUnique({ where: { id: body.targetWarehouseId } });
+    if (!target) throw badRequest('目标仓库不存在');
+  }
+
+  if (body.partnerId) {
+    const partner = await prisma.partner.findUnique({ where: { id: body.partnerId } });
+    if (!partner) throw badRequest('往来单位不存在');
+  }
+
+  const ids = [...new Set(body.lines.map((l) => l.productId))];
+  const products = await prisma.product.findMany({ where: { id: { in: ids } } });
+  if (products.length !== ids.length) throw badRequest('明细中存在无效商品');
+
+  // 提前校验序列号：能在草稿阶段就发现扫错的号，不用等到确认
+  const allSns = [...new Set(body.lines.flatMap((l) => parseSnList(l.snList)))];
+  if (allSns.length === 0) return;
+
+  const serials = await prisma.serialItem.findMany({
+    where: { sn: { in: allSns } },
+    select: { sn: true, status: true, productId: true, warehouseId: true },
+  });
+  const bySn = new Map(serials.map((s) => [s.sn, s]));
+
+  for (const line of body.lines) {
+    for (const sn of parseSnList(line.snList)) {
+      const s = bySn.get(sn);
+      if (!s) throw badRequest(`序列号 ${sn} 不存在，请先入库存档`);
+      if (s.status !== 'IN_STOCK') throw badRequest(`序列号 ${sn} 当前不在库（状态：${s.status}）`);
+      if (s.productId !== line.productId) throw badRequest(`序列号 ${sn} 不属于该行所选商品`);
+      if (s.warehouseId !== body.warehouseId) throw badRequest(`序列号 ${sn} 不在所选仓库中`);
+    }
+  }
+}
+
+export default async function outboundRoutes(app: FastifyInstance) {
+  app.get('/', { preHandler: requirePermission('outbound:read') }, async (req) => {
+    const q = req.query as Record<string, string>;
+    const { page, pageSize, skip, take } = pageParams(q);
+
+    const where: any = {};
+    if (q.status && q.status !== 'ALL') where.status = q.status;
+    if (q.type && q.type !== 'ALL') where.type = q.type;
+    if (q.warehouseId) where.warehouseId = q.warehouseId;
+    if (q.q) {
+      where.OR = [{ orderNo: { contains: q.q } }, { refNo: { contains: q.q } }, { partner: { name: { contains: q.q } } }];
+    }
+    if (q.from || q.to) {
+      where.bizDate = {};
+      if (q.from) where.bizDate.gte = new Date(q.from);
+      if (q.to) where.bizDate.lte = new Date(`${q.to} 23:59:59`);
+    }
+
+    const [items, total] = await Promise.all([
+      prisma.outboundOrder.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        skip,
+        take,
+        include: {
+          partner: { select: { id: true, name: true } },
+          warehouse: { select: { id: true, name: true } },
+          operator: { select: { id: true, displayName: true } },
+          lines: { select: { id: true } },
+        },
+      }),
+      prisma.outboundOrder.count({ where }),
+    ]);
+
+    return paged(
+      items.map((o) => ({ ...o, lineCount: o.lines.length, lines: undefined })),
+      total,
+      page,
+      pageSize,
+    );
+  });
+
+  app.get('/:id', { preHandler: requirePermission('outbound:read') }, async (req) => {
+    const { id } = req.params as { id: string };
+    const order = await prisma.outboundOrder.findUnique({
+      where: { id },
+      include: {
+        partner: true,
+        warehouse: true,
+        operator: { select: { id: true, displayName: true, username: true } },
+        lines: { include: { product: true }, orderBy: { id: 'asc' } },
+      },
+    });
+    if (!order) throw notFound('出库单不存在');
+    return {
+      ...order,
+      extra: undefined,
+      targetWarehouseId: order.extra ? (JSON.parse(order.extra).targetWarehouseId ?? null) : null,
+      lines: order.lines.map((l) => ({ ...l, sns: parseSnList(l.snList) })),
+    };
+  });
+
+  app.post('/', { preHandler: requirePermission('outbound:write') }, async (req) => {
+    const user = currentUser(req);
+    const body = parse(orderSchema, req.body);
+    await validateRefs(body);
+    const { rows, totalQty, totalAmount } = normalizeLines(body.lines, body.type);
+
+    const extra = body.targetWarehouseId ? JSON.stringify({ targetWarehouseId: body.targetWarehouseId }) : null;
+
+    const order = await prisma.$transaction(async (tx) => {
+      const orderNo = await nextOrderNo(tx as any, 'CK');
+      return tx.outboundOrder.create({
+        data: {
+          orderNo,
+          type: body.type,
+          status: 'DRAFT',
+          partnerId: body.partnerId || null,
+          warehouseId: body.warehouseId,
+          bizDate: body.bizDate ? new Date(body.bizDate) : new Date(),
+          dueDate: body.dueDate ? new Date(body.dueDate) : null,
+          refNo: body.refNo || null,
+          remark: body.remark || null,
+          extra,
+          operatorId: user.id,
+          totalQty,
+          totalAmountCents: totalAmount,
+          lines: { create: rows },
+        },
+        include: { lines: true },
+      });
+    });
+
+    await writeAudit(req, { action: 'OUTBOUND_CREATE', targetType: 'OutboundOrder', targetId: order.id, detail: { orderNo: order.orderNo, totalQty } });
+    return order;
+  });
+
+  app.put('/:id', { preHandler: requirePermission('outbound:write') }, async (req) => {
+    const { id } = req.params as { id: string };
+    const body = parse(orderSchema, req.body);
+    const existing = await prisma.outboundOrder.findUnique({ where: { id } });
+    if (!existing) throw notFound('出库单不存在');
+    if (existing.status !== 'DRAFT') throw conflict('只有草稿状态的单据可以修改');
+
+    await validateRefs(body);
+    const { rows, totalQty, totalAmount } = normalizeLines(body.lines, body.type);
+    const extra = body.targetWarehouseId ? JSON.stringify({ targetWarehouseId: body.targetWarehouseId }) : null;
+
+    const order = await prisma.$transaction(async (tx) => {
+      await tx.outboundLine.deleteMany({ where: { orderId: id } });
+      return tx.outboundOrder.update({
+        where: { id },
+        data: {
+          type: body.type,
+          partnerId: body.partnerId || null,
+          warehouseId: body.warehouseId,
+          bizDate: body.bizDate ? new Date(body.bizDate) : existing.bizDate,
+          dueDate: body.dueDate ? new Date(body.dueDate) : null,
+          refNo: body.refNo || null,
+          remark: body.remark || null,
+          extra,
+          totalQty,
+          totalAmountCents: totalAmount,
+          lines: { create: rows },
+        },
+        include: { lines: true },
+      });
+    });
+
+    await writeAudit(req, { action: 'OUTBOUND_UPDATE', targetType: 'OutboundOrder', targetId: id, detail: { orderNo: order.orderNo } });
+    return order;
+  });
+
+  app.post('/:id/confirm', { preHandler: requirePermission('outbound:write') }, async (req) => {
+    const { id } = req.params as { id: string };
+    const user = currentUser(req);
+    const order = await confirmOutboundOrder(id, { userId: user.id, username: user.username });
+    await writeAudit(req, { action: 'OUTBOUND_CONFIRM', targetType: 'OutboundOrder', targetId: id, detail: { orderNo: order.orderNo, totalQty: order.totalQty } });
+    return order;
+  });
+
+  app.post('/:id/cancel', { preHandler: requirePermission('outbound:write') }, async (req) => {
+    const { id } = req.params as { id: string };
+    const user = currentUser(req);
+    const order = await cancelOutboundOrder(id, { userId: user.id, username: user.username });
+    await writeAudit(req, { action: 'OUTBOUND_CANCEL', targetType: 'OutboundOrder', targetId: id, detail: { orderNo: order.orderNo } });
+    return order;
+  });
+}

@@ -1,0 +1,140 @@
+/**
+ * 解析从 Excel 复制的一行入库数据。
+ *
+ * 列顺序（以制表符分隔，Excel 复制单元格默认就是制表符）：
+ *  1 入库日期   2 型号   3 CPU   4 显卡(可空)   5 内存/固态(如 16+512)
+ *  6 入库价格   7 SN     8 入库人   9~11 空列   12 备注
+ *
+ * 前后端共用这一份规则：前端用它即时预览，后端用它落库，保证"看到的"和"存进去的"一致。
+ */
+
+export interface PastedRow {
+  raw: string;
+  /** YYYY-MM-DD */
+  date: string | null;
+  model: string;
+  cpu: string;
+  gpu: string;
+  ram: string;
+  disk: string;
+  /** 元 */
+  costYuan: number | null;
+  sn: string;
+  handler: string;
+  remark: string;
+  /** 解析出的问题，前端直接展示 */
+  issues: string[];
+}
+
+/**
+ * 按列切分。
+ * 只认制表符：Excel 复制单元格时一定是制表符分隔。
+ * 故意不做"连续空格"兜底——空单元格在空格分隔下会消失，整行数据会静默左移，
+ * 把别人的名字当成序列号存进库里。宁可报错让人重粘。
+ */
+function splitCells(raw: string): string[] {
+  const text = raw.replace(/\r\n?/g, '\n').replace(/\n+$/, '').trim();
+  if (!text) return [];
+  return text.split('\t').map((c) => c.trim());
+}
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+function toDate(y: number, m: number, d: number): string | null {
+  if (!y || !m || !d) return null;
+  if (y < 1990 || y > 2100 || m < 1 || m > 12 || d < 1 || d > 31) return null;
+  return `${y}-${pad2(m)}-${pad2(d)}`;
+}
+
+/** 支持 2026-11-20 / 2026/11/20 / 2026.11.20 / 2026年11月20日 / 11/20/2026 / Excel 日期序列号 */
+export function parseDateCell(input: string): string | null {
+  const s = (input ?? '').trim();
+  if (!s) return null;
+
+  let m = s.match(/^(\d{4})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})\s*日?/);
+  if (m) return toDate(Number(m[1]), Number(m[2]), Number(m[3]));
+
+  m = s.match(/^(\d{1,2})\s*[-/.]\s*(\d{1,2})\s*[-/.]\s*(\d{4})/);
+  if (m) return toDate(Number(m[3]), Number(m[1]), Number(m[2]));
+
+  // Excel 内部序列号（万一单元格格式没转成文本）
+  if (/^\d{5}$/.test(s)) {
+    const ms = (Number(s) - 25569) * 86400000;
+    const d = new Date(ms);
+    return toDate(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate());
+  }
+
+  const d = new Date(s);
+  if (!Number.isNaN(d.getTime())) return toDate(d.getFullYear(), d.getMonth() + 1, d.getDate());
+  return null;
+}
+
+/** 价格：去掉货币符号、千分位、单位 */
+export function parseMoneyCell(input: string): number | null {
+  const s = (input ?? '').trim();
+  if (!s) return null;
+  const cleaned = s.replace(/[¥￥$,\s]/g, '').replace(/元$/, '');
+  if (!/^-?\d+(\.\d+)?$/.test(cleaned)) return null;
+  const n = Number(cleaned);
+  return Number.isFinite(n) ? n : null;
+}
+
+/** "16+512" → { ram: "16G", disk: "512G" }；"16G+1T" 原样保留单位 */
+export function parseMemoryCell(input: string): { ram: string; disk: string } {
+  const s = (input ?? '').replace(/\s/g, '').replace(/＋/g, '+');
+  if (!s) return { ram: '', disk: '' };
+
+  const norm = (x: string) => (/^\d+$/.test(x) ? `${x}G` : x);
+  const parts = s.split('+').filter(Boolean);
+  if (parts.length >= 2) return { ram: norm(parts[0]), disk: norm(parts[1]) };
+  return { ram: norm(parts[0]), disk: '' };
+}
+
+export function parsePastedRow(raw: string): PastedRow {
+  const cells = splitCells(raw ?? '');
+  const at = (i: number) => (cells[i] ?? '').trim();
+
+  const issues: string[] = [];
+  const date = parseDateCell(at(0));
+  const model = at(1);
+  const cpu = at(2);
+  const gpuRaw = at(3);
+  const { ram, disk } = parseMemoryCell(at(4));
+  const costYuan = parseMoneyCell(at(5));
+  const sn = at(6).toUpperCase();
+  const handler = at(7);
+  const remark = at(11);
+
+  const filled = cells.filter((c) => c !== '').length;
+  if (cells.length === 0) {
+    issues.push('没有内容');
+  } else if (cells.length === 1) {
+    issues.push('没有识别到列分隔符，请从 Excel 里选中整行复制（Ctrl+C），不要手工输入');
+  } else if (cells.length < 8) {
+    issues.push(`只识别到 ${cells.length} 列，请确认复制的是完整的一行（至少到"入库人"）`);
+  }
+
+  if (!date) issues.push('入库日期没识别出来');
+  if (!model) issues.push('型号为空');
+  if (!sn) issues.push('序列号为空');
+  if (costYuan === null && at(5)) issues.push('入库价格不是数字');
+  if (sn && !/^[A-Z0-9\-_.]+$/.test(sn)) issues.push('序列号含有异常字符');
+
+  return {
+    raw: (raw ?? '').trim(),
+    date,
+    model,
+    cpu,
+    // 显卡为空就是核显
+    gpu: gpuRaw || '核显',
+    ram,
+    disk,
+    costYuan,
+    sn,
+    handler,
+    remark,
+    issues,
+  };
+}

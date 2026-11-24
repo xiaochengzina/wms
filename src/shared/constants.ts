@@ -1,0 +1,218 @@
+/**
+ * 前后端共享的常量与类型定义。
+ * 这里是"业务语义"的唯一出处：界面上的中文标签、权限判断、单据状态机都从这里取，
+ * 后期新增业务类型时只需在这里加一条，前后端自动获得支持。
+ */
+
+// ------------------------------------------------------------------ 角色与权限
+
+export const ROLES = ['ADMIN', 'MANAGER', 'WAREHOUSE', 'SALES', 'VIEWER'] as const;
+export type Role = (typeof ROLES)[number];
+
+export const ROLE_LABELS: Record<Role, string> = {
+  ADMIN: '系统管理员',
+  MANAGER: '主管',
+  WAREHOUSE: '仓管员',
+  SALES: '销售',
+  VIEWER: '只读用户',
+};
+
+export const PERMISSIONS = [
+  'product:read',
+  'product:write',
+  'partner:read',
+  'partner:write',
+  'warehouse:read',
+  'warehouse:write',
+  'inbound:read',
+  'inbound:write',
+  'outbound:read',
+  'outbound:write',
+  'stock:read',
+  'stock:adjust',
+  'user:read',
+  'user:write',
+  'audit:read',
+  'setting:write',
+] as const;
+export type Permission = (typeof PERMISSIONS)[number];
+
+const ALL: Permission[] = [...PERMISSIONS];
+const READ_ONLY: Permission[] = PERMISSIONS.filter((p) => p.endsWith(':read'));
+
+export const ROLE_PERMISSIONS: Record<Role, Permission[]> = {
+  ADMIN: ALL,
+  MANAGER: ALL.filter((p) => p !== 'user:write') as Permission[],
+  WAREHOUSE: [
+    'product:read',
+    'partner:read',
+    'warehouse:read',
+    'warehouse:write',
+    'inbound:read',
+    'inbound:write',
+    'outbound:read',
+    'outbound:write',
+    'stock:read',
+    'stock:adjust',
+  ],
+  SALES: [
+    'product:read',
+    'partner:read',
+    'partner:write',
+    'warehouse:read',
+    'inbound:read',
+    'outbound:read',
+    'outbound:write',
+    'stock:read',
+  ],
+  VIEWER: READ_ONLY,
+};
+
+export function hasPermission(role: string | undefined | null, perm: Permission): boolean {
+  if (!role) return false;
+  const list = ROLE_PERMISSIONS[role as Role];
+  return Array.isArray(list) && list.includes(perm);
+}
+
+// ------------------------------------------------------------------ 单据与库存状态
+
+export const ORDER_STATUS: Record<string, { label: string; color: string }> = {
+  DRAFT: { label: '草稿', color: 'default' },
+  CONFIRMED: { label: '已确认', color: 'success' },
+  CANCELLED: { label: '已作废', color: 'error' },
+};
+
+export const SERIAL_STATUS: Record<string, { label: string; color: string }> = {
+  IN_STOCK: { label: '在库', color: 'success' },
+  LOANED: { label: '借出', color: 'processing' },
+  SOLD: { label: '已售', color: 'default' },
+  REPAIR: { label: '维修中', color: 'warning' },
+  SCRAP: { label: '已报废', color: 'error' },
+};
+
+/** 可以被"入库"动作重新收回库存的序列号状态（借出归还、维修返库） */
+export const RETURN_IN_ALLOWED_STATUS = ['LOANED', 'REPAIR', 'SOLD'];
+
+// ------------------------------------------------------------------ 入库类型
+
+export interface BizTypeMeta {
+  label: string;
+  /** 该类型是否要求填写序列号 */
+  requireSn: boolean;
+  /** 该类型对应的默认往来单位类型 */
+  partner?: 'SUPPLIER' | 'CUSTOMER';
+  /** 该类型出库后序列号应变成的状态（仅出库用） */
+  serialStatus?: string;
+  description?: string;
+}
+
+export const INBOUND_TYPES: Record<string, BizTypeMeta> = {
+  PURCHASE: {
+    label: '采购入库',
+    requireSn: true,
+    partner: 'SUPPLIER',
+    description: '新机器进库，自动创建序列号档案',
+  },
+  RETURN: {
+    label: '退货入库',
+    requireSn: true,
+    description: '客户退货，序列号需已存在',
+  },
+  LOAN_BACK: {
+    label: '借出归还',
+    requireSn: true,
+    description: '借出的机器收回，状态恢复为在库',
+  },
+  REPAIR_BACK: {
+    label: '维修返库',
+    requireSn: true,
+    description: '维修完成的机器重新入库',
+  },
+  TRANSFER: {
+    label: '调拨入库',
+    requireSn: true,
+    description: '其它仓库调入',
+  },
+  OTHER: {
+    label: '其它入库',
+    requireSn: true,
+  },
+};
+
+// ------------------------------------------------------------------ 出库类型
+
+export const OUTBOUND_TYPES: Record<string, BizTypeMeta> = {
+  SALE: {
+    label: '销售出库',
+    requireSn: true,
+    partner: 'CUSTOMER',
+    serialStatus: 'SOLD',
+    description: '卖出的机器，出库后标记为已售',
+  },
+  LOAN: {
+    label: '借出',
+    requireSn: true,
+    partner: 'CUSTOMER',
+    serialStatus: 'LOANED',
+    description: '样机借给客户/销售，可归还',
+  },
+  REPAIR: {
+    label: '送修出库',
+    requireSn: true,
+    serialStatus: 'REPAIR',
+    description: '机器送去维修，仍属公司资产',
+  },
+  SCRAP: {
+    label: '报废出库',
+    requireSn: true,
+    serialStatus: 'SCRAP',
+    description: '机器报废，永久出库',
+  },
+  TRANSFER: {
+    label: '调拨出库',
+    requireSn: true,
+    description: '调到其它仓库',
+  },
+  OTHER: {
+    label: '其它出库',
+    requireSn: true,
+  },
+};
+
+export const INBOUND_BIZ_TYPE = {
+  PURCHASE: 'PURCHASE_IN',
+  RETURN: 'RETURN_IN',
+  LOAN_BACK: 'RETURN_IN_LOAN',
+  REPAIR_BACK: 'REPAIR_IN',
+  TRANSFER: 'TRANSFER_IN',
+  OTHER: 'ADJUST_IN',
+} as const;
+
+export const OUTBOUND_BIZ_TYPE = {
+  SALE: 'SALE_OUT',
+  LOAN: 'LOAN_OUT',
+  REPAIR: 'REPAIR_OUT',
+  SCRAP: 'SCRAP_OUT',
+  TRANSFER: 'TRANSFER_OUT',
+  OTHER: 'ADJUST_OUT',
+} as const;
+
+// ------------------------------------------------------------------ 工具
+
+/** 分 -> 元（字符串，保留两位） */
+export function centsToYuan(cents: number | null | undefined): string {
+  const n = Number(cents ?? 0);
+  return (n / 100).toFixed(2);
+}
+
+/** 元 -> 分（四舍五入到整数分） */
+export function yuanToCents(yuan: number | string | null | undefined): number {
+  const n = Number(yuan ?? 0);
+  if (!Number.isFinite(n)) return 0;
+  return Math.round(n * 100);
+}
+
+export const PAGINATION = {
+  defaultPageSize: 20,
+  pageSizes: [20, 50, 100, 200],
+};

@@ -1,0 +1,136 @@
+import Fastify from 'fastify';
+import cookie from '@fastify/cookie';
+import fastifyStatic from '@fastify/static';
+import fs from 'node:fs';
+import os from 'node:os';
+import { config } from './env.js';
+import { AppError } from './lib/http.js';
+import { initDatabase, prisma } from './db.js';
+
+import authRoutes from './routes/auth.js';
+import productRoutes from './routes/products.js';
+import partnerRoutes from './routes/partners.js';
+import warehouseRoutes from './routes/warehouses.js';
+import inboundRoutes from './routes/inbound.js';
+import outboundRoutes from './routes/outbound.js';
+import stockRoutes, { optionRoutes } from './routes/stock.js';
+import historyRoutes from './routes/history.js';
+import userRoutes from './routes/users.js';
+import auditRoutes from './routes/audit.js';
+import dashboardRoutes from './routes/dashboard.js';
+
+export function buildApp() {
+  const app = Fastify({
+    logger: { level: process.env.LOG_LEVEL ?? 'info' },
+    bodyLimit: 20 * 1024 * 1024,
+    trustProxy: true,
+  });
+
+  app.register(cookie);
+
+  // ---------------------------------------------------------------- 错误处理
+  app.setErrorHandler((err, req, reply) => {
+    if (err instanceof AppError) {
+      return reply.code(err.statusCode).send({ message: err.message, code: err.code });
+    }
+    const anyErr = err as any;
+    if (anyErr.statusCode === 400 && anyErr.message) {
+      return reply.code(400).send({ message: anyErr.message });
+    }
+    // Prisma 唯一约束等
+    if (anyErr.code === 'P2002') {
+      return reply.code(409).send({ message: '数据重复，违反唯一性约束' });
+    }
+    if (anyErr.code === 'P2025') {
+      return reply.code(404).send({ message: '记录不存在' });
+    }
+    req.log.error({ err }, '未捕获的请求错误');
+    return reply.code(500).send({
+      message: config.isProd ? '服务器内部错误，请联系管理员' : `服务器错误：${anyErr.message}`,
+    });
+  });
+
+  // ---------------------------------------------------------------- 业务路由
+  app.register(authRoutes, { prefix: '/api/auth' });
+  app.register(productRoutes, { prefix: '/api/products' });
+  app.register(partnerRoutes, { prefix: '/api/partners' });
+  app.register(warehouseRoutes, { prefix: '/api/warehouses' });
+  app.register(inboundRoutes, { prefix: '/api/inbound' });
+  app.register(outboundRoutes, { prefix: '/api/outbound' });
+  app.register(stockRoutes, { prefix: '/api/stock' });
+  app.register(historyRoutes, { prefix: '/api/history' });
+  app.register(optionRoutes, { prefix: '/api' });
+  app.register(userRoutes, { prefix: '/api/users' });
+  app.register(auditRoutes, { prefix: '/api/audit' });
+  app.register(dashboardRoutes, { prefix: '/api/dashboard' });
+
+  app.get('/api/health', async () => ({ ok: true, time: new Date().toISOString() }));
+
+  app.setNotFoundHandler((req, reply) => {
+    if (req.url.startsWith('/api/')) {
+      return reply.code(404).send({ message: `接口不存在：${req.method} ${req.url}` });
+    }
+    if (fs.existsSync(config.webDist)) {
+      return reply.sendFile('index.html');
+    }
+    return reply
+      .type('text/html; charset=utf-8')
+      .send(
+        '<h1>前端尚未构建</h1><p>请先执行 <code>npm run build</code>，或在开发模式下访问 Vite 地址 http://localhost:5173</p>',
+      );
+  });
+
+  // ---------------------------------------------------------------- 前端静态资源
+  if (fs.existsSync(config.webDist)) {
+    app.register(fastifyStatic, { root: config.webDist, prefix: '/' });
+  }
+
+  return app;
+}
+
+function lanAddresses(): string[] {
+  const out: string[] = [];
+  for (const list of Object.values(os.networkInterfaces())) {
+    for (const net of list ?? []) {
+      if (net.family === 'IPv4' && !net.internal) out.push(net.address);
+    }
+  }
+  return out;
+}
+
+async function main() {
+  await initDatabase();
+  const app = buildApp();
+
+  try {
+    await app.listen({ port: config.port, host: config.host });
+  } catch (err) {
+    app.log.error(err, '启动失败');
+    process.exit(1);
+  }
+
+  const hasWeb = fs.existsSync(config.webDist);
+  const lines = [
+    '',
+    '  ╔══════════════════════════════════════════════════════╗',
+    '  ║        笔记本电脑仓库管理系统  已启动                ║',
+    '  ╚══════════════════════════════════════════════════════╝',
+    '',
+    `  本机访问   http://localhost:${config.port}`,
+    ...lanAddresses().map((ip) => `  局域网访问 http://${ip}:${config.port}`),
+    '',
+    `  数据库     ${config.dbFile}`,
+    `  前端资源   ${hasWeb ? config.webDist : '未构建（开发模式请访问 http://localhost:5173）'}`,
+    '',
+    '  初始账号   admin / 123456（登录后请立即修改密码）',
+    '  关闭服务   在本窗口按 Ctrl+C，或直接关闭窗口',
+    '',
+  ];
+  console.log(lines.join('\n'));
+}
+
+main().catch(async (err) => {
+  console.error('启动异常：', err);
+  await prisma.$disconnect();
+  process.exit(1);
+});

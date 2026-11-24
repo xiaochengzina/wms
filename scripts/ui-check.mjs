@@ -1,0 +1,364 @@
+/**
+ * 界面自检：用系统 Edge 打开系统，走一遍「入库 → 大屏定位 → 出库」的真实操作，
+ * 截图并收集控制台错误。测试产生的单据和型号最后会自动清理。
+ *
+ * 运行：node scripts/ui-check.mjs
+ * 只截图不写数据：$env:UI_CHECK_READONLY="1" (PowerShell)
+ */
+import { chromium } from 'playwright-core';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const BASE = process.env.WMS_URL ?? 'http://127.0.0.1:8080';
+const OUT = path.resolve('.artifacts');
+fs.mkdirSync(OUT, { recursive: true });
+
+const errors = [];
+const shots = [];
+/** 只截图不写数据（用于生成展示图） */
+const READONLY = process.env.UI_CHECK_READONLY === '1';
+
+const stamp = Date.now().toString(36).toUpperCase();
+const SN_A = `UITEST${stamp}1`;
+const SN_B = `UITEST${stamp}2`;
+const MODEL = `UITEST 自检机 ${stamp}`;
+
+/** 与真实 Excel 复制一致：制表符分隔 */
+const rowOf = (sn) => `2026-11-22\t${MODEL}\ti7-0000U\t\t16+512\t5999\t${sn}\t自检\t\t\t\t自动化测试`;
+
+const browser = await chromium.launch({ channel: 'msedge', headless: true });
+const context = await browser.newContext({ viewport: { width: 1600, height: 900 }, locale: 'zh-CN' });
+// 入库后会调起标签打印，无头模式下拦掉，否则会卡在打印对话框
+await context.addInitScript(() => {
+  window.print = () => {
+    window.__printed = (window.__printed || 0) + 1;
+  };
+});
+const page = await context.newPage();
+
+page.on('console', (msg) => {
+  if (msg.type() === 'error') errors.push(`[console] ${msg.text()}`);
+});
+page.on('pageerror', (err) => errors.push(`[pageerror] ${err.message}`));
+page.on('requestfailed', (req) => {
+  if (req.url().includes('/api/')) errors.push(`[requestfailed] ${req.method()} ${req.url()} ${req.failure()?.errorText}`);
+});
+
+async function shot(name) {
+  await page.screenshot({ path: path.join(OUT, `${name}.png`), fullPage: false });
+  shots.push(name);
+  console.log(`  ✓ ${name}`);
+}
+
+async function step(name, fn) {
+  try {
+    await fn();
+  } catch (err) {
+    errors.push(`[step:${name}] ${err.message}`);
+    console.log(`  ✗ ${name}: ${err.message.split('\n')[0]}`);
+    try {
+      await shot(`error-${name}`);
+    } catch {}
+  }
+}
+
+async function cancelByNo(kind, orderNo) {
+  const r = await context.request.get(`${BASE}/api/${kind}?q=${encodeURIComponent(orderNo)}`);
+  const d = await r.json();
+  const o = (d.items ?? []).find((x) => x.orderNo === orderNo);
+  if (!o) return false;
+  const res = await context.request.post(`${BASE}/api/${kind}/${o.id}/cancel`);
+  return res.ok();
+}
+
+/** 清掉历史自检残留（序列号与型号），保证脚本可重复运行 */
+async function cleanupStale() {
+  const r = await context.request.get(`${BASE}/api/stock/serials?q=UITEST&pageSize=200`);
+  const d = await r.json().catch(() => ({ items: [] }));
+  const orders = new Set((d.items ?? []).map((i) => i.inboundOrderNo).filter(Boolean));
+  let n = 0;
+  for (const no of orders) {
+    if (await cancelByNo('inbound', no)) n += 1;
+  }
+  if (n) console.log(`  · 已清理历史测试单据 ${n} 张`);
+}
+
+console.log(`\n打开 ${BASE} …`);
+await page.goto(BASE, { waitUntil: 'networkidle' });
+
+// ---------------------------------------------------------------- 登录
+await step('login', async () => {
+  await page.getByPlaceholder('用户名').waitFor({ timeout: 15000 });
+  await shot('01-login');
+  await page.getByPlaceholder('用户名').fill('admin');
+  await page.getByPlaceholder('密码').fill('123456');
+  await page.getByRole('button', { name: /登\s*录/ }).click();
+  await page.getByText('在库机器', { exact: true }).waitFor({ timeout: 15000 });
+  await page.waitForTimeout(1200);
+  await shot('02-screen');
+  await cleanupStale();
+});
+
+// ---------------------------------------------------------------- 大屏定位
+await step('screen-locate', async () => {
+  const sn = await page.evaluate(async () => {
+    const r = await fetch('/api/stock/serials?status=IN_STOCK&pageSize=1');
+    const d = await r.json();
+    return d.items?.[0]?.sn ?? '';
+  });
+  if (!sn) throw new Error('没有可用的在库序列号');
+  await page.getByPlaceholder('扫码或输入序列号').fill(sn);
+  await page.keyboard.press('Enter');
+  await page.getByText('这台机器在库位').waitFor({ timeout: 10000 });
+  await page.waitForTimeout(500);
+  await shot('03-locate');
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(400);
+});
+
+await step('screen-location', async () => {
+  await page.getByText('库位分布').waitFor({ timeout: 10000 });
+  await page.getByText('A-01-01', { exact: true }).first().click({ timeout: 8000 });
+  await page.getByText('库位 A-01-01').waitFor({ timeout: 8000 });
+  await page.waitForTimeout(600);
+  await shot('04-location-detail');
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(400);
+});
+
+// ---------------------------------------------------------------- 入库
+await step('inbound-form', async () => {
+  await page.locator('.ant-menu-item', { hasText: '入库' }).first().click();
+  await page.getByText('粘贴 Excel 里的一整行').first().waitFor({ timeout: 15000 });
+  await page.waitForTimeout(600);
+  await shot('05-inbound');
+});
+
+const inboundNos = [];
+if (!READONLY) await step('inbound-submit', async () => {
+  // 一次入一台：粘贴一行 → 选库位 → 确认，重复两次
+  for (const [i, sn] of [SN_A, SN_B].entries()) {
+    await page.locator('textarea').first().fill(rowOf(sn));
+    await page.waitForTimeout(500);
+
+    if (i === 0) {
+      await page.getByText('A-01-01', { exact: true }).first().click();
+      await page.waitForTimeout(300);
+      await shot('06-inbound-filled');
+    }
+
+    await page.getByRole('button', { name: '确认入库' }).click();
+    await page.getByText(sn, { exact: false }).first().waitFor({ timeout: 15000 });
+    await page.waitForTimeout(600);
+
+    if (i === 0) await shot('07-inbound-success');
+
+    const text = await page.locator('body').innerText();
+    const m = text.match(/已入库 · 单据\s*(RK[\w-]+)/);
+    if (m) inboundNos.push(m[1]);
+  }
+  console.log(`     入库单号 ${inboundNos.join('、')}`);
+});
+
+// 只截图模式：用一行真实格式的数据演示解析效果，不提交
+if (READONLY) await step('inbound-preview', async () => {
+  await page
+    .locator('textarea')
+    .first()
+    .fill('2026-11-22\tThinkPad X1 Carbon Gen 12\ti7-1365U\tRTX 4050\t32+1T\t8999\tPF4XK2M1A7\t张三\t\t\t\t客户预留');
+  await page.waitForTimeout(700);
+  await page.getByText('A-01-02', { exact: true }).first().click();
+  await page.waitForTimeout(400);
+  await shot('06-inbound-filled');
+});
+
+// ---------------------------------------------------------------- 出库
+let outboundNo = '';
+if (!READONLY) await step('outbound-submit', async () => {
+  await page.locator('.ant-menu-item', { hasText: '出库' }).first().click();
+  await page.getByText('扫描要出库的机器').waitFor({ timeout: 10000 });
+  await page.waitForTimeout(500);
+
+  await page.locator('textarea').first().fill(`${SN_A}\n${SN_B}`);
+  await page.getByText(SN_A).first().waitFor({ timeout: 10000 });
+  await page.waitForTimeout(900);
+  await shot('08-outbound-resolved');
+
+  await page.getByRole('button', { name: '确认出库' }).click();
+  await page.getByText(/完成，共 \d+ 台/).first().waitFor({ timeout: 15000 });
+  await page.waitForTimeout(600);
+  await shot('09-outbound-success');
+
+  const text = await page.locator('body').innerText();
+  const m = text.match(/单据号\s*(CK[\w-]+)/);
+  if (m) outboundNo = m[1];
+  console.log(`     出库单号 ${outboundNo}`);
+});
+
+// 只截图模式：拿两台真实在库机器演示出库识别效果，不提交
+if (READONLY) await step('outbound-preview', async () => {
+  const sns = await page.evaluate(async () => {
+    const r = await fetch('/api/stock/serials?status=IN_STOCK&pageSize=3');
+    const d = await r.json();
+    return (d.items ?? []).map((i) => i.sn);
+  });
+  if (sns.length < 2) throw new Error('在库机器不足');
+  await page.locator('.ant-menu-item', { hasText: '出库' }).first().click();
+  await page.getByText('扫描要出库的机器').waitFor({ timeout: 10000 });
+  await page.waitForTimeout(400);
+  await page.locator('textarea').first().fill(sns.slice(0, 2).join('\n'));
+  await page.getByText(sns[0]).first().waitFor({ timeout: 10000 });
+  await page.waitForTimeout(900);
+  await shot('08-outbound-resolved');
+});
+
+// ---------------------------------------------------------------- 大屏应已扣减
+await step('screen-after', async () => {
+  await page.locator('.ant-menu-item', { hasText: '库存大屏' }).first().click();
+  await page.getByText('在库机器', { exact: true }).waitFor({ timeout: 15000 });
+  await page.waitForTimeout(1200);
+  await shot('10-screen-after');
+});
+
+// ---------------------------------------------------------------- 库位管理
+await step('locations', async () => {
+  await page.locator('.ant-menu-item', { hasText: '库位管理' }).first().click();
+  await page.getByText('库位分布').waitFor({ timeout: 15000 });
+  await page.waitForTimeout(900);
+  await shot('11-locations');
+});
+
+await step('location-move', async () => {
+  await page.locator('.ant-table-row').first().locator('.ant-checkbox-input').check();
+  await page.getByRole('button', { name: /移动 1 台/ }).click();
+  await page.waitForTimeout(400);
+
+  if (READONLY) {
+    await shot('12-location-move');
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(300);
+    return;
+  }
+
+  await page.locator('.ant-modal-content .ant-select-selector').click();
+  await page.locator('.ant-select-item-option').first().click();
+  await shot('12-location-move');
+  await page.getByRole('button', { name: '确定移动' }).click();
+  await page.getByText(/已把 1 台移到/).first().waitFor({ timeout: 10000 });
+  await page.waitForTimeout(900);
+  await shot('12b-location-moved');
+});
+
+// 只截图模式：打开空库位的删除确认框（不提交）
+if (READONLY) await step('location-delete', async () => {
+  await page.getByText('A-02-01', { exact: true }).first().click();
+  await page.waitForTimeout(500);
+  await page.getByRole('button', { name: '删除库位' }).click();
+  await page.waitForTimeout(700);
+  await shot('12c-location-delete');
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(300);
+  await page.getByText('A-01-01', { exact: true }).first().click();
+  await page.waitForTimeout(300);
+});
+
+// 写模式：通过界面新建一个库位，再删掉，验证整条链路
+const LOC_CODE = `T${stamp.slice(-4)}`;
+if (!READONLY) await step('location-crud', async () => {
+  await page.getByRole('button', { name: '新建库位' }).click();
+  await page.waitForTimeout(500);
+  const inputs = page.locator('.ant-modal-content input');
+  await inputs.nth(0).fill(LOC_CODE);
+  await inputs.nth(1).fill('自检临时库位');
+  await page.getByRole('button', { name: '创 建' }).click();
+  await page.getByText('库位已创建').first().waitFor({ timeout: 10000 });
+  await page.waitForTimeout(800);
+
+  await page.getByText(LOC_CODE, { exact: true }).first().click();
+  await page.waitForTimeout(500);
+  await page.getByRole('button', { name: '删除库位' }).click();
+  await page.waitForTimeout(400);
+  await page.getByRole('button', { name: '确定删除' }).click();
+  await page.getByText(/已删除库位/).first().waitFor({ timeout: 10000 });
+  await page.waitForTimeout(600);
+  await shot('11b-location-crud');
+  console.log(`     库位 ${LOC_CODE} 已新建并删除`);
+});
+
+// ---------------------------------------------------------------- 库位查询
+await step('query', async () => {
+  await page.locator('.ant-menu-item', { hasText: '库位查询' }).first().click();
+  await page.getByText('按型号、配置或序列号查机器放在哪个库位').waitFor({ timeout: 15000 });
+  await page.waitForTimeout(900);
+  await shot('15-query');
+
+  // 按 CPU 缩小范围
+  await page.getByPlaceholder('如 i7-1365U').fill('i7');
+  await page.getByRole('button', { name: /查\s*询/ }).click();
+  await page.waitForTimeout(1000);
+  await shot('16-query-cpu');
+});
+
+// ---------------------------------------------------------------- 历史记录
+await step('history', async () => {
+  await page.locator('.ant-menu-item', { hasText: '历史记录' }).first().click();
+  await page.getByText('出入库记录').first().waitFor({ timeout: 15000 });
+  await page.waitForTimeout(900);
+  await shot('13-history');
+});
+
+// ---------------------------------------------------------------- 账号管理
+await step('users', async () => {
+  await page.locator('.ant-menu-item', { hasText: '账号管理' }).first().click();
+  await page.getByRole('button', { name: '新增用户' }).waitFor({ timeout: 15000 });
+  await page.waitForTimeout(700);
+  await shot('14-users');
+});
+
+// ---------------------------------------------------------------- 清理
+if (!READONLY) {
+  console.log('\n清理测试数据…');
+  if (outboundNo) console.log(`  撤销出库 ${outboundNo}: ${(await cancelByNo('outbound', outboundNo)) ? '成功' : '失败'}`);
+  for (const no of inboundNos) {
+    console.log(`  撤销入库 ${no}: ${(await cancelByNo('inbound', no)) ? '成功' : '失败'}`);
+  }
+}
+
+await browser.close();
+
+// 删掉自检创建、且没有库存的测试型号
+if (!READONLY) {
+  const { PrismaClient } = await import('@prisma/client');
+  process.env.DATABASE_URL = `file:${process.cwd().replace(/\\/g, '/')}/data/wms.db`;
+  const prisma = new PrismaClient();
+  try {
+    const stale = await prisma.product.findMany({
+      where: { name: { startsWith: 'UITEST' } },
+      include: { _count: { select: { serials: true } } },
+    });
+    let removed = 0;
+    for (const p of stale) {
+      if (p._count.serials > 0) continue;
+      await prisma.stockLedger.deleteMany({ where: { productId: p.id } });
+      await prisma.stockBalance.deleteMany({ where: { productId: p.id } });
+      await prisma.outboundLine.deleteMany({ where: { productId: p.id } });
+      await prisma.inboundLine.deleteMany({ where: { productId: p.id } });
+      await prisma.product.delete({ where: { id: p.id } }).catch(() => undefined);
+      removed += 1;
+    }
+    if (removed) console.log(`  已清理测试型号 ${removed} 个`);
+  } catch (e) {
+    console.log('  清理测试型号失败：', e.message);
+  } finally {
+    await prisma.$disconnect();
+  }
+}
+
+console.log(`\n截图 ${shots.length} 张 → ${OUT}`);
+if (errors.length) {
+  console.log(`\n发现 ${errors.length} 个问题：`);
+  for (const e of errors) console.log(`  - ${e}`);
+  process.exitCode = 1;
+} else {
+  console.log('\n未发现前端运行时错误。');
+}

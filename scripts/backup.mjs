@@ -1,0 +1,49 @@
+/**
+ * 数据库备份。
+ * 用 SQLite 的 VACUUM INTO 生成一致性快照（服务运行中也能安全备份，
+ * 直接复制 .db 文件在 WAL 模式下可能拿到不一致的数据）。
+ *
+ * 运行：npm run db:backup
+ */
+import { PrismaClient } from '@prisma/client';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const BACKUP_DIR = path.join(ROOT, 'backups');
+const KEEP = 30;
+
+process.env.DATABASE_URL = `file:${path.join(ROOT, 'data', 'wms.db').replace(/\\/g, '/')}`;
+
+fs.mkdirSync(BACKUP_DIR, { recursive: true });
+
+const now = new Date();
+const p = (n) => String(n).padStart(2, '0');
+const stamp = `${now.getFullYear()}${p(now.getMonth() + 1)}${p(now.getDate())}-${p(now.getHours())}${p(now.getMinutes())}${p(now.getSeconds())}`;
+const target = path.join(BACKUP_DIR, `wms-${stamp}.db`);
+
+const prisma = new PrismaClient();
+try {
+  await prisma.$executeRawUnsafe(`VACUUM INTO '${target.replace(/\\/g, '/')}'`);
+
+  const size = (fs.statSync(target).size / 1024).toFixed(0);
+  console.log(`备份完成：${target}（${size} KB）`);
+
+  // 只保留最近 30 份
+  const files = fs
+    .readdirSync(BACKUP_DIR)
+    .filter((f) => f.startsWith('wms-') && f.endsWith('.db'))
+    .sort();
+  const excess = files.slice(0, Math.max(0, files.length - KEEP));
+  for (const f of excess) {
+    fs.unlinkSync(path.join(BACKUP_DIR, f));
+    console.log(`已清理旧备份：${f}`);
+  }
+  console.log(`当前保留 ${Math.min(files.length, KEEP)} 份备份。`);
+} catch (err) {
+  console.error('备份失败：', err.message);
+  process.exitCode = 1;
+} finally {
+  await prisma.$disconnect();
+}

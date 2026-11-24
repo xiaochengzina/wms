@@ -1,0 +1,132 @@
+import type { FastifyReply, FastifyRequest } from 'fastify';
+import crypto from 'node:crypto';
+import { prisma } from '../db.js';
+import { forbidden, unauthorized } from './http.js';
+import { hasPermission, type Permission } from '../../shared/constants.js';
+
+export const SESSION_COOKIE = 'wms_sid';
+
+export interface CurrentUser {
+  id: string;
+  username: string;
+  displayName: string;
+  role: string;
+}
+
+declare module 'fastify' {
+  interface FastifyRequest {
+    user?: CurrentUser;
+    sessionToken?: string;
+  }
+}
+
+// ------------------------------------------------------------------ 口令散列
+// 使用 Node 内置 scrypt，不引入任何原生依赖，避免 Windows 上装不上的问题。
+// 存储格式：scrypt$N$r$p$salt(hex)$hash(hex)
+
+const SCRYPT = { N: 16384, r: 8, p: 1, keylen: 64 };
+
+export function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16);
+  const hash = crypto.scryptSync(password, salt, SCRYPT.keylen, {
+    N: SCRYPT.N,
+    r: SCRYPT.r,
+    p: SCRYPT.p,
+  });
+  return `scrypt$${SCRYPT.N}$${SCRYPT.r}$${SCRYPT.p}$${salt.toString('hex')}$${hash.toString('hex')}`;
+}
+
+export function verifyPassword(password: string, stored: string): boolean {
+  try {
+    const parts = stored.split('$');
+    if (parts.length !== 6 || parts[0] !== 'scrypt') return false;
+    const [, N, r, p, saltHex, hashHex] = parts;
+    const salt = Buffer.from(saltHex, 'hex');
+    const expected = Buffer.from(hashHex, 'hex');
+    const actual = crypto.scryptSync(password, salt, expected.length, {
+      N: Number(N),
+      r: Number(r),
+      p: Number(p),
+    });
+    return crypto.timingSafeEqual(expected, actual);
+  } catch {
+    return false;
+  }
+}
+
+// ------------------------------------------------------------------ 会话
+
+export function newToken(): string {
+  return crypto.randomBytes(32).toString('hex');
+}
+
+export async function createSession(userId: string, userAgent?: string) {
+  const token = newToken();
+  const days = Number(process.env.SESSION_DAYS ?? 7);
+  const expiresAt = new Date(Date.now() + days * 24 * 3600 * 1000);
+  await prisma.session.create({ data: { token, userId, expiresAt, userAgent: userAgent ?? null } });
+  return { token, expiresAt };
+}
+
+export function setSessionCookie(reply: FastifyReply, token: string, expiresAt: Date) {
+  reply.setCookie(SESSION_COOKIE, token, {
+    path: '/',
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: false, // 局域网 HTTP 访问，不能开 secure，否则浏览器不发送 Cookie
+    expires: expiresAt,
+  });
+}
+
+export function clearSessionCookie(reply: FastifyReply) {
+  reply.clearCookie(SESSION_COOKIE, { path: '/' });
+}
+
+/** 解析当前请求的会话，未登录返回 null */
+export async function resolveUser(req: FastifyRequest): Promise<CurrentUser | null> {
+  const token = req.cookies?.[SESSION_COOKIE];
+  if (!token) return null;
+
+  const session = await prisma.session.findUnique({
+    where: { token },
+    include: { user: { select: { id: true, username: true, displayName: true, role: true, active: true } } },
+  });
+
+  if (!session) return null;
+  if (session.expiresAt.getTime() < Date.now()) {
+    await prisma.session.delete({ where: { token } }).catch(() => undefined);
+    return null;
+  }
+  if (!session.user.active) return null;
+
+  req.sessionToken = token;
+  return {
+    id: session.user.id,
+    username: session.user.username,
+    displayName: session.user.displayName,
+    role: session.user.role,
+  };
+}
+
+/** 必须登录 */
+export async function requireLogin(req: FastifyRequest): Promise<void> {
+  const user = await resolveUser(req);
+  if (!user) throw unauthorized();
+  req.user = user;
+}
+
+/** 必须拥有某个权限 */
+export function requirePermission(perm: Permission) {
+  return async (req: FastifyRequest): Promise<void> => {
+    await requireLogin(req);
+    if (!hasPermission(req.user?.role, perm)) {
+      throw forbidden(`当前账号角色无权执行该操作（需要 ${perm}）`);
+    }
+  };
+}
+
+/** 取当前用户（已确保登录） */
+export function currentUser(req: FastifyRequest): CurrentUser {
+  if (!req.user) throw unauthorized();
+  return req.user;
+}

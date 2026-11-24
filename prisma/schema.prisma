@@ -1,0 +1,421 @@
+// ============================================================================
+//  笔记本电脑仓库管理系统 —— 数据模型
+// ----------------------------------------------------------------------------
+//  设计原则（后期扩展请务必遵守，否则库存必然算错）：
+//
+//  1. 双层库存：
+//     - Product   : SKU 层（品牌+型号+配置），回答"这个型号有多少台"
+//     - SerialItem: 单件层（每台一个唯一序列号），回答"这台机器现在在哪、什么状态"
+//     电脑是强单件商品，所有出库动作都必须落到具体序列号，不允许只减数量。
+//
+//  2. 流水为唯一真相：
+//     - StockLedger  : 每一次库存变动写一行，只追加、不修改、不删除
+//     - StockBalance : 由流水汇总而来，仅是查询加速用的物化视图
+//     任何新业务（调拨、盘点、报损…）都必须是"写流水 + 同步余额"，两者在同一事务内完成，
+//     并在 /api/stock/verify 提供对账接口，随时可以验算。
+//
+//  3. 金额一律用「分」为单位的整数（xxxCents），禁止 Float 存钱。
+//
+//  4. 单据状态机：DRAFT(草稿) -> CONFIRMED(已确认) -> CANCELLED(已作废)
+//     只有 CONFIRMED 才产生库存；作废已确认单据必须反向冲销流水。
+//
+//  5. 业务类型 bizType 是字符串而非枚举，方便后期新增业务而不改表。
+// ============================================================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// ---------------------------------------------------------------- 用户与会话
+
+model User {
+  id           String    @id @default(cuid())
+  username     String    @unique
+  passwordHash String
+  displayName  String
+  /// ADMIN | MANAGER | WAREHOUSE | SALES | VIEWER
+  role         String    @default("WAREHOUSE")
+  active       Boolean   @default(true)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  lastLoginAt  DateTime?
+
+  sessions       Session[]
+  inboundOrders  InboundOrder[]  @relation("InboundOperator")
+  outboundOrders OutboundOrder[] @relation("OutboundOperator")
+  ledgers        StockLedger[]   @relation("LedgerOperator")
+  auditLogs      AuditLog[]
+
+  @@index([role])
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  token     String   @unique
+  userId    String
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  userAgent String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+// ---------------------------------------------------------------- 商品档案
+
+model Product {
+  id       String  @id @default(cuid())
+  /// 内部编码，自动生成 LN0001 形式，也可手工指定
+  sku      String  @unique
+  name     String
+  brand    String?
+  model    String?
+  category String?
+
+  // 电脑专有配置字段
+  cpu    String?
+  ram    String?
+  disk   String?
+  gpu    String?
+  screen String?
+  color  String?
+
+  /// 采购成本，单位：分
+  costCents Int     @default(0)
+  /// 建议售价，单位：分
+  priceCents Int    @default(0)
+  /// 库存下限，低于此值在首页预警
+  minStock  Int     @default(0)
+
+  remark String?
+  /// JSON 字符串，预留给后期自定义字段（如保修期、批次），避免频繁改表
+  extra  String?
+  active Boolean @default(true)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  serials       SerialItem[]
+  ledgers       StockLedger[]
+  balances      StockBalance[]
+  inboundLines  InboundLine[]
+  outboundLines OutboundLine[]
+
+  @@index([brand])
+  @@index([name])
+  @@index([active])
+}
+
+// ---------------------------------------------------------------- 仓储结构
+
+model Warehouse {
+  id        String   @id @default(cuid())
+  code      String   @unique
+  name      String
+  address   String?
+  manager   String?
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now())
+
+  locations     Location[]
+  serials       SerialItem[]
+  balances      StockBalance[]
+  ledgers       StockLedger[]
+  inboundOrders InboundOrder[]
+  outboundOrders OutboundOrder[]
+}
+
+model Location {
+  id          String   @id @default(cuid())
+  warehouseId String
+  code        String
+  name        String
+  active      Boolean  @default(true)
+  createdAt   DateTime @default(now())
+
+  warehouse Warehouse    @relation(fields: [warehouseId], references: [id], onDelete: Cascade)
+  serials   SerialItem[]
+
+  @@unique([warehouseId, code])
+  @@index([warehouseId])
+}
+
+// ---------------------------------------------------------------- 往来单位
+
+model Partner {
+  id      String  @id @default(cuid())
+  /// SUPPLIER | CUSTOMER | BOTH
+  type    String  @default("BOTH")
+  code    String  @unique
+  name    String
+  contact String?
+  phone   String?
+  address String?
+  remark  String?
+  active  Boolean @default(true)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  inboundOrders  InboundOrder[]  @relation("InboundPartner")
+  outboundOrders OutboundOrder[] @relation("OutboundPartner")
+
+  @@index([type])
+  @@index([name])
+}
+
+// ---------------------------------------------------------------- 单件实物
+
+model SerialItem {
+  id        String @id @default(cuid())
+  /// 机器序列号，全局唯一
+  sn        String @unique
+  productId String
+
+  /// IN_STOCK(在库) | LOANED(借出) | SOLD(已售) | REPAIR(维修中) | SCRAP(报废)
+  status String @default("IN_STOCK")
+
+  warehouseId String?
+  locationId  String?
+
+  /// 该件入库时的成本（分），用于按件核算毛利
+  costCents Int @default(0)
+
+  inboundOrderNo  String?
+  inboundAt       DateTime?
+  outboundOrderNo String?
+  outboundAt      DateTime?
+
+  remark String?
+  extra  String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  product   Product    @relation(fields: [productId], references: [id])
+  warehouse Warehouse? @relation(fields: [warehouseId], references: [id])
+  location  Location?  @relation(fields: [locationId], references: [id])
+  ledgers   StockLedger[]
+
+  @@index([productId, status])
+  @@index([status])
+  @@index([warehouseId])
+  @@index([sn])
+}
+
+// ---------------------------------------------------------------- 库存流水（唯一真相）
+
+model StockLedger {
+  id String @id @default(cuid())
+
+  occurredAt DateTime @default(now())
+
+  productId   String
+  warehouseId String?
+  locationId  String?
+
+  /// 有符号数量：入库为正，出库为负
+  qty Int
+  /// IN | OUT
+  direction String
+  /// PURCHASE_IN | RETURN_IN | SALE_OUT | LOAN_OUT | RETURN_IN_LOAN | SCRAP_OUT | REPAIR_OUT | TRANSFER_IN | TRANSFER_OUT | ADJUST
+  bizType   String
+  /// 关联单据号
+  bizNo     String
+
+  serialId String?
+
+  operatorId String?
+  remark     String?
+
+  createdAt DateTime @default(now())
+
+  product   Product    @relation(fields: [productId], references: [id])
+  warehouse Warehouse? @relation(fields: [warehouseId], references: [id])
+  serial    SerialItem? @relation(fields: [serialId], references: [id], onDelete: SetNull)
+  operator  User?      @relation("LedgerOperator", fields: [operatorId], references: [id])
+
+  @@index([productId])
+  @@index([occurredAt])
+  @@index([bizNo])
+  @@index([serialId])
+}
+
+model StockBalance {
+  id String @id @default(cuid())
+
+  productId   String
+  warehouseId String
+  qty         Int @default(0)
+  updatedAt   DateTime @updatedAt
+
+  product   Product   @relation(fields: [productId], references: [id])
+  warehouse Warehouse @relation(fields: [warehouseId], references: [id])
+
+  @@unique([productId, warehouseId])
+  @@index([productId])
+}
+
+// ---------------------------------------------------------------- 入库单
+
+model InboundOrder {
+  id      String @id @default(cuid())
+  orderNo String @unique
+
+  /// PURCHASE(采购入库) | RETURN(退货入库) | LOAN_BACK(借出归还) | TRANSFER(调拨入库) | OTHER(其它入库)
+  type String @default("PURCHASE")
+  /// DRAFT | CONFIRMED | CANCELLED
+  status String @default("DRAFT")
+
+  partnerId   String?
+  warehouseId String
+  locationId  String?
+
+  bizDate DateTime @default(now())
+  /// 供应商送来的原始单号 / 采购单号
+  refNo   String?
+
+  totalQty         Int @default(0)
+  totalAmountCents Int @default(0)
+
+  operatorId String?
+  remark     String?
+  extra      String?
+
+  confirmedAt DateTime?
+  cancelledAt DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  partner   Partner?   @relation("InboundPartner", fields: [partnerId], references: [id])
+  warehouse Warehouse  @relation(fields: [warehouseId], references: [id])
+  operator  User?      @relation("InboundOperator", fields: [operatorId], references: [id])
+  lines     InboundLine[]
+
+  @@index([status])
+  @@index([bizDate])
+  @@index([warehouseId])
+}
+
+model InboundLine {
+  id      String @id @default(cuid())
+  orderId String
+  productId String
+
+  qty          Int
+  unitCostCents Int @default(0)
+
+  /// JSON 字符串数组，该行的序列号清单；采购入库必须有
+  snList String?
+
+  remark String?
+  extra  String?
+
+  order   InboundOrder @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  product Product      @relation(fields: [productId], references: [id])
+
+  @@index([orderId])
+  @@index([productId])
+}
+
+// ---------------------------------------------------------------- 出库单
+
+model OutboundOrder {
+  id      String @id @default(cuid())
+  orderNo String @unique
+
+  /// SALE(销售出库) | LOAN(借出) | SCRAP(报废) | REPAIR(送修) | TRANSFER(调拨出库) | OTHER(其它出库)
+  type String @default("SALE")
+  /// DRAFT | CONFIRMED | CANCELLED
+  status String @default("DRAFT")
+
+  partnerId   String?
+  warehouseId String
+
+  bizDate DateTime @default(now())
+  refNo   String?
+
+  totalQty         Int @default(0)
+  totalAmountCents Int @default(0)
+
+  operatorId String?
+  /// 借出类单据的预计归还日期
+  dueDate    DateTime?
+  remark     String?
+  extra      String?
+
+  confirmedAt DateTime?
+  cancelledAt DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  partner   Partner?  @relation("OutboundPartner", fields: [partnerId], references: [id])
+  warehouse Warehouse @relation(fields: [warehouseId], references: [id])
+  operator  User?     @relation("OutboundOperator", fields: [operatorId], references: [id])
+  lines     OutboundLine[]
+
+  @@index([status])
+  @@index([bizDate])
+  @@index([type])
+}
+
+model OutboundLine {
+  id      String @id @default(cuid())
+  orderId String
+  productId String
+
+  qty           Int
+  unitPriceCents Int @default(0)
+
+  /// JSON 字符串数组，出库必须精确到序列号
+  snList String?
+
+  remark String?
+  extra  String?
+
+  order   OutboundOrder @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  product Product       @relation(fields: [productId], references: [id])
+
+  @@index([orderId])
+  @@index([productId])
+}
+
+// ---------------------------------------------------------------- 审计与配置
+
+model AuditLog {
+  id        String   @id @default(cuid())
+  at        DateTime @default(now())
+  userId    String?
+  username  String
+  action    String
+  targetType String?
+  targetId  String?
+  detail    String?
+  ip        String?
+
+  user User? @relation(fields: [userId], references: [id])
+
+  @@index([at])
+  @@index([userId])
+  @@index([action])
+}
+
+/// 通用键值配置，后期加开关不必改表
+model AppSetting {
+  key       String   @id
+  value     String
+  updatedAt DateTime @updatedAt
+}
+
+/// 单据号发号器
+model Sequence {
+  key   String @id
+  value Int    @default(0)
+}

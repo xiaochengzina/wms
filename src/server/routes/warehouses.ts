@@ -1,0 +1,112 @@
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import { prisma } from '../db.js';
+import { conflict, notFound, parse } from '../lib/http.js';
+import { requirePermission } from '../lib/auth.js';
+import { writeAudit } from '../lib/audit.js';
+
+const warehouseSchema = z.object({
+  code: z.string().trim().min(1, '仓库编码不能为空').max(30),
+  name: z.string().trim().min(1, '仓库名称不能为空').max(80),
+  address: z.string().trim().max(200).optional().nullable(),
+  manager: z.string().trim().max(60).optional().nullable(),
+  active: z.boolean().default(true),
+});
+
+const locationSchema = z.object({
+  code: z.string().trim().min(1, '库位编码不能为空').max(30),
+  name: z.string().trim().min(1, '库位名称不能为空').max(80),
+  active: z.boolean().default(true),
+});
+
+export default async function warehouseRoutes(app: FastifyInstance) {
+  // ---------------------------------------------------------------- 仓库
+  app.get('/', { preHandler: requirePermission('warehouse:read') }, async () => {
+    const items = await prisma.warehouse.findMany({
+      orderBy: { createdAt: 'asc' },
+      include: {
+        _count: { select: { locations: true, serials: true } },
+      },
+    });
+    return items.map((w) => ({
+      ...w,
+      locationCount: w._count.locations,
+      serialCount: w._count.serials,
+      _count: undefined,
+    }));
+  });
+
+  app.post('/', { preHandler: requirePermission('warehouse:write') }, async (req) => {
+    const body = parse(warehouseSchema, req.body);
+    const dup = await prisma.warehouse.findUnique({ where: { code: body.code } });
+    if (dup) throw conflict(`仓库编码 ${body.code} 已存在`);
+    const wh = await prisma.warehouse.create({ data: body });
+    await writeAudit(req, { action: 'WAREHOUSE_CREATE', targetType: 'Warehouse', targetId: wh.id, detail: body });
+    return wh;
+  });
+
+  app.put('/:id', { preHandler: requirePermission('warehouse:write') }, async (req) => {
+    const { id } = req.params as { id: string };
+    const body = parse(warehouseSchema.partial(), req.body);
+    const existing = await prisma.warehouse.findUnique({ where: { id } });
+    if (!existing) throw notFound('仓库不存在');
+    if (body.code && body.code !== existing.code) {
+      const dup = await prisma.warehouse.findUnique({ where: { code: body.code } });
+      if (dup) throw conflict(`仓库编码 ${body.code} 已被占用`);
+    }
+    const wh = await prisma.warehouse.update({ where: { id }, data: body });
+    await writeAudit(req, { action: 'WAREHOUSE_UPDATE', targetType: 'Warehouse', targetId: id, detail: body });
+    return wh;
+  });
+
+  // ---------------------------------------------------------------- 库位
+  app.get('/:id/locations', { preHandler: requirePermission('warehouse:read') }, async (req) => {
+    const { id } = req.params as { id: string };
+    return prisma.location.findMany({ where: { warehouseId: id }, orderBy: { code: 'asc' } });
+  });
+
+  app.post('/:id/locations', { preHandler: requirePermission('warehouse:write') }, async (req) => {
+    const { id } = req.params as { id: string };
+    const body = parse(locationSchema, req.body);
+    const wh = await prisma.warehouse.findUnique({ where: { id } });
+    if (!wh) throw notFound('仓库不存在');
+
+    const dup = await prisma.location.findUnique({ where: { warehouseId_code: { warehouseId: id, code: body.code } } });
+    if (dup) throw conflict(`库位编码 ${body.code} 在该仓库中已存在`);
+
+    const loc = await prisma.location.create({ data: { ...body, warehouseId: id } });
+    await writeAudit(req, { action: 'LOCATION_CREATE', targetType: 'Location', targetId: loc.id, detail: body });
+    return loc;
+  });
+
+  app.put('/:id/locations/:locationId', { preHandler: requirePermission('warehouse:write') }, async (req) => {
+    const { locationId } = req.params as { id: string; locationId: string };
+    const body = parse(locationSchema.partial(), req.body);
+    const loc = await prisma.location.update({ where: { id: locationId }, data: body });
+    await writeAudit(req, { action: 'LOCATION_UPDATE', targetType: 'Location', targetId: locationId, detail: body });
+    return loc;
+  });
+
+  app.delete('/:id/locations/:locationId', { preHandler: requirePermission('warehouse:write') }, async (req) => {
+    const { id, locationId } = req.params as { id: string; locationId: string };
+
+    const loc = await prisma.location.findUnique({ where: { id: locationId } });
+    if (!loc) throw notFound('库位不存在');
+    if (loc.warehouseId !== id) throw notFound('库位不属于该仓库');
+
+    // 有机器就不许删：删掉会让这些机器失去库位（变成"未归位"），是静默的数据损坏
+    const used = await prisma.serialItem.count({ where: { locationId } });
+    if (used > 0) {
+      throw conflict(`库位 ${loc.code} 上还有 ${used} 台机器，请先移到别的库位再删除`);
+    }
+
+    await prisma.location.delete({ where: { id: locationId } });
+    await writeAudit(req, {
+      action: 'LOCATION_DELETE',
+      targetType: 'Location',
+      targetId: locationId,
+      detail: { code: loc.code, name: loc.name, warehouseId: loc.warehouseId },
+    });
+    return { ok: true };
+  });
+}

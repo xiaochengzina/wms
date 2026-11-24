@@ -1,0 +1,90 @@
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { Spin } from 'antd';
+import { api, setUnauthorizedHandler } from './api';
+import type { CurrentUser } from './types';
+
+interface AuthState {
+  user: CurrentUser | null;
+  roleLabel: string;
+  permissions: string[];
+  loading: boolean;
+  login: (username: string, password: string) => Promise<void>;
+  logout: () => Promise<void>;
+  can: (perm: string) => boolean;
+  refresh: () => Promise<void>;
+}
+
+const AuthContext = createContext<AuthState | null>(null);
+
+export function AuthProvider({ children }: { children: React.ReactNode }) {
+  const [user, setUser] = useState<CurrentUser | null>(null);
+  const [roleLabel, setRoleLabel] = useState('');
+  const [permissions, setPermissions] = useState<string[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  const loadMe = useCallback(async () => {
+    try {
+      const data = await api.get<{ user: CurrentUser | null; roleLabel: string; permissions: string[] }>('/auth/me');
+      setUser(data.user ?? null);
+      setRoleLabel(data.roleLabel ?? '');
+      setPermissions(data.permissions ?? []);
+    } catch {
+      setUser(null);
+      setPermissions([]);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      setUser(null);
+      setPermissions([]);
+    });
+    loadMe();
+  }, [loadMe]);
+
+  const login = useCallback(async (username: string, password: string) => {
+    const data = await api.post<{ user: CurrentUser; permissions: string[] }>('/auth/login', { username, password });
+    setUser(data.user);
+    setPermissions(data.permissions ?? []);
+    try {
+      const me = await api.get<{ roleLabel: string }>('/auth/me');
+      setRoleLabel(me.roleLabel);
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
+  const logout = useCallback(async () => {
+    try {
+      await api.post('/auth/logout');
+    } finally {
+      setUser(null);
+      setPermissions([]);
+    }
+  }, []);
+
+  const can = useCallback((perm: string) => permissions.includes(perm), [permissions]);
+
+  const value = useMemo(
+    () => ({ user, roleLabel, permissions, loading, login, logout, can, refresh: loadMe }),
+    [user, roleLabel, permissions, loading, login, logout, can, loadMe],
+  );
+
+  if (loading) {
+    return (
+      <div style={{ height: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+        <Spin size="large" tip="正在加载…" />
+      </div>
+    );
+  }
+
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+}
+
+export function useAuth(): AuthState {
+  const ctx = useContext(AuthContext);
+  if (!ctx) throw new Error('useAuth 必须在 AuthProvider 内部使用');
+  return ctx;
+}

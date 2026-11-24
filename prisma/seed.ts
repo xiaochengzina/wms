@@ -1,0 +1,257 @@
+import '../src/server/env.js';
+import { prisma } from '../src/server/db.js';
+import { hashPassword } from '../src/server/lib/auth.js';
+import { confirmInboundOrder, confirmOutboundOrder } from '../src/server/services/stock.js';
+
+const withDemo = process.argv.includes('--demo');
+
+function randomSn(prefix: string): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let s = '';
+  for (let i = 0; i < 8; i += 1) s += chars[Math.floor(Math.random() * chars.length)];
+  return `${prefix}${s}`;
+}
+
+async function seedBase() {
+  // ---------------------------------------------------------------- 管理员
+  const admin = await prisma.user.upsert({
+    where: { username: 'admin' },
+    update: {},
+    create: {
+      username: 'admin',
+      passwordHash: hashPassword('123456'),
+      displayName: '系统管理员',
+      role: 'ADMIN',
+    },
+  });
+  console.log(`  ✓ 管理员账号：admin / 123456`);
+
+  // ---------------------------------------------------------------- 默认仓库
+  let warehouse = await prisma.warehouse.findFirst({ where: { code: 'WH001' } });
+  if (!warehouse) {
+    warehouse = await prisma.warehouse.create({
+      data: { code: 'WH001', name: '总仓', address: '公司仓库', manager: '仓管' },
+    });
+    console.log(`  ✓ 默认仓库：总仓`);
+  } else {
+    console.log(`  ✓ 默认仓库已存在：${warehouse.name}`);
+  }
+
+  // 库位缺失时补齐（清空数据或误删后仍能正常使用）
+  const locCount = await prisma.location.count({ where: { warehouseId: warehouse.id } });
+  if (locCount === 0) {
+    const locations = [];
+    for (const zone of ['A', 'B']) {
+      for (let shelf = 1; shelf <= 2; shelf += 1) {
+        for (let layer = 1; layer <= 3; layer += 1) {
+          locations.push({
+            warehouseId: warehouse.id,
+            code: `${zone}-${String(shelf).padStart(2, '0')}-${String(layer).padStart(2, '0')}`,
+            name: `${zone}区 ${shelf}号架 ${layer}层`,
+          });
+        }
+      }
+    }
+    await prisma.location.createMany({ data: locations });
+    console.log(`  ✓ 已生成 ${locations.length} 个库位`);
+  } else {
+    console.log(`  ✓ 库位已存在：${locCount} 个`);
+  }
+
+  return { admin, warehouse };
+}
+
+async function seedDemo(adminId: string, warehouseId: string) {
+  const existing = await prisma.product.count();
+  if (existing > 0) {
+    console.log('  · 已有商品数据，跳过演示数据');
+    return;
+  }
+
+  console.log('  · 正在生成演示数据…');
+
+  const suppliers = await Promise.all(
+    [
+      { code: 'GYS0001', name: '联想华南分销中心', contact: '张经理', phone: '0755-88880001' },
+      { code: 'GYS0002', name: '华强北渠道商', contact: '李经理', phone: '0755-88880002' },
+    ].map((p) => prisma.partner.create({ data: { ...p, type: 'SUPPLIER' } })),
+  );
+
+  const customers = await Promise.all(
+    [
+      { code: 'KH0001', name: '深圳云图科技有限公司', contact: '王工', phone: '0755-66660001' },
+      { code: 'KH0002', name: '广州锐创信息技术有限公司', contact: '陈总', phone: '020-66660002' },
+    ].map((p) => prisma.partner.create({ data: { ...p, type: 'CUSTOMER' } })),
+  );
+
+  const productDefs = [
+    { name: 'ThinkPad X1 Carbon Gen 12', brand: '联想', model: 'X1 Carbon', cpu: 'i7-1365U', ram: '32G', disk: '1T SSD', gpu: '集显', screen: '14英寸 2.8K', color: '黑色', costCents: 899900, priceCents: 1099900, minStock: 3 },
+    { name: 'MacBook Air 15 M3', brand: '苹果', model: 'MacBook Air 15', cpu: 'Apple M3', ram: '16G', disk: '512G SSD', gpu: '集显', screen: '15.3英寸', color: '午夜色', costCents: 849900, priceCents: 1049900, minStock: 2 },
+    { name: 'Dell XPS 14 9440', brand: '戴尔', model: 'XPS 14', cpu: 'Ultra 7 155H', ram: '32G', disk: '1T SSD', gpu: 'RTX 4050', screen: '14.5英寸 OLED', color: '银色', costCents: 1099900, priceCents: 1299900, minStock: 2 },
+    { name: 'HP EliteBook 840 G11', brand: '惠普', model: 'EliteBook 840', cpu: 'Ultra 5 125U', ram: '16G', disk: '512G SSD', gpu: '集显', screen: '14英寸', color: '银色', costCents: 629900, priceCents: 769900, minStock: 5 },
+    { name: '华为 MateBook X Pro 2024', brand: '华为', model: 'MateBook X Pro', cpu: 'Ultra 9 185H', ram: '32G', disk: '2T SSD', gpu: '集显', screen: '14.2英寸 3.1K', color: '星闪银', costCents: 1199900, priceCents: 1399900, minStock: 2 },
+  ];
+
+  const products: any[] = [];
+  for (let i = 0; i < productDefs.length; i += 1) {
+    const def = productDefs[i];
+    products.push(
+      await prisma.product.create({
+        data: { ...def, sku: `LN${String(i + 1).padStart(4, '0')}`, category: '笔记本电脑' },
+      }),
+    );
+  }
+  await prisma.sequence.upsert({
+    where: { key: 'SKU' },
+    create: { key: 'SKU', value: products.length },
+    update: { value: products.length },
+  });
+
+  // ---------- 采购入库（分多批、放到不同库位，模拟真实收货） ----------
+  const locs = await prisma.location.findMany({ where: { warehouseId }, orderBy: { code: 'asc' } });
+  if (locs.length < 3) throw new Error('库位不足，请先初始化库位');
+
+  const receipts = [
+    {
+      loc: locs[0],
+      partnerId: suppliers[0].id,
+      remark: '演示数据：首批到货',
+      refNo: '采购单 PO-20261120',
+      lines: [
+        { product: products[0], qty: 4, prefix: 'PF' },
+        { product: products[1], qty: 1, prefix: 'C02' },
+      ],
+    },
+    {
+      loc: locs[1],
+      partnerId: suppliers[0].id,
+      remark: '演示数据：补货',
+      refNo: '采购单 PO-20261122',
+      lines: [
+        { product: products[1], qty: 2, prefix: 'C02' },
+        { product: products[2], qty: 2, prefix: 'DX' },
+      ],
+    },
+    {
+      loc: locs[2],
+      partnerId: suppliers[1].id,
+      remark: '演示数据：渠道到货',
+      refNo: null,
+      lines: [{ product: products[3], qty: 2, prefix: 'HP' }],
+    },
+  ];
+
+  let seq = 0;
+  for (const r of receipts) {
+    seq += 1;
+    const order = await prisma.inboundOrder.create({
+      data: {
+        orderNo: `RK-DEMO-000${seq}`,
+        type: 'PURCHASE',
+        status: 'DRAFT',
+        partnerId: r.partnerId,
+        warehouseId,
+        locationId: r.loc.id,
+        refNo: r.refNo,
+        remark: r.remark,
+        operatorId: adminId,
+        totalQty: r.lines.reduce((s, l) => s + l.qty, 0),
+        totalAmountCents: r.lines.reduce((s, l) => s + l.qty * l.product.costCents, 0),
+        lines: {
+          create: r.lines.map((l) => ({
+            productId: l.product.id,
+            qty: l.qty,
+            unitCostCents: l.product.costCents,
+            snList: JSON.stringify(Array.from({ length: l.qty }, () => randomSn(l.prefix))),
+          })),
+        },
+      },
+    });
+    await confirmInboundOrder(order.id, { userId: adminId, username: 'admin' });
+    console.log(`  ✓ 入库单 ${order.orderNo}（${r.lines.reduce((s, l) => s + l.qty, 0)} 台 → ${r.loc.code}）`);
+  }
+
+  // ---------- 销售出库 ----------
+  const inStock = await prisma.serialItem.findMany({ where: { status: 'IN_STOCK' }, orderBy: { sn: 'asc' } });
+  const toSell = inStock.filter((s) => s.productId === products[1].id).slice(0, 1);
+  const toLoan = inStock.filter((s) => s.productId === products[2].id).slice(0, 1);
+
+  if (toSell.length > 0) {
+    const sale = await prisma.outboundOrder.create({
+      data: {
+        orderNo: 'CK-DEMO-0001',
+        type: 'SALE',
+        status: 'DRAFT',
+        partnerId: customers[0].id,
+        warehouseId,
+        remark: '演示数据：客户订单',
+        operatorId: adminId,
+        totalQty: toSell.length,
+        totalAmountCents: toSell.length * products[1].priceCents,
+        lines: {
+          create: [
+            {
+              productId: products[1].id,
+              qty: toSell.length,
+              unitPriceCents: products[1].priceCents,
+              snList: JSON.stringify(toSell.map((s) => s.sn)),
+            },
+          ],
+        },
+      },
+    });
+    await confirmOutboundOrder(sale.id, { userId: adminId, username: 'admin' });
+    console.log(`  ✓ 出库单 ${sale.orderNo}（销售 1 台）`);
+  }
+
+  if (toLoan.length > 0) {
+    const due = new Date();
+    due.setDate(due.getDate() - 3); // 故意做成已逾期，方便看首页预警
+    const loan = await prisma.outboundOrder.create({
+      data: {
+        orderNo: 'CK-DEMO-0002',
+        type: 'LOAN',
+        status: 'DRAFT',
+        partnerId: customers[1].id,
+        warehouseId,
+        dueDate: due,
+        remark: '演示数据：样机借出（已逾期）',
+        operatorId: adminId,
+        totalQty: toLoan.length,
+        totalAmountCents: 0,
+        lines: {
+          create: [
+            {
+              productId: products[2].id,
+              qty: toLoan.length,
+              unitPriceCents: 0,
+              snList: JSON.stringify(toLoan.map((s) => s.sn)),
+            },
+          ],
+        },
+      },
+    });
+    await confirmOutboundOrder(loan.id, { userId: adminId, username: 'admin' });
+    console.log(`  ✓ 出库单 ${loan.orderNo}（借出 1 台，已逾期）`);
+  }
+
+  console.log('  · 演示数据生成完毕');
+}
+
+async function main() {
+  console.log('\n正在初始化数据库…\n');
+  const { admin, warehouse } = await seedBase();
+  if (withDemo) {
+    await seedDemo(admin.id, warehouse.id);
+  }
+  console.log('\n完成。启动命令：npm run dev 或 npm start\n');
+}
+
+main()
+  .catch((err) => {
+    console.error('初始化失败：', err);
+    process.exitCode = 1;
+  })
+  .finally(async () => {
+    await prisma.$disconnect();
+  });

@@ -1,0 +1,25 @@
+# 依赖
+node_modules/
+
+# 构建产物（npm run build 生成）
+dist/
+
+# 本机数据库与备份 —— 业务数据，绝对不进仓库
+data/
+backups/
+
+# 自检脚本产生的截图和日志
+.artifacts/
+
+# 本机环境变量（参考 .env.example）
+.env
+
+# 日志与系统临时文件
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+
+# 编辑器
+.vscode/
+.idea/
