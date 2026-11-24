@@ -26,6 +26,7 @@ export default function CameraScanner({ open, onClose, onDetect, title = '相机
   const streamRef = useRef<MediaStream | null>(null);
   const trackRef = useRef<MediaStreamTrack | null>(null);
   const lastRef = useRef<{ code: string; at: number }>({ code: '', at: 0 });
+  const listRef = useRef<HTMLDivElement | null>(null);
   // 用 ref 拿回调，避免父组件每次渲染都重开摄像头
   const onDetectRef = useRef(onDetect);
   useEffect(() => {
@@ -135,7 +136,7 @@ export default function CameraScanner({ open, onClose, onDetect, title = '相机
                 if (!(text === lastRef.current.code && now - lastRef.current.at < 1200)) {
                   lastRef.current = { code: text, at: now };
                   navigator.vibrate?.(60);
-                  setHits((h) => (h.includes(text) ? h : [...h, text].slice(-6)));
+                  setHits((h) => (h.includes(text) ? h : [...h, text]));
                   onDetectRef.current(text);
                 }
               }
@@ -175,6 +176,12 @@ export default function CameraScanner({ open, onClose, onDetect, title = '相机
       if (videoRef.current) videoRef.current.srcObject = null;
     };
   }, [open, facing, mode]);
+
+  // 每扫到新码，把列表滚到底部，保证看到的是刚扫的那个
+  useEffect(() => {
+    const el = listRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [hits]);
 
   const toggleTorch = async () => {
     const track = trackRef.current;
@@ -279,10 +286,19 @@ export default function CameraScanner({ open, onClose, onDetect, title = '相机
           <Typography.Text type="secondary" style={{ fontSize: 12 }}>
             已扫到 {hits.length} 个：
           </Typography.Text>
-          <div style={{ marginTop: 4 }}>
+          <div
+            ref={listRef}
+            style={{
+              marginTop: 4,
+              maxHeight: 118,
+              overflowY: 'auto',
+              overscrollBehavior: 'contain',
+              paddingRight: 2,
+            }}
+          >
             <Space size={[4, 4]} wrap>
-              {hits.map((h) => (
-                <Tag key={h} color="green" style={{ fontFamily: 'Consolas, monospace' }}>
+              {hits.map((h, i) => (
+                <Tag key={`${h}-${i}`} color="green" style={{ fontFamily: 'Consolas, monospace' }}>
                   {h}
                 </Tag>
               ))}

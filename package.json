@@ -19,6 +19,8 @@
     "test:ui": "node scripts/ui-check.mjs",
     "test:mobile": "node scripts/mobile-check.mjs",
     "test:camera": "node scripts/camera-check.mjs",
+    "test:qr": "node scripts/qr-scan-check.mjs",
+    "test:bench": "node scripts/scan-bench.mjs",
     "test:label": "node scripts/label-check.mjs",
     "test:label-pages": "node scripts/label-pages-check.mjs",
     "db:push": "prisma db push",
