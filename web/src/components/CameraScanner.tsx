@@ -21,7 +21,7 @@ interface Props {
  */
 export default function CameraScanner({ open, onClose, onDetect, title = '相机扫码' }: Props) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
-  const controlsRef = useRef<{ stop: () => void } | null>(null);
+  const controlsRef = useRef<{ stop: () => void; switchTorch?: (on: boolean) => Promise<void> } | null>(null);
   const lastRef = useRef<{ code: string; at: number }>({ code: '', at: 0 });
   // 用 ref 拿回调，避免父组件每次渲染都重开摄像头
   const onDetectRef = useRef(onDetect);
@@ -32,6 +32,12 @@ export default function CameraScanner({ open, onClose, onDetect, title = '相机
   const [error, setError] = useState('');
   const [hits, setHits] = useState<string[]>([]);
   const [ready, setReady] = useState(false);
+  /** 实际拿到的分辨率，显示出来方便判断画质 */
+  const [res, setRes] = useState('');
+  /** 默认用后置摄像头；前置作为备用 */
+  const [facing, setFacing] = useState<'environment' | 'user'>('environment');
+  const [torchOn, setTorchOn] = useState(false);
+  const [torchable, setTorchable] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -40,6 +46,9 @@ export default function CameraScanner({ open, onClose, onDetect, title = '相机
     setError('');
     setHits([]);
     setReady(false);
+    setRes('');
+    setTorchOn(false);
+    setTorchable(false);
 
     const start = async () => {
       if (typeof window === 'undefined') return;
@@ -55,21 +64,35 @@ export default function CameraScanner({ open, onClose, onDetect, title = '相机
 
       try {
         const { BrowserMultiFormatReader } = await import('@zxing/browser');
-        const reader = new BrowserMultiFormatReader(undefined, { delayBetweenScanAttempts: 150 });
+        const reader = new BrowserMultiFormatReader(undefined, { delayBetweenScanAttempts: 120 });
 
-        const controls = await reader.decodeFromVideoDevice(undefined, videoRef.current ?? undefined, (result) => {
-          if (!result) return;
-          const text = result.getText().trim().toUpperCase();
-          if (!text) return;
-          const now = Date.now();
-          // 同一个码在 1.2 秒内不重复上报（摄像头会连续识别到同一个条码）
-          if (text === lastRef.current.code && now - lastRef.current.at < 1200) return;
-          lastRef.current = { code: text, at: now };
+        // 关键：明确要后置摄像头 + 高分辨率 + 连续对焦。
+        // 不指定的话浏览器会给你默认的 640×480，条码小了就糊成一团。
+        const controls = await reader.decodeFromConstraints(
+          {
+            audio: false,
+            video: {
+              facingMode: { ideal: facing },
+              width: { ideal: 1920 },
+              height: { ideal: 1080 },
+              advanced: [{ focusMode: 'continuous' } as any],
+            },
+          },
+          videoRef.current ?? undefined,
+          (result) => {
+            if (!result) return;
+            const text = result.getText().trim().toUpperCase();
+            if (!text) return;
+            const now = Date.now();
+            // 同一个码在 1.2 秒内不重复上报（摄像头会连续识别到同一个条码）
+            if (text === lastRef.current.code && now - lastRef.current.at < 1200) return;
+            lastRef.current = { code: text, at: now };
 
-          navigator.vibrate?.(60);
-          setHits((h) => (h.includes(text) ? h : [...h, text].slice(-6)));
-          onDetectRef.current(text);
-        });
+            navigator.vibrate?.(60);
+            setHits((h) => (h.includes(text) ? h : [...h, text].slice(-6)));
+            onDetectRef.current(text);
+          },
+        );
 
         if (stopped) {
           controls.stop();
@@ -77,6 +100,15 @@ export default function CameraScanner({ open, onClose, onDetect, title = '相机
         }
         controlsRef.current = controls;
         setReady(true);
+
+        // 读一下实际生效的分辨率（浏览器可能给不到 1080p）
+        const stream = videoRef.current?.srcObject as MediaStream | null;
+        const track = stream?.getVideoTracks?.()[0];
+        const settings = track?.getSettings?.();
+        if (settings?.width && settings?.height) {
+          setRes(`${settings.width}×${settings.height}`);
+        }
+        setTorchable(typeof controls.switchTorch === 'function');
       } catch (err: any) {
         const name = err?.name ?? '';
         if (name === 'NotAllowedError') {
@@ -98,7 +130,17 @@ export default function CameraScanner({ open, onClose, onDetect, title = '相机
       controlsRef.current?.stop();
       controlsRef.current = null;
     };
-  }, [open]);
+  }, [open, facing]);
+
+  const toggleTorch = async () => {
+    try {
+      await controlsRef.current?.switchTorch?.(!torchOn);
+      setTorchOn((v) => !v);
+    } catch {
+      // 有些机型声明支持但实际不给用，静默降级
+      setTorchable(false);
+    }
+  };
 
   return (
     <Modal
@@ -127,7 +169,7 @@ export default function CameraScanner({ open, onClose, onDetect, title = '相机
           autoPlay
           style={{
             width: '100%',
-            aspectRatio: '4 / 3',
+            aspectRatio: '16 / 9',
             objectFit: 'cover',
             background: '#000',
             borderRadius: 8,
@@ -138,7 +180,7 @@ export default function CameraScanner({ open, onClose, onDetect, title = '相机
           <div
             style={{
               position: 'absolute',
-              inset: '18% 10%',
+              inset: '22% 8%',
               border: '2px solid rgba(255,255,255,0.85)',
               borderRadius: 8,
               boxShadow: '0 0 0 9999px rgba(0,0,0,0.25)',
@@ -151,9 +193,36 @@ export default function CameraScanner({ open, onClose, onDetect, title = '相机
       {error && <Alert type="warning" showIcon style={{ marginTop: 12 }} message="摄像头用不了" description={error} />}
 
       {!error && (
-        <Typography.Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 10 }}>
-          {ready ? '把条码对准框内，识别成功会自动填到扫码框里，可以连续扫多个。' : '正在打开摄像头…'}
-        </Typography.Text>
+        <div
+          style={{
+            marginTop: 10,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 8,
+            flexWrap: 'wrap',
+          }}
+        >
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            {ready ? `把条码对准框内${res ? ` · 画面 ${res}` : ''}` : '正在打开摄像头…'}
+          </Typography.Text>
+          <Space size={8}>
+            {torchable && (
+              <Button size="small" type={torchOn ? 'primary' : 'default'} onClick={toggleTorch}>
+                {torchOn ? '关手电筒' : '手电筒'}
+              </Button>
+            )}
+            <Button
+              size="small"
+              onClick={() => {
+                setTorchOn(false);
+                setFacing((f) => (f === 'environment' ? 'user' : 'environment'));
+              }}
+            >
+              切换摄像头
+            </Button>
+          </Space>
+        </div>
       )}
 
       {hits.length > 0 && (

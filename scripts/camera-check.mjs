@@ -84,13 +84,17 @@ console.log(`\n[1] HTTPS 下打开相机（https://${LAN ?? HOST}）`);
       height: v?.videoHeight ?? 0,
       readyState: v?.readyState ?? 0,
       alertText: document.querySelector('.ant-alert')?.textContent ?? '',
+      hint: document.querySelector('.ant-modal-body')?.textContent?.slice(0, 80) ?? '',
     };
   });
 
   console.log(`  安全上下文: ${state.secure}`);
   console.log(`  视频流: ${state.width}×${state.height}（readyState=${state.readyState}）`);
+  console.log(`  界面提示: ${state.hint}`);
   if (!state.secure) problems.push('https 下 isSecureContext 为 false');
   if (!state.hasVideo || state.width === 0) problems.push('https 下没有取到摄像头画面');
+  // 画质回归保护：不请求高分辨率时浏览器只给 640×480，条码小了会扫不出
+  if (state.width < 1280) problems.push(`摄像头分辨率偏低：${state.width}×${state.height}（应 ≥1280）`);
   if (state.alertText) problems.push(`https 下出现告警：${state.alertText.slice(0, 60)}`);
 
   await page.screenshot({ path: path.join(OUT, '20-camera-https.png') });
