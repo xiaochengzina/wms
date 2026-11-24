@@ -54,8 +54,8 @@ export async function getAutostartStatus(): Promise<AutostartStatus> {
     taskName: AUTOSTART_FILENAME,
     path: file,
     detail: enabled
-      ? `已设置：登录 Windows 后自动启动（后台运行，不弹窗口，停止请用「停止服务.bat」）`
-      : '未设置：目前需要手动双击 start.bat',
+      ? `已设置：登录 Windows 后自动启动（托盘图标，左下角任务栏）`
+      : '未设置：目前需要手动双击 tray.vbs 或 start.bat',
   };
 }
 
@@ -66,8 +66,9 @@ export async function setAutostart(enable: boolean): Promise<AutostartStatus> {
 
   const file = startupFilePath();
   const startBat = path.join(ROOT_DIR, 'start.bat');
-  // 有隐藏启动器就用它：开机时不会闪一个黑窗口。
-  // 注意文件名必须是纯英文：这个 .bat 的内容由 cmd 按当前代码页解析，中文路径会被拆错。
+  // 优先用托盘（带图标，能右键停止/重启/备份），其次是纯后台启动器。
+  // 文件名必须是纯英文：这个 .bat 的内容由 cmd 按当前代码页解析，中文路径会被拆错。
+  const trayVbs = path.join(ROOT_DIR, 'tray.vbs');
   const hiddenVbs = path.join(ROOT_DIR, 'start-hidden.vbs');
 
   try {
@@ -75,22 +76,31 @@ export async function setAutostart(enable: boolean): Promise<AutostartStatus> {
       if (!fs.existsSync(startBat)) throw new Error(`找不到启动脚本：${startBat}`);
       fs.mkdirSync(path.dirname(file), { recursive: true });
       // 用 chcp 65001 保证路径里有中文时也不乱码；文件本身写成无 BOM 的 UTF-8
-      const useHidden = fs.existsSync(hiddenVbs);
-      const content = useHidden
+      const useTray = fs.existsSync(trayVbs);
+      const useHidden = !useTray && fs.existsSync(hiddenVbs);
+      const content = useTray
         ? [
             '@echo off',
             'chcp 65001 >nul',
             `cd /d "${ROOT_DIR}"`,
-            `wscript.exe "${hiddenVbs}"`,
+            `wscript.exe "${trayVbs}"`,
             '',
           ].join('\r\n')
-        : [
-            '@echo off',
-            'chcp 65001 >nul',
-            `cd /d "${ROOT_DIR}"`,
-            `call "${startBat}"`,
-            '',
-          ].join('\r\n');
+        : useHidden
+          ? [
+              '@echo off',
+              'chcp 65001 >nul',
+              `cd /d "${ROOT_DIR}"`,
+              `wscript.exe "${hiddenVbs}"`,
+              '',
+            ].join('\r\n')
+          : [
+              '@echo off',
+              'chcp 65001 >nul',
+              `cd /d "${ROOT_DIR}"`,
+              `call "${startBat}"`,
+              '',
+            ].join('\r\n');
       fs.writeFileSync(file, content, { encoding: 'utf8' });
     } else if (fs.existsSync(file)) {
       fs.unlinkSync(file);

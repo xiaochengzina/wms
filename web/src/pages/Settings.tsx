@@ -281,8 +281,8 @@ export default function Settings() {
                 原理：在<b>当前用户</b>的「启动」文件夹里放一个{' '}
                 <code>{autostart.data?.taskName ?? 'WMS-Laptop.bat'}</code>，登录 Windows 时自动执行。
                 <br />
-                <b>开机启动是后台运行的，不会弹出黑窗口</b>：停止请用文件夹里的「停止服务.bat」，
-                出问题看 <code>logs\server.log</code>。这个操作不需要管理员权限；
+                <b>启动后是任务栏右下角的一个托盘图标，没有窗口</b>：右键图标可以打开系统、
+                查看日志、重启或停止服务、立即备份、开关开机自启。这个操作不需要管理员权限；
                 如果需要「开机即启、不用登录」，得改成 Windows 服务（需要管理员）。
               </Typography.Text>
             </Space>
