@@ -41,6 +41,8 @@ const INCLUDE = [
   'vite.config.ts',
   '.env.example',
   'README.md',
+  'start-hidden.vbs',
+  '停止服务.bat',
 ];
 
 const SKIP_INSIDE = new Set(['node_modules', '.git', 'data', 'backups', '.artifacts', 'release', '.env']);
@@ -155,31 +157,9 @@ if (GREEN) {
   buildDatabase(path.join(STAGE, 'data', 'wms.db'));
   fs.copyFileSync(path.join(STAGE, 'data', 'wms.db'), path.join(STAGE, 'data', 'wms-template.db'));
 
-  // 4. 启动脚本：用包里的 node，而不是系统的
-  fs.writeFileSync(
-    path.join(STAGE, 'start.bat'),
-    [
-      '@echo off',
-      'chcp 65001 >nul',
-      'cd /d "%~dp0"',
-      'title 笔记本仓库管理系统  v' + VERSION,
-      'if not exist "runtime\\node.exe" (',
-      '  echo [错误] 找不到 runtime\\node.exe，包可能解压不完整。',
-      '  pause',
-      '  exit /b 1',
-      ')',
-      'if not exist "data\\wms.db" (',
-      '  echo [提示] 没有数据库，正在用模板重建一份空库…',
-      '  copy /y "data\\wms-template.db" "data\\wms.db" >nul',
-      ')',
-      '"%~dp0runtime\\node.exe" "%~dp0node_modules\\tsx\\dist\\cli.mjs" "%~dp0src\\server\\index.ts"',
-      'echo.',
-      'echo 服务已停止。按任意键关闭窗口。',
-      'pause >nul',
-      '',
-    ].join('\r\n'),
-    'utf8',
-  );
+  // 4. 启动脚本统一用仓库里那份（内部会自动找 runtime\node.exe）。
+  //    .bat 只保留 ASCII 三行，中文提示由 scripts/start-console.mjs 打 ——
+  //    cmd.exe 读 .bat 用的是当前代码页，写中文会被拆错。
 
   fs.writeFileSync(
     path.join(STAGE, '重置数据.bat'),
@@ -225,17 +205,23 @@ ${'='.repeat(46)}
   用管理员 PowerShell 运行：scripts\\open-firewall.ps1
   （放行 80 和 443 端口，只需做一次）
 
-【三、开机自动启动】
+【三、不想看到黑窗口？】
+  双击「start-hidden.vbs」（隐藏窗口启动）：服务在后台跑，不弹窗口。
+  停止请双击「停止服务.bat」。
+  出问题时看 logs\\server.log（里面有完整日志）。
+  开机自启也是按隐藏方式启动的（系统设置里那个开关）。
+
+【四、开机自动启动】
   浏览器里「系统设置 → 开机自动启动」点一下即可（不需要管理员权限）。
 
-【四、备份】
+【五、备份】
   「系统设置」里默认已开启自动备份（每天一次，保留 30 份），备份在 backups\\ 目录。
   恢复：停服务 → 把备份文件复制成 data\\wms.db（删掉 data\\wms.db-wal 和 wms.db-shm）→ 启动。
 
-【五、想恢复成刚装好的样子】
+【六、想恢复成刚装好的样子】
   双击 重置数据.bat（会把当前数据库另存为 data\\wms.db.bak，再套用模板）。
 
-【六、这个包里有什么】
+【七、这个包里有什么】
   runtime\\node.exe        这就是 Node 运行时（88MB），系统里不用装
   node_modules\\           运行依赖（已删掉前端构建用的包）
   dist\\web\\               已经构建好的网页
@@ -243,7 +229,7 @@ ${'='.repeat(46)}
   data\\wms-template.db     空库模板，重置时用
   src\\ prisma\\ scripts\\   源码和脚本（想改代码的话）
 
-【七、注意】
+【八、注意】
   - 不要把这个文件夹放在网盘同步目录里（数据库文件被同步会损坏）
   - 不要在两个地方同时启动同一份数据（会锁库）
   - 想改端口：新建 .env 文件，写一行 PORT=8080（参考 .env.example）
@@ -278,6 +264,9 @@ ${WITH_DEPS ? '    npm run setup' : '    npm install\n    npm run build\n    npm
 
   浏览器打开上面的地址即可，登录 admin / 123456，登录后马上改密码。
 
+  不想看到黑窗口：双击 start-hidden.vbs 后台启动，停止用「停止服务.bat」，
+  日志在 logs\server.log。
+
 【四、让局域网其它电脑/手机能访问】
   用管理员 PowerShell 运行：scripts\\open-firewall.ps1
   （会放行 80 和 443 端口）
@@ -301,10 +290,8 @@ ${WITH_DEPS ? '    npm run setup' : '    npm install\n    npm run build\n    npm
 `;
 fs.writeFileSync(path.join(STAGE, '安装说明.txt'), readme, 'utf8');
 
-// 非绿色版用仓库里的 start.bat
-if (!GREEN) {
-  fs.copyFileSync(path.join(ROOT, 'start.bat'), path.join(STAGE, 'start.bat'));
-}
+// 启动脚本：绿色版和源码版共用同一个（内部会自动找 runtime\node.exe）
+fs.copyFileSync(path.join(ROOT, 'start.bat'), path.join(STAGE, 'start.bat'));
 
 // ---------------------------------------------------------------- 压缩
 console.log('  压缩中（绿色版比较慢，请稍等）…');

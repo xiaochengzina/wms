@@ -26,3 +26,6 @@ Thumbs.db
 
 # 发布打包产物
 release/
+
+# 后台启动的日志
+logs/
