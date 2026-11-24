@@ -320,7 +320,7 @@ namespace WMS
                     else
                     {
                         // 没有 exe 时退回 vbs 方案（文件名必须是英文，cmd 解析中文路径会出错）
-                        line = "wscript.exe \"" + Path.Combine(root, "tray.vbs") + "\"";
+                        line = "wscript.exe \"" + Path.Combine(root, "start-hidden.vbs") + "\"";
                     }
                     string content = "@echo off\r\nchcp 65001 >nul\r\ncd /d \"" + root + "\"\r\n" + line + "\r\n";
                     File.WriteAllText(startupBat, content, new UTF8Encoding(false));

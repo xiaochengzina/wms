@@ -42,7 +42,6 @@ const INCLUDE = [
   '.env.example',
   'README.md',
   'start-hidden.vbs',
-  'tray.vbs',
   'WMS-Tray.exe',
   '停止服务.bat',
 ];
@@ -232,7 +231,6 @@ ${'='.repeat(46)}
 【七、这个包里有什么】
   runtime\\node.exe        这就是 Node 运行时（88MB），系统里不用装
   WMS-Tray.exe             双击它启动（右下角出现托盘图标，无窗口）
-  tray.vbs                 exe 被杀软拦了时的备用启动方式
   start-hidden.vbs         只启动后台服务，不带托盘图标
   start.bat                看得见窗口的启动方式（排查问题用）
   停止服务.bat              停止后台服务
@@ -277,7 +275,7 @@ ${WITH_DEPS ? '    npm run setup' : '    npm install\n    npm run build\n    npm
 
   浏览器打开上面的地址即可，登录 admin / 123456，登录后马上改密码。
 
-  不想看到黑窗口：双击 tray.vbs，右下角出现托盘图标，右键即可管理服务、备份、开机自启。
+  不想看到黑窗口：双击 WMS-Tray.exe，右下角出现托盘图标，右键即可管理服务、备份、开机自启。
   日志在 logs\server.log。
 
 【四、让局域网其它电脑/手机能访问】

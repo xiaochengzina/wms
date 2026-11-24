@@ -6,17 +6,24 @@ import { badRequest } from '../lib/http.js';
 /**
  * 开机自动启动（仅 Windows）。
  *
- * 实现方式：在当前用户的「启动」文件夹里放一个 WMS-Laptop.bat。
+ * 实现方式：在当前用户的「启动」文件夹里放一个 WMS-Tray.bat。
  * 用户登录 Windows 时，系统会自动执行这个文件夹里的所有脚本。
  *
  * 为什么不用计划任务（schtasks / Register-ScheduledTask）：
  * 在普通用户权限下注册计划任务会被拒绝（Access is denied），
  * 而「启动」文件夹是当前用户自己的目录，不需要任何管理员权限，效果一样。
  *
- * 限制：必须有人登录 Windows 才会启动（不是开机即启，那需要 Windows 服务 + 管理员权限）。
+ * 兼容性说明（很重要）：
+ *   - 旧版本的文件名是 WMS-Laptop.bat，且指向 tray.vbs / start-hidden.vbs。
+ *   - 现在文件名统一成 WMS-Tray.bat（和托盘程序里那个「开机自动启动」用的是同一个文件，
+ *     所以网页上和托盘里的开关是同一个，不会出现两处各开一个的情况）。
+ *   - 服务启动时会调用 syncAutostart()：迁移旧文件、并在启动方式变化时自动改写内容，
+ *     这样删掉旧脚本、换新启动器都不会让已经开过自启的电脑失效。
  */
 
-export const AUTOSTART_FILENAME = 'WMS-Laptop.bat';
+export const AUTOSTART_FILENAME = 'WMS-Tray.bat';
+/** 旧版本用的文件名，启动时自动迁移 */
+const LEGACY_FILENAME = 'WMS-Laptop.bat';
 
 function startupDir(): string {
   const appData = process.env.APPDATA;
@@ -26,6 +33,69 @@ function startupDir(): string {
 
 export function startupFilePath(): string {
   return path.join(startupDir(), AUTOSTART_FILENAME);
+}
+
+/**
+ * 启动项内容。
+ *
+ * 优先用编译好的托盘 exe（窗口子系统，绝对不会闪黑框），
+ * 其次是纯后台启动器 vbs，最后退回 start.bat。
+ *
+ * 注意：文件名必须是纯英文 —— 这个 .bat 的内容由 cmd 按当前代码页解析，中文路径会被拆错。
+ */
+function buildAutostartContent(): string {
+  const head = ['@echo off', 'chcp 65001 >nul', `cd /d "${ROOT_DIR}"`];
+
+  const trayExe = path.join(ROOT_DIR, 'WMS-Tray.exe');
+  const hiddenVbs = path.join(ROOT_DIR, 'start-hidden.vbs');
+
+  let body: string[];
+  if (fs.existsSync(trayExe)) {
+    body = [`start "" "${trayExe}"`];
+  } else if (fs.existsSync(hiddenVbs)) {
+    body = [`wscript.exe "${hiddenVbs}"`];
+  } else {
+    body = [`call "${path.join(ROOT_DIR, 'start.bat')}"`];
+  }
+
+  return [...head, ...body, ''].join('\r\n');
+}
+
+/**
+ * 启动时同步开机启动项：
+ *   1. 把旧文件名 WMS-Laptop.bat 迁移成 WMS-Tray.bat（保留用户"已开启"的状态）
+ *   2. 如果内容指向的启动器已经不存在了（比如换了 exe），自动改写成当前正确的
+ *
+ * 幂等，没开启自启时什么都不做。
+ */
+export function syncAutostart(): void {
+  if (process.platform !== 'win32') return;
+
+  try {
+    const file = startupFilePath();
+    const legacy = path.join(startupDir(), LEGACY_FILENAME);
+
+    if (fs.existsSync(legacy)) {
+      if (!fs.existsSync(file)) {
+        fs.renameSync(legacy, file);
+        console.log('[autostart] 已把旧的 WMS-Laptop.bat 迁移为 WMS-Tray.bat');
+      } else {
+        fs.unlinkSync(legacy);
+        console.log('[autostart] 已清理重复的旧启动项 WMS-Laptop.bat');
+      }
+    }
+
+    if (!fs.existsSync(file)) return;
+
+    const desired = buildAutostartContent();
+    const current = fs.readFileSync(file, 'utf8');
+    if (current !== desired) {
+      fs.writeFileSync(file, desired, { encoding: 'utf8' });
+      console.log('[autostart] 开机启动项内容已更新为当前启动方式');
+    }
+  } catch (err: any) {
+    console.warn('[autostart] 同步开机启动项失败：', err?.message ?? err);
+  }
 }
 
 export interface AutostartStatus {
@@ -54,8 +124,8 @@ export async function getAutostartStatus(): Promise<AutostartStatus> {
     taskName: AUTOSTART_FILENAME,
     path: file,
     detail: enabled
-      ? `已设置：登录 Windows 后自动启动（托盘图标，左下角任务栏）`
-      : '未设置：目前需要手动双击 tray.vbs 或 start.bat',
+      ? '已设置：登录 Windows 后自动启动（右下角托盘图标，不会有窗口）'
+      : '未设置：目前需要手动双击 WMS-Tray.exe 或 start.bat',
   };
 }
 
@@ -65,30 +135,11 @@ export async function setAutostart(enable: boolean): Promise<AutostartStatus> {
   }
 
   const file = startupFilePath();
-  const startBat = path.join(ROOT_DIR, 'start.bat');
-  // 优先用编译好的托盘 exe（窗口子系统，绝对不会闪黑框），其次 vbs，最后 start.bat。
-  // 文件名必须是纯英文：这个 .bat 的内容由 cmd 按当前代码页解析，中文路径会被拆错。
-  const trayExe = path.join(ROOT_DIR, 'WMS-Tray.exe');
-  const trayVbs = path.join(ROOT_DIR, 'tray.vbs');
-  const hiddenVbs = path.join(ROOT_DIR, 'start-hidden.vbs');
 
   try {
     if (enable) {
-      if (!fs.existsSync(startBat)) throw new Error(`找不到启动脚本：${startBat}`);
       fs.mkdirSync(path.dirname(file), { recursive: true });
-      // 用 chcp 65001 保证路径里有中文时也不乱码；文件本身写成无 BOM 的 UTF-8
-      const head = ['@echo off', 'chcp 65001 >nul', `cd /d "${ROOT_DIR}"`];
-      let body: string[];
-      if (fs.existsSync(trayExe)) {
-        body = [`start "" "${trayExe}"`];
-      } else if (fs.existsSync(trayVbs)) {
-        body = [`wscript.exe "${trayVbs}"`];
-      } else if (fs.existsSync(hiddenVbs)) {
-        body = [`wscript.exe "${hiddenVbs}"`];
-      } else {
-        body = [`call "${startBat}"`];
-      }
-      fs.writeFileSync(file, [...head, ...body, ''].join('\r\n'), { encoding: 'utf8' });
+      fs.writeFileSync(file, buildAutostartContent(), { encoding: 'utf8' });
     } else if (fs.existsSync(file)) {
       fs.unlinkSync(file);
     }

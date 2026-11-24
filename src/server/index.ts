@@ -20,6 +20,7 @@ import stocktakeRoutes from './routes/stocktakes.js';
 import systemRoutes from './routes/system.js';
 import { startBackupScheduler } from './services/backup.js';
 import { ensureCertificate } from './services/https.js';
+import { syncAutostart } from './services/autostart.js';
 import { APP_VERSION } from './version.js';
 import userRoutes from './routes/users.js';
 import auditRoutes from './routes/audit.js';
@@ -168,6 +169,9 @@ async function main() {
 
   // 服务起来之后再挂备份定时器（每分钟检查一次该不该备份）
   startBackupScheduler();
+
+  // 开机启动项自愈：迁移旧文件名、修正指向已删除的启动器（幂等，没开启就什么都不做）
+  syncAutostart();
 
   const hasWeb = fs.existsSync(config.webDist);
   // 80/443 就不显示端口了，地址更干净
