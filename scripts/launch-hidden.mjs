@@ -90,7 +90,14 @@ if (!fs.existsSync(tsxCli) || !fs.existsSync(entry)) {
   process.exit(1);
 }
 
-const child = spawn(process.execPath, [tsxCli, entry], {
+// 两个关于"不弹窗口"的关键点：
+//   1. 用 node --import tsx 直接跑，**不要**走 tsx 的命令行入口 ——
+//      tsx CLI 会再 fork 一个 node 子进程来跑 TS，而 tsx 自己 spawn 时没带 windowsHide，
+//      那个孙子进程会弹出控制台窗口。之前用户看到的 node.exe 窗口就是它。
+//   2. 必须 detached: true，否则本进程一退出子进程就跟着没了；
+//      detached 会让 Windows 给子进程建一个控制台，所以同时必须带 windowsHide: true
+//      （对应 CREATE_NO_WINDOW），这样控制台被创建但不显示。
+const child = spawn(process.execPath, ['--import', 'tsx', entry], {
   cwd: ROOT,
   windowsHide: true,
   detached: true,

@@ -124,6 +124,8 @@
 
 > **为什么是 exe 而不是 vbs/ps1？** 之前用 `vbs → powershell -WindowStyle Hidden` 启动，Windows 会**先**给 powershell 分配一个控制台窗口，`-WindowStyle Hidden` 只是窗口出现后才隐藏，所以偶尔会闪一下黑框。`WMS-Tray.exe` 编译时用的是 `/target:winexe`（**窗口子系统**），系统根本不会给它分配控制台 —— 从机制上就不可能弹出黑框。
 >
+> **还有一个隐藏的坑**：之前服务是通过 `tsx` 的命令行入口启动的，而 `tsx` 会再 fork 一个 node 子进程来跑 TypeScript，**它 spawn 时没带 windowsHide** —— 那个孙子进程就会弹出黑窗口。所以现在改成 `node --import tsx src/server/index.ts` 直接跑，**只有一个进程**，不再有孙子进程。
+>
 > 顺带的好处：内存 29MB（PowerShell 版是 117MB），启动更快。整个 exe 只有 12KB，用的是 Windows 自带的 .NET Framework，不需要装任何运行库。源码在 `scripts/WMS-Tray.cs`，改完运行 `npm run build:tray` 重新编译。
 >
 > `tray.vbs` 保留着 —— 万一 exe 被安全软件拦了，双击它仍能启动（效果一样，只是内存大一点、偶尔闪一下）。

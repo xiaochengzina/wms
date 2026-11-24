@@ -61,11 +61,10 @@ if (!fs.existsSync(path.join(ROOT, 'dist', 'web', 'index.html'))) {
 // ---------------------------------------------------------------- 3. 启动
 console.log('\n正在启动服务…（这个窗口关掉服务就停了，按 Ctrl+C 也能停）\n');
 
-const child = spawn(
-  process.execPath,
-  [path.join(ROOT, 'node_modules', 'tsx', 'dist', 'cli.mjs'), path.join(ROOT, 'src', 'server', 'index.ts')],
-  { cwd: ROOT, stdio: 'inherit' },
-);
+const child = spawn(process.execPath, ['--import', 'tsx', path.join(ROOT, 'src', 'server', 'index.ts')], {
+  cwd: ROOT,
+  stdio: 'inherit',
+});
 
 child.on('exit', (code) => {
   console.log('\n服务已停止。');
