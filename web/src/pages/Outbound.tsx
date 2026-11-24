@@ -36,10 +36,14 @@ export default function Outbound() {
 
   const sns = useMemo(() => parseSn(debounced), [debounced]);
 
+  // 后端一次最多核对 500 个序列号，超了先在界面上说清楚，别发一个注定失败的请求
+  const MAX_RESOLVE = 500;
+  const tooMany = sns.length > MAX_RESOLVE;
+
   const resolve = useQuery({
     queryKey: ['resolve', sns.join('|')],
     queryFn: () => api.post<{ items: Resolved[] }>('/stock/resolve', { sns }),
-    enabled: sns.length > 0,
+    enabled: sns.length > 0 && !tooMany,
     staleTime: 0,
   });
 
@@ -149,7 +153,20 @@ export default function Outbound() {
 
           <Card size="small" title="② 核对机器" style={{ marginTop: 14 }} styles={{ body: { padding: items.length ? 0 : 16 } }}>
             {sns.length === 0 && <div style={{ color: '#999', textAlign: 'center', padding: '16px 0' }}>等待扫描…</div>}
-            {sns.length > 0 && resolve.isFetching && <div style={{ color: '#999', textAlign: 'center', padding: 16 }}>识别中…</div>}
+
+            {tooMany && (
+              <Alert
+                type="warning"
+                showIcon
+                style={{ margin: 12 }}
+                message={`一次最多核对 ${MAX_RESOLVE} 台，现在是 ${sns.length} 台`}
+                description="请分批出库：把其中一部分提交后，再扫剩下的。"
+              />
+            )}
+
+            {!tooMany && sns.length > 0 && resolve.isFetching && (
+              <div style={{ color: '#999', textAlign: 'center', padding: 16 }}>识别中…</div>
+            )}
 
             {problems.length > 0 && (
               <Alert

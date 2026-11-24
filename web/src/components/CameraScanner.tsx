@@ -10,6 +10,9 @@ interface Props {
   title?: string;
 }
 
+/** 列表最多渲染多少个（扫得再多也不卡；总数照样准确显示） */
+const RENDER_LIMIT = 300;
+
 /**
  * 手机相机扫码。
  *
@@ -284,7 +287,8 @@ export default function CameraScanner({ open, onClose, onDetect, title = '相机
       {hits.length > 0 && (
         <div style={{ marginTop: 10 }}>
           <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-            已扫到 {hits.length} 个：
+            已扫到 {hits.length} 个
+            {hits.length > RENDER_LIMIT ? `（列表只显示最近 ${RENDER_LIMIT} 个，扫码框里是全的）` : ''}：
           </Typography.Text>
           <div
             ref={listRef}
@@ -297,7 +301,7 @@ export default function CameraScanner({ open, onClose, onDetect, title = '相机
             }}
           >
             <Space size={[4, 4]} wrap>
-              {hits.map((h, i) => (
+              {hits.slice(-RENDER_LIMIT).map((h, i) => (
                 <Tag key={`${h}-${i}`} color="green" style={{ fontFamily: 'Consolas, monospace' }}>
                   {h}
                 </Tag>
