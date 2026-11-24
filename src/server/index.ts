@@ -17,6 +17,8 @@ import stockRoutes, { optionRoutes } from './routes/stock.js';
 import historyRoutes from './routes/history.js';
 import loanRoutes from './routes/loans.js';
 import stocktakeRoutes from './routes/stocktakes.js';
+import systemRoutes from './routes/system.js';
+import { startBackupScheduler } from './services/backup.js';
 import userRoutes from './routes/users.js';
 import auditRoutes from './routes/audit.js';
 import dashboardRoutes from './routes/dashboard.js';
@@ -29,6 +31,18 @@ export function buildApp() {
   });
 
   app.register(cookie);
+
+  // 兜底：有些客户端（curl、PowerShell、脚本）POST 时不带 Content-Type 或用了非常规类型，
+  // Fastify 默认会回 415。这里统一按字符串收下来，能解析成 JSON 就解析，不能就当空对象。
+  app.addContentTypeParser('*', { parseAs: 'string' }, (_req, body, done) => {
+    const text = String(body ?? '').trim();
+    if (!text) return done(null, {});
+    try {
+      done(null, JSON.parse(text));
+    } catch {
+      done(null, {});
+    }
+  });
 
   // ---------------------------------------------------------------- 错误处理
   app.setErrorHandler((err, req, reply) => {
@@ -63,6 +77,7 @@ export function buildApp() {
   app.register(historyRoutes, { prefix: '/api/history' });
   app.register(loanRoutes, { prefix: '/api/loans' });
   app.register(stocktakeRoutes, { prefix: '/api/stocktakes' });
+  app.register(systemRoutes, { prefix: '/api/system' });
   app.register(optionRoutes, { prefix: '/api' });
   app.register(userRoutes, { prefix: '/api/users' });
   app.register(auditRoutes, { prefix: '/api/audit' });
@@ -112,6 +127,9 @@ async function main() {
     app.log.error(err, '启动失败');
     process.exit(1);
   }
+
+  // 服务起来之后再挂备份定时器（每分钟检查一次该不该备份）
+  startBackupScheduler();
 
   const hasWeb = fs.existsSync(config.webDist);
   // 80 端口就不显示 :80 了，地址更干净

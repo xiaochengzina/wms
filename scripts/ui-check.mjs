@@ -356,6 +356,14 @@ await step('stocktake', async () => {
   await shot('18b-stocktake');
 });
 
+// ---------------------------------------------------------------- 系统设置
+await step('settings', async () => {
+  await page.locator('.ant-menu-item', { hasText: '系统设置' }).first().click();
+  await page.getByText('自动备份和开机自动启动').waitFor({ timeout: 15000 });
+  await page.waitForTimeout(1000);
+  await shot('19-settings');
+});
+
 // ---------------------------------------------------------------- 历史记录
 await step('history', async () => {
   await page.locator('.ant-menu-item', { hasText: '历史记录' }).first().click();

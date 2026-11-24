@@ -58,6 +58,19 @@ async function seedBase() {
     console.log(`  ✓ 库位已存在：${locCount} 个`);
   }
 
+  // ---------------------------------------------------------------- 默认开启自动备份
+  // 每天备份一次，保留最近 30 份；已有设置则不覆盖
+  const defaults: [string, string][] = [
+    ['backup.enabled', '1'],
+    ['backup.intervalHours', '24'],
+    ['backup.keep', '30'],
+  ];
+  for (const [key, value] of defaults) {
+    const exists = await prisma.appSetting.findUnique({ where: { key } });
+    if (!exists) await prisma.appSetting.create({ data: { key, value } });
+  }
+  console.log('  ✓ 自动备份：每天一次，保留 30 份（可在「系统设置」里改）');
+
   return { admin, warehouse };
 }
 

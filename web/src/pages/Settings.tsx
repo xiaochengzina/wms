@@ -1,0 +1,289 @@
+import { useEffect, useMemo, useState } from 'react';
+import {
+  Alert, App as AntApp, Button, Card, Col, Empty, InputNumber, Row, Select, Space, Switch, Table, Tag, Typography,
+} from 'antd';
+import {
+  CloudDownloadOutlined,
+  DeleteOutlined,
+  PoweroffOutlined,
+  SaveOutlined,
+  ThunderboltOutlined,
+} from '@ant-design/icons';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { api, fmtDateTime } from '../api';
+
+interface BackupFile {
+  name: string;
+  size: number;
+  mtime: string;
+}
+
+interface BackupSettings {
+  enabled: boolean;
+  intervalHours: number;
+  keep: number;
+  lastRunAt: string | null;
+}
+
+interface BackupResp {
+  settings: BackupSettings;
+  dir: string;
+  files: BackupFile[];
+}
+
+interface AutostartStatus {
+  supported: boolean;
+  enabled: boolean;
+  taskName: string;
+  detail: string;
+}
+
+const INTERVALS = [
+  { value: 1, label: '每小时' },
+  { value: 6, label: '每 6 小时' },
+  { value: 12, label: '每 12 小时' },
+  { value: 24, label: '每天' },
+  { value: 72, label: '每 3 天' },
+];
+
+const sizeText = (bytes: number) =>
+  bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.round(bytes / 1024)} KB`;
+
+export default function Settings() {
+  const { message, modal } = AntApp.useApp();
+  const qc = useQueryClient();
+
+  const [draft, setDraft] = useState<BackupSettings | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [running, setRunning] = useState(false);
+  const [toggling, setToggling] = useState(false);
+
+  const backups = useQuery({
+    queryKey: ['system-backups'],
+    queryFn: () => api.get<BackupResp>('/system/backups'),
+    refetchInterval: 60_000,
+  });
+
+  const autostart = useQuery({
+    queryKey: ['system-autostart'],
+    queryFn: () => api.get<AutostartStatus>('/system/autostart'),
+  });
+
+  useEffect(() => {
+    if (backups.data?.settings && !draft) setDraft(backups.data.settings);
+  }, [backups.data, draft]);
+
+  const nextRun = useMemo(() => {
+    if (!draft?.enabled || !draft.lastRunAt) return null;
+    const t = new Date(draft.lastRunAt).getTime() + draft.intervalHours * 3_600_000;
+    return new Date(t);
+  }, [draft]);
+
+  const saveSettings = async () => {
+    if (!draft) return;
+    setSaving(true);
+    try {
+      await api.put('/system/backup-settings', {
+        enabled: draft.enabled,
+        intervalHours: draft.intervalHours,
+        keep: draft.keep,
+      });
+      message.success('备份设置已保存');
+      qc.invalidateQueries({ queryKey: ['system-backups'] });
+    } catch (err: any) {
+      message.error(err.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const runBackup = async () => {
+    setRunning(true);
+    try {
+      const r = await api.post<{ name: string; size: number; removed: string[] }>('/system/backups/run');
+      message.success(`备份完成：${r.name}（${sizeText(r.size)}）`);
+      qc.invalidateQueries({ queryKey: ['system-backups'] });
+    } catch (err: any) {
+      message.error(err.message);
+    } finally {
+      setRunning(false);
+    }
+  };
+
+  const removeBackup = (file: BackupFile) => {
+    modal.confirm({
+      title: `删除备份 ${file.name}？`,
+      content: '只删除这个备份文件，不影响当前数据库。',
+      okText: '删除',
+      okButtonProps: { danger: true },
+      onOk: async () => {
+        try {
+          await api.del(`/system/backups/${file.name}`);
+          message.success('已删除');
+          qc.invalidateQueries({ queryKey: ['system-backups'] });
+        } catch (err: any) {
+          message.error(err.message);
+        }
+      },
+    });
+  };
+
+  const download = (file: BackupFile) => {
+    window.open(`/api/system/backups/${file.name}/download`, '_blank');
+  };
+
+  const toggleAutostart = async (enable: boolean) => {
+    setToggling(true);
+    try {
+      const s = await api.post<AutostartStatus>('/system/autostart', { enable });
+      message.success(s.enabled ? '已设置开机自动启动' : '已取消开机自启');
+      qc.invalidateQueries({ queryKey: ['system-autostart'] });
+    } catch (err: any) {
+      message.error(err.message);
+    } finally {
+      setToggling(false);
+    }
+  };
+
+  const files = backups.data?.files ?? [];
+
+  return (
+    <div>
+      <div style={{ marginBottom: 14 }}>
+        <Typography.Title level={4} style={{ margin: 0 }}>
+          系统设置
+        </Typography.Title>
+        <Typography.Text type="secondary">自动备份和开机自动启动，改完立即生效，不用改配置文件</Typography.Text>
+      </div>
+
+      <Row gutter={[16, 16]}>
+        <Col xs={24} lg={15}>
+          <Card
+            size="small"
+            title="自动备份"
+            extra={
+              <Space>
+                <Button size="small" icon={<ThunderboltOutlined />} loading={running} onClick={runBackup}>
+                  立即备份
+                </Button>
+                <Button size="small" type="primary" icon={<SaveOutlined />} loading={saving} onClick={saveSettings}>
+                  保存设置
+                </Button>
+              </Space>
+            }
+            loading={backups.isLoading}
+          >
+            <Space direction="vertical" size={14} style={{ width: '100%' }}>
+              <Space size={12} wrap>
+                <span>自动备份</span>
+                <Switch
+                  checked={draft?.enabled ?? false}
+                  onChange={(v) => setDraft((d) => (d ? { ...d, enabled: v } : d))}
+                  checkedChildren="开"
+                  unCheckedChildren="关"
+                />
+                <span style={{ marginLeft: 8 }}>频率</span>
+                <Select
+                  style={{ width: 130 }}
+                  value={draft?.intervalHours ?? 24}
+                  options={INTERVALS}
+                  onChange={(v) => setDraft((d) => (d ? { ...d, intervalHours: v } : d))}
+                />
+                <span style={{ marginLeft: 8 }}>保留</span>
+                <InputNumber
+                  style={{ width: 80 }}
+                  min={1}
+                  max={365}
+                  value={draft?.keep ?? 30}
+                  onChange={(v) => setDraft((d) => (d ? { ...d, keep: Number(v ?? 30) } : d))}
+                  addonAfter="份"
+                />
+              </Space>
+
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                上次备份：{backups.data?.settings.lastRunAt ? fmtDateTime(backups.data.settings.lastRunAt) : '还没有备份过'}
+                {nextRun && ` · 下次预计：${fmtDateTime(nextRun.toISOString())}`}
+                <br />
+                备份目录：{backups.data?.dir ?? '-'}
+              </Typography.Text>
+
+              <Table<BackupFile>
+                rowKey="name"
+                size="small"
+                dataSource={files}
+                pagination={false}
+                locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没有备份文件" /> }}
+                columns={[
+                  { title: '备份文件', dataIndex: 'name', render: (v) => <span style={{ fontFamily: 'Consolas, monospace', fontSize: 12 }}>{v}</span> },
+                  { title: '大小', dataIndex: 'size', width: 90, align: 'right', render: (v) => sizeText(v) },
+                  { title: '时间', dataIndex: 'mtime', width: 160, render: (v) => fmtDateTime(v) },
+                  {
+                    title: '操作',
+                    width: 120,
+                    render: (_, f) => (
+                      <Space size={0}>
+                        <Button size="small" type="link" icon={<CloudDownloadOutlined />} onClick={() => download(f)}>
+                          下载
+                        </Button>
+                        <Button size="small" type="link" danger icon={<DeleteOutlined />} onClick={() => removeBackup(f)} />
+                      </Space>
+                    ),
+                  },
+                ]}
+              />
+
+              <Alert
+                type="info"
+                showIcon
+                message="备份是怎么做的"
+                description={
+                  <span>
+                    用 SQLite 的一致性快照（VACUUM INTO）生成，服务运行中也能安全备份，
+                    不会出现&quot;复制到一半&quot;的坏文件。恢复方法：停掉服务，把备份文件复制成
+                    <code style={{ margin: '0 4px' }}>data/wms.db</code>，删掉同目录的 <code>wms.db-wal</code> / <code>wms.db-shm</code> 再启动。
+                  </span>
+                }
+              />
+            </Space>
+          </Card>
+        </Col>
+
+        <Col xs={24} lg={9}>
+          <Card size="small" title="开机自动启动" loading={autostart.isLoading}>
+            <Space direction="vertical" size={14} style={{ width: '100%' }}>
+              <Space>
+                <span>当前状态：</span>
+                {autostart.data?.enabled ? <Tag color="success">已启用</Tag> : <Tag>未启用</Tag>}
+              </Space>
+
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                {autostart.data?.detail}
+              </Typography.Text>
+
+              {autostart.data?.supported ? (
+                <Button
+                  type={autostart.data?.enabled ? 'default' : 'primary'}
+                  danger={autostart.data?.enabled}
+                  icon={<PoweroffOutlined />}
+                  loading={toggling}
+                  onClick={() => toggleAutostart(!autostart.data?.enabled)}
+                  block
+                >
+                  {autostart.data?.enabled ? '取消开机自启' : '开启开机自启'}
+                </Button>
+              ) : (
+                <Alert type="warning" showIcon message="当前系统不支持" description={autostart.data?.detail} />
+              )}
+
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                原理：在<b>当前用户</b>的「启动」文件夹里放一个{' '}
+                <code>{autostart.data?.taskName ?? 'WMS-Laptop.bat'}</code>，登录 Windows 时系统会自动执行它。
+                这个操作不需要管理员权限；但如果需要「开机即启、不用登录」，就得改成 Windows 服务（需要管理员）。
+              </Typography.Text>
+            </Space>
+          </Card>
+        </Col>
+      </Row>
+    </div>
+  );
+}

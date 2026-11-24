@@ -1,0 +1,94 @@
+import type { FastifyInstance } from 'fastify';
+import fs from 'node:fs';
+import { z } from 'zod';
+import { notFound, parse } from '../lib/http.js';
+import { requirePermission } from '../lib/auth.js';
+import { writeAudit } from '../lib/audit.js';
+import {
+  BACKUP_DIR,
+  createBackup,
+  deleteBackup,
+  getBackupSettings,
+  listBackups,
+  resolveBackupFile,
+  saveBackupSettings,
+} from '../services/backup.js';
+import { getAutostartStatus, setAutostart } from '../services/autostart.js';
+
+/**
+ * 系统设置：自动备份 + 开机自启。
+ * 都是运维动作，权限收紧到 setting:write（管理员/主管）。
+ */
+export default async function systemRoutes(app: FastifyInstance) {
+  // ---------------------------------------------------------------- 备份
+
+  app.get('/backups', { preHandler: requirePermission('setting:write') }, async () => {
+    const settings = await getBackupSettings();
+    return { settings, dir: BACKUP_DIR, files: listBackups() };
+  });
+
+  app.put('/backup-settings', { preHandler: requirePermission('setting:write') }, async (req) => {
+    const body = parse(
+      z.object({
+        enabled: z.boolean().optional(),
+        intervalHours: z.number().min(1).max(720).optional(),
+        keep: z.number().min(1).max(365).optional(),
+      }),
+      req.body,
+    );
+    const settings = await saveBackupSettings(body);
+    await writeAudit(req, { action: 'BACKUP_SETTINGS', targetType: 'AppSetting', detail: settings });
+    return settings;
+  });
+
+  app.post('/backups/run', { preHandler: requirePermission('setting:write') }, async (req) => {
+    const result = await createBackup('manual');
+    await writeAudit(req, {
+      action: 'BACKUP_RUN',
+      targetType: 'Backup',
+      targetId: result.name,
+      detail: { size: result.size, removed: result.removed },
+    });
+    return result;
+  });
+
+  app.get('/backups/:name/download', { preHandler: requirePermission('setting:write') }, async (req, reply) => {
+    const { name } = req.params as { name: string };
+    let full: string;
+    try {
+      full = resolveBackupFile(name);
+    } catch (err: any) {
+      throw notFound(err.message);
+    }
+    await writeAudit(req, { action: 'BACKUP_DOWNLOAD', targetType: 'Backup', targetId: name });
+    reply.header('Content-Type', 'application/octet-stream');
+    reply.header('Content-Disposition', `attachment; filename="${name}"`);
+    return reply.send(fs.createReadStream(full));
+  });
+
+  app.delete('/backups/:name', { preHandler: requirePermission('setting:write') }, async (req) => {
+    const { name } = req.params as { name: string };
+    try {
+      deleteBackup(name);
+    } catch (err: any) {
+      throw notFound(err.message);
+    }
+    await writeAudit(req, { action: 'BACKUP_DELETE', targetType: 'Backup', targetId: name });
+    return { ok: true };
+  });
+
+  // ---------------------------------------------------------------- 开机自启
+
+  app.get('/autostart', { preHandler: requirePermission('setting:write') }, async () => getAutostartStatus());
+
+  app.post('/autostart', { preHandler: requirePermission('setting:write') }, async (req) => {
+    const body = parse(z.object({ enable: z.boolean() }), req.body);
+    const status = await setAutostart(body.enable);
+    await writeAudit(req, {
+      action: body.enable ? 'AUTOSTART_ENABLE' : 'AUTOSTART_DISABLE',
+      targetType: 'System',
+      detail: { taskName: status.taskName, enabled: status.enabled },
+    });
+    return status;
+  });
+}

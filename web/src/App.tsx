@@ -18,6 +18,7 @@ import {
   SearchOutlined,
   FieldTimeOutlined,
   AuditOutlined,
+  SettingOutlined,
 } from '@ant-design/icons';
 import { useAuth } from './auth';
 import { api } from './api';
@@ -29,6 +30,7 @@ import Locations from './pages/Locations';
 import Query from './pages/Query';
 import Loans from './pages/Loans';
 import Stocktake from './pages/Stocktake';
+import Settings from './pages/Settings';
 import History from './pages/History';
 import Users from './pages/Users';
 
@@ -47,6 +49,7 @@ const MANAGE_ITEMS = [
   { key: '/stocktake', label: '盘点', icon: <AuditOutlined />, perm: 'stock:read' },
   { key: '/history', label: '历史记录', icon: <HistoryOutlined />, perm: 'stock:read' },
   { key: '/users', label: '账号管理', icon: <TeamOutlined />, perm: 'user:read' },
+  { key: '/settings', label: '系统设置', icon: <SettingOutlined />, perm: 'setting:write' },
 ];
 
 const TITLES: Record<string, string> = {
@@ -59,6 +62,7 @@ const TITLES: Record<string, string> = {
   '/stocktake': '盘点',
   '/history': '历史记录',
   '/users': '账号管理',
+  '/settings': '系统设置',
 };
 
 function Shell() {
@@ -176,6 +180,7 @@ function Shell() {
             <Route path="/stocktake" element={<Stocktake />} />
             <Route path="/history" element={<History />} />
             <Route path="/users" element={<Users />} />
+            <Route path="/settings" element={<Settings />} />
             <Route
               path="*"
               element={<Result status="404" title="页面不存在" extra={<Button onClick={() => navigate('/screen')}>返回大屏</Button>} />}

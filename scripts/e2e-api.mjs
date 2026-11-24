@@ -456,6 +456,39 @@ async function main() {
   const verifyAfterSt = await call('/stock/verify');
   check('盘点不改库存（对账仍一致）', verifyAfterSt.data?.ok === true);
 
+  // ---------------------------------------------------------------- 系统设置（备份 / 开机自启）
+  const sysBackups = await call('/system/backups');
+  check('备份设置可读取', sysBackups.status === 200 && typeof sysBackups.data?.settings?.enabled === 'boolean', String(sysBackups.status));
+
+  const runBackup = await call('/system/backups/run', 'POST', {});
+  check('手动备份成功', runBackup.status === 200 && !!runBackup.data?.name, JSON.stringify(runBackup.data));
+
+  const afterRun = await call('/system/backups');
+  check('备份文件已出现在列表里', (afterRun.data?.files ?? []).some((f) => f.name === runBackup.data?.name));
+
+  const savedSettings = await call('/system/backup-settings', 'PUT', { enabled: true, intervalHours: 24, keep: 10 });
+  check(
+    '备份设置可保存',
+    savedSettings.data?.enabled === true && savedSettings.data?.intervalHours === 24,
+    JSON.stringify(savedSettings.data),
+  );
+
+  const delBackup = await call(`/system/backups/${runBackup.data.name}`, 'DELETE');
+  check('备份文件可删除', delBackup.status === 200, JSON.stringify(delBackup.data));
+
+  const autoStatus = await call('/system/autostart');
+  check('开机自启状态可读', autoStatus.status === 200 && typeof autoStatus.data?.supported === 'boolean', String(autoStatus.status));
+
+  if (autoStatus.data?.supported) {
+    const on = await call('/system/autostart', 'POST', { enable: true });
+    check('可开启开机自启', on.data?.enabled === true, JSON.stringify(on.data));
+    const off = await call('/system/autostart', 'POST', { enable: false });
+    check('可关闭开机自启', off.data?.enabled === false, JSON.stringify(off.data));
+  }
+
+  // 恢复成默认的保留份数，别把演示环境改乱
+  await call('/system/backup-settings', 'PUT', { enabled: true, intervalHours: 24, keep: 30 });
+
   // ---------------------------------------------------------------- 权限
   const noAuth = await fetch(`${BASE}/products`);
   check('未登录访问被拒绝', noAuth.status === 401);
