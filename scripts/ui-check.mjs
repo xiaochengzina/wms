@@ -299,6 +299,55 @@ await step('query', async () => {
   await shot('16-query-cpu');
 });
 
+// ---------------------------------------------------------------- 待还清单
+await step('loans', async () => {
+  await page.locator('.ant-menu-item', { hasText: '待还清单' }).first().click();
+  await page.getByText('借出去的机器都在这儿').waitFor({ timeout: 15000 });
+  await page.waitForTimeout(900);
+  await shot('17-loans');
+});
+
+// ---------------------------------------------------------------- 盘点
+await step('stocktake', async () => {
+  await page.locator('.ant-menu-item', { hasText: '盘点' }).first().click();
+  await page.getByText('只做对比，不改库存').waitFor({ timeout: 15000 });
+  await page.waitForTimeout(700);
+
+  if (READONLY) {
+    await shot('18-stocktake');
+    return;
+  }
+
+  // 真建一张盘点单：A-01-01 这个库位
+  await page.getByRole('button', { name: '新建盘点' }).click();
+  await page.waitForTimeout(500);
+  await page.locator('.ant-modal-content .ant-select-selector').nth(0).click();
+  await page.locator('.ant-select-item-option').first().click();
+  await page.locator('.ant-modal-content .ant-select-selector').nth(1).click();
+  await page.locator('.ant-select-item-option').filter({ hasText: 'A-01-01' }).first().click();
+  await page.getByRole('button', { name: '开始盘点' }).click();
+  await page.getByText('应盘', { exact: true }).first().waitFor({ timeout: 15000 });
+  await page.waitForTimeout(900);
+
+  // 扫一台进去
+  const sn = await page.evaluate(async () => {
+    const sc = await (await fetch('/api/stock/screen')).json();
+    const loc = (sc.locations ?? []).find((l) => l.code === 'A-01-01');
+    if (!loc) return '';
+    const d = await (await fetch(`/api/stock/serials?status=IN_STOCK&locationId=${loc.id}&pageSize=1`)).json();
+    return d.items?.[0]?.sn ?? '';
+  });
+  if (sn) {
+    await page.locator('.ant-drawer textarea').first().fill(sn);
+    await page.getByRole('button', { name: /登\s*记/ }).click();
+    await page.waitForTimeout(1200);
+  }
+  await shot('18-stocktake-detail');
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(400);
+  await shot('18b-stocktake');
+});
+
 // ---------------------------------------------------------------- 历史记录
 await step('history', async () => {
   await page.locator('.ant-menu-item', { hasText: '历史记录' }).first().click();

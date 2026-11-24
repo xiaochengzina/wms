@@ -16,6 +16,8 @@ import {
   HistoryOutlined,
   TeamOutlined,
   SearchOutlined,
+  FieldTimeOutlined,
+  AuditOutlined,
 } from '@ant-design/icons';
 import { useAuth } from './auth';
 import { api } from './api';
@@ -25,6 +27,8 @@ import Inbound from './pages/Inbound';
 import Outbound from './pages/Outbound';
 import Locations from './pages/Locations';
 import Query from './pages/Query';
+import Loans from './pages/Loans';
+import Stocktake from './pages/Stocktake';
 import History from './pages/History';
 import Users from './pages/Users';
 
@@ -35,10 +39,12 @@ const DAILY = [
   { key: '/inbound', label: '入库', icon: <ImportOutlined />, perm: 'inbound:read' },
   { key: '/outbound', label: '出库', icon: <ExportOutlined />, perm: 'outbound:read' },
   { key: '/query', label: '库位查询', icon: <SearchOutlined />, perm: 'stock:read' },
+  { key: '/loans', label: '待还清单', icon: <FieldTimeOutlined />, perm: 'stock:read' },
 ];
 
 const MANAGE_ITEMS = [
   { key: '/locations', label: '库位管理', icon: <AppstoreOutlined />, perm: 'stock:read' },
+  { key: '/stocktake', label: '盘点', icon: <AuditOutlined />, perm: 'stock:read' },
   { key: '/history', label: '历史记录', icon: <HistoryOutlined />, perm: 'stock:read' },
   { key: '/users', label: '账号管理', icon: <TeamOutlined />, perm: 'user:read' },
 ];
@@ -48,7 +54,9 @@ const TITLES: Record<string, string> = {
   '/inbound': '收货入库',
   '/outbound': '发货出库',
   '/query': '库位查询',
+  '/loans': '待还清单',
   '/locations': '库位管理',
+  '/stocktake': '盘点',
   '/history': '历史记录',
   '/users': '账号管理',
 };
@@ -163,7 +171,9 @@ function Shell() {
             <Route path="/inbound" element={<Inbound />} />
             <Route path="/outbound" element={<Outbound />} />
             <Route path="/query" element={<Query />} />
+            <Route path="/loans" element={<Loans />} />
             <Route path="/locations" element={<Locations />} />
+            <Route path="/stocktake" element={<Stocktake />} />
             <Route path="/history" element={<History />} />
             <Route path="/users" element={<Users />} />
             <Route

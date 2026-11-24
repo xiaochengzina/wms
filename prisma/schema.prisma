@@ -88,11 +88,11 @@ model Product {
   color  String?
 
   /// 采购成本，单位：分
-  costCents Int     @default(0)
+  costCents  Int @default(0)
   /// 建议售价，单位：分
-  priceCents Int    @default(0)
+  priceCents Int @default(0)
   /// 库存下限，低于此值在首页预警
-  minStock  Int     @default(0)
+  minStock   Int @default(0)
 
   remark String?
   /// JSON 字符串，预留给后期自定义字段（如保修期、批次），避免频繁改表
@@ -124,11 +124,11 @@ model Warehouse {
   active    Boolean  @default(true)
   createdAt DateTime @default(now())
 
-  locations     Location[]
-  serials       SerialItem[]
-  balances      StockBalance[]
-  ledgers       StockLedger[]
-  inboundOrders InboundOrder[]
+  locations      Location[]
+  serials        SerialItem[]
+  balances       StockBalance[]
+  ledgers        StockLedger[]
+  inboundOrders  InboundOrder[]
   outboundOrders OutboundOrder[]
 }
 
@@ -199,9 +199,9 @@ model SerialItem {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  product   Product    @relation(fields: [productId], references: [id])
-  warehouse Warehouse? @relation(fields: [warehouseId], references: [id])
-  location  Location?  @relation(fields: [locationId], references: [id])
+  product   Product       @relation(fields: [productId], references: [id])
+  warehouse Warehouse?    @relation(fields: [warehouseId], references: [id])
+  location  Location?     @relation(fields: [locationId], references: [id])
   ledgers   StockLedger[]
 
   @@index([productId, status])
@@ -222,7 +222,7 @@ model StockLedger {
   locationId  String?
 
   /// 有符号数量：入库为正，出库为负
-  qty Int
+  qty       Int
   /// IN | OUT
   direction String
   /// PURCHASE_IN | RETURN_IN | SALE_OUT | LOAN_OUT | RETURN_IN_LOAN | SCRAP_OUT | REPAIR_OUT | TRANSFER_IN | TRANSFER_OUT | ADJUST
@@ -237,10 +237,10 @@ model StockLedger {
 
   createdAt DateTime @default(now())
 
-  product   Product    @relation(fields: [productId], references: [id])
-  warehouse Warehouse? @relation(fields: [warehouseId], references: [id])
+  product   Product     @relation(fields: [productId], references: [id])
+  warehouse Warehouse?  @relation(fields: [warehouseId], references: [id])
   serial    SerialItem? @relation(fields: [serialId], references: [id], onDelete: SetNull)
-  operator  User?      @relation("LedgerOperator", fields: [operatorId], references: [id])
+  operator  User?       @relation("LedgerOperator", fields: [operatorId], references: [id])
 
   @@index([productId])
   @@index([occurredAt])
@@ -253,7 +253,7 @@ model StockBalance {
 
   productId   String
   warehouseId String
-  qty         Int @default(0)
+  qty         Int      @default(0)
   updatedAt   DateTime @updatedAt
 
   product   Product   @relation(fields: [productId], references: [id])
@@ -270,7 +270,7 @@ model InboundOrder {
   orderNo String @unique
 
   /// PURCHASE(采购入库) | RETURN(退货入库) | LOAN_BACK(借出归还) | TRANSFER(调拨入库) | OTHER(其它入库)
-  type String @default("PURCHASE")
+  type   String @default("PURCHASE")
   /// DRAFT | CONFIRMED | CANCELLED
   status String @default("DRAFT")
 
@@ -294,9 +294,9 @@ model InboundOrder {
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
 
-  partner   Partner?   @relation("InboundPartner", fields: [partnerId], references: [id])
-  warehouse Warehouse  @relation(fields: [warehouseId], references: [id])
-  operator  User?      @relation("InboundOperator", fields: [operatorId], references: [id])
+  partner   Partner?      @relation("InboundPartner", fields: [partnerId], references: [id])
+  warehouse Warehouse     @relation(fields: [warehouseId], references: [id])
+  operator  User?         @relation("InboundOperator", fields: [operatorId], references: [id])
   lines     InboundLine[]
 
   @@index([status])
@@ -305,11 +305,11 @@ model InboundOrder {
 }
 
 model InboundLine {
-  id      String @id @default(cuid())
-  orderId String
+  id        String @id @default(cuid())
+  orderId   String
   productId String
 
-  qty          Int
+  qty           Int
   unitCostCents Int @default(0)
 
   /// JSON 字符串数组，该行的序列号清单；采购入库必须有
@@ -332,7 +332,7 @@ model OutboundOrder {
   orderNo String @unique
 
   /// SALE(销售出库) | LOAN(借出) | SCRAP(报废) | REPAIR(送修) | TRANSFER(调拨出库) | OTHER(其它出库)
-  type String @default("SALE")
+  type   String @default("SALE")
   /// DRAFT | CONFIRMED | CANCELLED
   status String @default("DRAFT")
 
@@ -356,9 +356,9 @@ model OutboundOrder {
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
 
-  partner   Partner?  @relation("OutboundPartner", fields: [partnerId], references: [id])
-  warehouse Warehouse @relation(fields: [warehouseId], references: [id])
-  operator  User?     @relation("OutboundOperator", fields: [operatorId], references: [id])
+  partner   Partner?       @relation("OutboundPartner", fields: [partnerId], references: [id])
+  warehouse Warehouse      @relation(fields: [warehouseId], references: [id])
+  operator  User?          @relation("OutboundOperator", fields: [operatorId], references: [id])
   lines     OutboundLine[]
 
   @@index([status])
@@ -367,11 +367,11 @@ model OutboundOrder {
 }
 
 model OutboundLine {
-  id      String @id @default(cuid())
-  orderId String
+  id        String @id @default(cuid())
+  orderId   String
   productId String
 
-  qty           Int
+  qty            Int
   unitPriceCents Int @default(0)
 
   /// JSON 字符串数组，出库必须精确到序列号
@@ -390,15 +390,15 @@ model OutboundLine {
 // ---------------------------------------------------------------- 审计与配置
 
 model AuditLog {
-  id        String   @id @default(cuid())
-  at        DateTime @default(now())
-  userId    String?
-  username  String
-  action    String
+  id         String   @id @default(cuid())
+  at         DateTime @default(now())
+  userId     String?
+  username   String
+  action     String
   targetType String?
-  targetId  String?
-  detail    String?
-  ip        String?
+  targetId   String?
+  detail     String?
+  ip         String?
 
   user User? @relation(fields: [userId], references: [id])
 
@@ -418,4 +418,57 @@ model AppSetting {
 model Sequence {
   key   String @id
   value Int    @default(0)
+}
+
+// ---------------------------------------------------------------- 盘点
+//  盘点只做"应盘 / 实盘"的对比，不产生库存调整（不写流水、不改余额）。
+//  建单时把范围内的在库机器快照成 expected=true 的明细，
+//  扫码时把扫到的标记 scannedAt；扫到快照里没有的，记为 expected=false（多出来的）。
+
+model Stocktake {
+  id   String @id @default(cuid())
+  /// 盘点单号 PD20261124-0001
+  code String @unique
+
+  warehouseId String
+  /// 空 = 全仓盘点；有值 = 只盘这个库位
+  locationId  String?
+  /// DRAFT(进行中) | DONE(已完成) | CANCELLED(已作废)
+  status      String  @default("DRAFT")
+
+  /// 建单时的应盘数量
+  expectedCount Int @default(0)
+  /// 已经扫到的数量
+  scannedCount  Int @default(0)
+
+  createdById String?
+  remark      String?
+  createdAt   DateTime  @default(now())
+  finishedAt  DateTime?
+
+  items StocktakeItem[]
+
+  @@index([status])
+  @@index([createdAt])
+  @@index([warehouseId])
+}
+
+model StocktakeItem {
+  id          String @id @default(cuid())
+  stocktakeId String
+  sn          String
+
+  /// 商品信息做快照，避免商品被改/删后盘点记录失真
+  productId   String?
+  productName String?
+
+  /// true = 建单时系统里就有这台（应盘）；false = 扫出来系统里没有（多出来的）
+  expected  Boolean   @default(true)
+  /// 扫到的时间；null 表示还没扫到
+  scannedAt DateTime?
+
+  stocktake Stocktake @relation(fields: [stocktakeId], references: [id], onDelete: Cascade)
+
+  @@unique([stocktakeId, sn])
+  @@index([stocktakeId])
 }

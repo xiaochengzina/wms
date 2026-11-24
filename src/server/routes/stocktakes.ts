@@ -1,0 +1,265 @@
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import { prisma } from '../db.js';
+import { badRequest, nextOrderNo, notFound, pageParams, paged, parse } from '../lib/http.js';
+import { currentUser, requirePermission } from '../lib/auth.js';
+import { writeAudit } from '../lib/audit.js';
+import { parseSnList } from '../services/stock.js';
+
+/**
+ * 盘点。
+ * 只回答两个问题：这个范围里"系统认为应该有哪几台"，以及"实际扫到了哪几台"。
+ * 不产生任何库存调整（不写流水、不改余额），差异留给人工判断。
+ */
+
+interface ItemLike {
+  expected: boolean;
+  scannedAt: Date | null;
+}
+
+function summarize(items: ItemLike[]) {
+  const expected = items.filter((i) => i.expected).length;
+  const scanned = items.filter((i) => i.scannedAt).length;
+  const scannedExpected = items.filter((i) => i.expected && i.scannedAt).length;
+  const missing = items.filter((i) => i.expected && !i.scannedAt).length;
+  const extra = items.filter((i) => !i.expected && i.scannedAt).length;
+  return { expected, scanned, scannedExpected, missing, extra };
+}
+
+export default async function stocktakeRoutes(app: FastifyInstance) {
+  /** 盘点单列表 */
+  app.get('/', { preHandler: requirePermission('stock:read') }, async (req) => {
+    const q = req.query as Record<string, string>;
+    const { page, pageSize, skip, take } = pageParams(q);
+
+    const where: any = {};
+    if (q.status && q.status !== 'ALL') where.status = q.status;
+
+    const [rows, total] = await Promise.all([
+      prisma.stocktake.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        skip,
+        take,
+        include: { items: { select: { expected: true, scannedAt: true } } },
+      }),
+      prisma.stocktake.count({ where }),
+    ]);
+
+    const warehouses = await prisma.warehouse.findMany({ select: { id: true, name: true } });
+    const whName = new Map(warehouses.map((w) => [w.id, w.name]));
+    const locations = await prisma.location.findMany({ select: { id: true, code: true, name: true } });
+    const locMap = new Map(locations.map((l) => [l.id, l]));
+
+    return paged(
+      rows.map((r) => ({
+        id: r.id,
+        code: r.code,
+        status: r.status,
+        warehouseName: whName.get(r.warehouseId) ?? '',
+        locationCode: r.locationId ? (locMap.get(r.locationId)?.code ?? '') : null,
+        locationName: r.locationId ? (locMap.get(r.locationId)?.name ?? '') : null,
+        remark: r.remark,
+        createdAt: r.createdAt,
+        finishedAt: r.finishedAt,
+        stat: summarize(r.items),
+      })),
+      total,
+      page,
+      pageSize,
+    );
+  });
+
+  /** 新建盘点：把范围内的在库机器快照下来 */
+  app.post('/', { preHandler: requirePermission('stock:adjust') }, async (req) => {
+    const body = parse(
+      z.object({
+        warehouseId: z.string().min(1, '请选择仓库'),
+        locationId: z.string().optional().nullable(),
+        remark: z.string().max(200).optional().nullable(),
+      }),
+      req.body,
+    );
+    const user = currentUser(req);
+
+    const wh = await prisma.warehouse.findUnique({ where: { id: body.warehouseId } });
+    if (!wh) throw badRequest('仓库不存在');
+
+    if (body.locationId) {
+      const loc = await prisma.location.findUnique({ where: { id: body.locationId } });
+      if (!loc || loc.warehouseId !== body.warehouseId) throw badRequest('库位不属于所选仓库');
+    }
+
+    const serials = await prisma.serialItem.findMany({
+      where: {
+        status: 'IN_STOCK',
+        warehouseId: body.warehouseId,
+        ...(body.locationId ? { locationId: body.locationId } : {}),
+      },
+      include: { product: { select: { id: true, name: true } } },
+    });
+
+    if (serials.length === 0) {
+      throw badRequest('这个范围里没有在库机器，不需要盘点');
+    }
+
+    const created = await prisma.$transaction(async (tx) => {
+      const code = await nextOrderNo(tx as any, 'PD');
+      return tx.stocktake.create({
+        data: {
+          code,
+          warehouseId: body.warehouseId,
+          locationId: body.locationId || null,
+          status: 'DRAFT',
+          expectedCount: serials.length,
+          scannedCount: 0,
+          createdById: user.id,
+          remark: body.remark || null,
+          items: {
+            create: serials.map((s) => ({
+              sn: s.sn,
+              productId: s.productId,
+              productName: s.product?.name ?? null,
+              expected: true,
+            })),
+          },
+        },
+      });
+    });
+
+    await writeAudit(req, {
+      action: 'STOCKTAKE_CREATE',
+      targetType: 'Stocktake',
+      targetId: created.id,
+      detail: { code: created.code, expected: serials.length, locationId: body.locationId ?? null },
+    });
+
+    return created;
+  });
+
+  /** 盘点单详情 */
+  app.get('/:id', { preHandler: requirePermission('stock:read') }, async (req) => {
+    const { id } = req.params as { id: string };
+    const st = await prisma.stocktake.findUnique({
+      where: { id },
+      include: { items: { orderBy: [{ expected: 'desc' }, { sn: 'asc' }] } },
+    });
+    if (!st) throw notFound('盘点单不存在');
+
+    const wh = await prisma.warehouse.findUnique({ where: { id: st.warehouseId }, select: { name: true } });
+    const loc = st.locationId
+      ? await prisma.location.findUnique({ where: { id: st.locationId }, select: { code: true, name: true } })
+      : null;
+
+    return {
+      ...st,
+      warehouseName: wh?.name ?? '',
+      locationCode: loc?.code ?? null,
+      locationName: loc?.name ?? null,
+      stat: summarize(st.items),
+    };
+  });
+
+  /** 扫码：把扫到的序列号标记为已盘；快照里没有的记为"多出来的" */
+  app.post('/:id/scan', { preHandler: requirePermission('stock:adjust') }, async (req) => {
+    const { id } = req.params as { id: string };
+    const body = parse(z.object({ sns: z.union([z.array(z.string()), z.string()]) }), req.body);
+    const sns = parseSnList(body.sns);
+    if (sns.length === 0) throw badRequest('没有识别到序列号');
+
+    const st = await prisma.stocktake.findUnique({ where: { id } });
+    if (!st) throw notFound('盘点单不存在');
+    if (st.status !== 'DRAFT') throw badRequest('这单已经结束了，不能再扫');
+
+    const now = new Date();
+    const result = await prisma.$transaction(async (tx) => {
+      const existing = await tx.stocktakeItem.findMany({ where: { stocktakeId: id, sn: { in: sns } } });
+      const bySn = new Map(existing.map((i) => [i.sn, i]));
+
+      // 已有的：标记扫到时间
+      let updated = 0;
+      for (const sn of sns) {
+        const item = bySn.get(sn);
+        if (item && !item.scannedAt) {
+          await tx.stocktakeItem.update({ where: { id: item.id }, data: { scannedAt: now } });
+          updated += 1;
+        }
+      }
+
+      // 快照里没有的：查一下系统里是不是真有这台，附带型号方便判断
+      const missingSns = sns.filter((sn) => !bySn.has(sn));
+      let added = 0;
+      if (missingSns.length) {
+        const serials = await tx.serialItem.findMany({
+          where: { sn: { in: missingSns } },
+          include: { product: { select: { id: true, name: true } } },
+        });
+        const serialBySn = new Map(serials.map((s) => [s.sn, s]));
+        for (const sn of missingSns) {
+          const s = serialBySn.get(sn);
+          await tx.stocktakeItem.create({
+            data: {
+              stocktakeId: id,
+              sn,
+              expected: false,
+              scannedAt: now,
+              productId: s?.productId ?? null,
+              productName: s?.product?.name ?? null,
+            },
+          });
+          added += 1;
+        }
+      }
+
+      const items = await tx.stocktakeItem.findMany({ where: { stocktakeId: id }, select: { expected: true, scannedAt: true } });
+      const stat = summarize(items);
+      await tx.stocktake.update({ where: { id }, data: { scannedCount: stat.scanned } });
+      return { updated, added, stat };
+    });
+
+    return result;
+  });
+
+  /** 结束盘点 */
+  app.post('/:id/finish', { preHandler: requirePermission('stock:adjust') }, async (req) => {
+    const { id } = req.params as { id: string };
+    const st = await prisma.stocktake.findUnique({ where: { id }, include: { items: true } });
+    if (!st) throw notFound('盘点单不存在');
+    if (st.status !== 'DRAFT') throw badRequest('这单已经结束了');
+
+    const stat = summarize(st.items);
+    const updated = await prisma.stocktake.update({
+      where: { id },
+      data: {
+        status: 'DONE',
+        finishedAt: new Date(),
+        expectedCount: stat.expected,
+        scannedCount: stat.scanned,
+      },
+    });
+
+    await writeAudit(req, {
+      action: 'STOCKTAKE_FINISH',
+      targetType: 'Stocktake',
+      targetId: id,
+      detail: { code: st.code, ...stat },
+    });
+
+    return { ...updated, stat };
+  });
+
+  /** 作废盘点单（不想要了，不影响任何库存） */
+  app.post('/:id/cancel', { preHandler: requirePermission('stock:adjust') }, async (req) => {
+    const { id } = req.params as { id: string };
+    const st = await prisma.stocktake.findUnique({ where: { id } });
+    if (!st) throw notFound('盘点单不存在');
+    if (st.status === 'CANCELLED') throw badRequest('这单已经作废了');
+
+    const updated = await prisma.stocktake.update({
+      where: { id },
+      data: { status: 'CANCELLED', finishedAt: new Date() },
+    });
+    await writeAudit(req, { action: 'STOCKTAKE_CANCEL', targetType: 'Stocktake', targetId: id, detail: { code: st.code } });
+    return updated;
+  });
+}

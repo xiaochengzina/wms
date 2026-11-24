@@ -482,12 +482,24 @@ export async function cancelOutboundOrder(orderId: string, ctx: OpCtx) {
 
     for (const s of serials) {
       const homeWarehouse = order.warehouseId;
+
+      // 撤销后要把机器放回原来的库位：从本单的出库流水里取当时的库位。
+      // （出库时库位被清空是对的，但撤销就该还回去，否则机器会变成"未归位"。）
+      const original = await tx.stockLedger.findFirst({
+        where: { serialId: s.id, bizNo: order.orderNo, direction: 'OUT' },
+        select: { locationId: true },
+      });
+      // 库位有可能在这期间被删掉（机器当时不在库，允许删），所以要确认它还在
+      const restored = original?.locationId
+        ? await tx.location.findUnique({ where: { id: original.locationId }, select: { id: true } })
+        : null;
+
       await tx.serialItem.update({
         where: { id: s.id },
         data: {
           status: 'IN_STOCK',
           warehouseId: homeWarehouse,
-          locationId: null,
+          locationId: restored?.id ?? null,
           outboundOrderNo: null,
           outboundAt: null,
         },
@@ -497,7 +509,7 @@ export async function cancelOutboundOrder(orderId: string, ctx: OpCtx) {
       reverseRows.push({
         productId: s.productId,
         warehouseId: curWh,
-        locationId: null,
+        locationId: restored?.id ?? null,
         qty: 1,
         direction: 'IN',
         bizType: 'REVERSE_OUT',

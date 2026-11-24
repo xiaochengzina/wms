@@ -15,6 +15,8 @@ import inboundRoutes from './routes/inbound.js';
 import outboundRoutes from './routes/outbound.js';
 import stockRoutes, { optionRoutes } from './routes/stock.js';
 import historyRoutes from './routes/history.js';
+import loanRoutes from './routes/loans.js';
+import stocktakeRoutes from './routes/stocktakes.js';
 import userRoutes from './routes/users.js';
 import auditRoutes from './routes/audit.js';
 import dashboardRoutes from './routes/dashboard.js';
@@ -59,6 +61,8 @@ export function buildApp() {
   app.register(outboundRoutes, { prefix: '/api/outbound' });
   app.register(stockRoutes, { prefix: '/api/stock' });
   app.register(historyRoutes, { prefix: '/api/history' });
+  app.register(loanRoutes, { prefix: '/api/loans' });
+  app.register(stocktakeRoutes, { prefix: '/api/stocktakes' });
   app.register(optionRoutes, { prefix: '/api' });
   app.register(userRoutes, { prefix: '/api/users' });
   app.register(auditRoutes, { prefix: '/api/audit' });

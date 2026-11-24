@@ -84,6 +84,7 @@ async function main() {
   const inbound = await call('/inbound', 'POST', {
     type: 'PURCHASE',
     warehouseId,
+    locationId,
     lines: [
       { productId, qty: 2, unitCostCents: 100000, snList: [SN1, SN2] },
     ],
@@ -169,6 +170,38 @@ async function main() {
 
   const back = await call(`/stock/serials?q=${SN1}`);
   check('撤销后序列号恢复在库', back.data?.items?.[0]?.status === 'IN_STOCK');
+  check(
+    '撤销后库位自动恢复（不会变成未归位）',
+    back.data?.items?.[0]?.locationId === locationId,
+    `实际 locationId=${back.data?.items?.[0]?.locationId ?? 'null'}`,
+  );
+
+  // 边界：机器出库期间原库位被删掉了，撤销时不能报错，也不能留下悬空引用
+  const tmpLocCode = `X${Date.now().toString(36).slice(-4).toUpperCase()}`;
+  const tmpLoc = await call(`/warehouses/${warehouseId}/locations`, 'POST', { code: tmpLocCode, name: '临时库位(撤销测试)' });
+  const sn3 = `E2E${Date.now().toString(36).toUpperCase()}C`;
+  const in3 = await call('/inbound', 'POST', {
+    type: 'PURCHASE',
+    warehouseId,
+    locationId: tmpLoc.data.id,
+    lines: [{ productId, qty: 1, unitCostCents: 100000, snList: [sn3] }],
+  });
+  await call(`/inbound/${in3.data.id}/confirm`, 'POST');
+  const out3 = await call('/outbound', 'POST', {
+    type: 'SALE',
+    warehouseId,
+    lines: [{ productId, qty: 1, unitPriceCents: 150000, snList: [sn3] }],
+  });
+  await call(`/outbound/${out3.data.id}/confirm`, 'POST');
+
+  const delLoc = await call(`/warehouses/${warehouseId}/locations/${tmpLoc.data.id}`, 'DELETE');
+  check('机器出库后库位可以删除', delLoc.status === 200, JSON.stringify(delLoc.data));
+
+  const cancel3 = await call(`/outbound/${out3.data.id}/cancel`, 'POST');
+  check('原库位已被删除时，撤销出库不报错', cancel3.status === 200, JSON.stringify(cancel3.data));
+  const s3 = await call(`/stock/serials?q=${sn3}`);
+  check('此时机器是未归位（库位确实没了）', s3.data?.items?.[0]?.locationId === null, String(s3.data?.items?.[0]?.locationId));
+  await call(`/inbound/${in3.data.id}/cancel`, 'POST');
 
   summary = await call(`/stock/summary?q=E2E`);
   check('撤销后库存回到 2', qtyOf(summary) === 2, `实际 ${qtyOf(summary)}`);
@@ -301,6 +334,80 @@ async function main() {
   const moves = await call('/history/moves?pageSize=5');
   check('库位移动有记录', moves.status === 200 && moves.data?.total >= 2, String(moves.data?.total));
 
+  // ---------------------------------------------------------------- 待还清单
+  const loans = await call('/loans');
+  check('待还清单可查询', loans.status === 200 && Array.isArray(loans.data?.items), String(loans.status));
+  check('待还统计存在', typeof loans.data?.summary?.total === 'number', JSON.stringify(loans.data?.summary));
+
+  const loan = loans.data?.items?.[0];
+  if (loan) {
+    const origDue = loan.dueDate;
+    const newDue = new Date(Date.now() + 10 * 86400000).toISOString().slice(0, 10);
+    const ext = await call(`/loans/${loan.id}/extend`, 'POST', { dueDate: newDue });
+    check('续借成功', ext.status === 200, JSON.stringify(ext.data));
+
+    const afterExt = await call('/loans');
+    const extRow = afterExt.data.items.find((x) => x.id === loan.id);
+    check('续借后应还日期已更新', (extRow?.dueDate ?? '').slice(0, 10) === newDue, String(extRow?.dueDate));
+
+    const ret = await call(`/loans/${loan.id}/return`, 'POST', { locationId });
+    check('归还有效', ret.status === 200, JSON.stringify(ret.data));
+
+    const afterRet = await call('/loans');
+    check('归还后不再出现在待还清单', !afterRet.data.items.some((x) => x.id === loan.id));
+
+    const backSerial = await call(`/stock/serials?q=${loan.sn}`);
+    const bs = backSerial.data?.items?.[0];
+    check('归还后机器在库且回到指定库位', bs?.status === 'IN_STOCK' && bs?.locationId === locationId, `${bs?.status}/${bs?.locationId}`);
+
+    // 还原成借出状态，保持演示数据不变
+    const reloan = await call('/outbound', 'POST', {
+      type: 'LOAN',
+      warehouseId,
+      dueDate: origDue ? origDue.slice(0, 10) : null,
+      lines: [{ productId: bs.productId, qty: 1, unitPriceCents: 0, snList: [loan.sn] }],
+    });
+    await call(`/outbound/${reloan.data.id}/confirm`, 'POST');
+    check('演示借出数据已还原', true);
+  }
+
+  // ---------------------------------------------------------------- 盘点
+  const createdStocktakes = [];
+  const stCreate = await call('/stocktakes', 'POST', { warehouseId, locationId, remark: '接口回归测试' });
+  check('新建盘点单', stCreate.status === 200 && !!stCreate.data?.id, JSON.stringify(stCreate.data));
+  const stId = stCreate.data.id;
+  createdStocktakes.push(stId);
+
+  const stDetail = await call(`/stocktakes/${stId}`);
+  const stStat = stDetail.data?.stat;
+  check('盘点单按库位快照了应盘数', stStat?.expected > 0, String(stStat?.expected));
+  check('新建时未盘到 = 应盘', stStat?.missing === stStat?.expected, JSON.stringify(stStat));
+
+  const snapSns = (stDetail.data?.items ?? []).filter((i) => i.expected).map((i) => i.sn);
+  const scanSome = await call(`/stocktakes/${stId}/scan`, 'POST', { sns: snapSns.slice(0, snapSns.length - 1) });
+  check(
+    '扫码后已盘到数量正确',
+    scanSome.data?.stat?.scannedExpected === snapSns.length - 1,
+    JSON.stringify(scanSome.data?.stat),
+  );
+
+  const scanGhost = await call(`/stocktakes/${stId}/scan`, 'POST', { sns: ['GHOST-TEST-SN'] });
+  check('扫到系统里没有的机器，记为多出来', scanGhost.data?.stat?.extra === 1, JSON.stringify(scanGhost.data?.stat));
+
+  const finishSt = await call(`/stocktakes/${stId}/finish`, 'POST');
+  check('结束盘点', finishSt.status === 200 && finishSt.data?.status === 'DONE', JSON.stringify(finishSt.data?.status));
+
+  const scanAfterDone = await call(`/stocktakes/${stId}/scan`, 'POST', { sns: ['ANY-SN'] });
+  check('结束后不能再扫码', expectFail(scanAfterDone, '已经结束'), JSON.stringify(scanAfterDone.data));
+
+  const st2 = await call('/stocktakes', 'POST', { warehouseId, locationId, remark: '待作废' });
+  createdStocktakes.push(st2.data.id);
+  const st2Cancel = await call(`/stocktakes/${st2.data.id}/cancel`, 'POST');
+  check('作废盘点单', st2Cancel.data?.status === 'CANCELLED');
+
+  const verifyAfterSt = await call('/stock/verify');
+  check('盘点不改库存（对账仍一致）', verifyAfterSt.data?.ok === true);
+
   // ---------------------------------------------------------------- 权限
   const noAuth = await fetch(`${BASE}/products`);
   check('未登录访问被拒绝', noAuth.status === 401);
@@ -312,21 +419,27 @@ async function main() {
     process.exitCode = 1;
   }
 
-  // 清理测试商品
-  return [productId, quickProductId].filter(Boolean);
+  // 清理测试商品与盘点单
+  return { productIds: [productId, quickProductId].filter(Boolean), stocktakeIds: createdStocktakes };
 }
 
-const productIds = await main().catch((err) => {
+const cleanupTargets = (await main().catch((err) => {
   console.error('测试异常：', err);
   process.exitCode = 1;
-  return [];
-});
+  return { productIds: [], stocktakeIds: [] };
+})) ?? { productIds: [], stocktakeIds: [] };
 
-if (productIds.length > 0) {
+const { productIds = [], stocktakeIds = [] } = cleanupTargets;
+
+if (productIds.length > 0 || stocktakeIds.length > 0) {
   const { PrismaClient } = await import('@prisma/client');
   process.env.DATABASE_URL = `file:${process.cwd().replace(/\\/g, '/')}/data/wms.db`;
   const prisma = new PrismaClient();
   try {
+    for (const id of stocktakeIds) {
+      await prisma.stocktakeItem.deleteMany({ where: { stocktakeId: id } });
+      await prisma.stocktake.delete({ where: { id } }).catch(() => undefined);
+    }
     for (const id of productIds) {
       await prisma.stockLedger.deleteMany({ where: { productId: id } });
       await prisma.stockBalance.deleteMany({ where: { productId: id } });

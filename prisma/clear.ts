@@ -13,6 +13,8 @@ async function main() {
 
   await prisma.stockLedger.deleteMany();
   await prisma.stockBalance.deleteMany();
+  await prisma.stocktakeItem.deleteMany();
+  await prisma.stocktake.deleteMany();
   await prisma.inboundLine.deleteMany();
   await prisma.inboundOrder.deleteMany();
   await prisma.outboundLine.deleteMany();
