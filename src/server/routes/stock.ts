@@ -71,7 +71,7 @@ export default async function stockRoutes(app: FastifyInstance) {
     // 精确按序列号查（前缀匹配，扫码枪扫完整 SN 也命中）
     if (q.sn) where.sn = { contains: q.sn.trim().toUpperCase() };
 
-    // 按机器的配置属性查：型号 / CPU / 显卡 / 内存 / 固态，都支持模糊匹配
+    // 按机器的配置属性查：型号 / CPU / 显卡 / 内存 / 硬盘，都支持模糊匹配
     const productWhere: any = {};
     if (q.model) productWhere.name = { contains: q.model.trim() };
     if (q.cpu) productWhere.cpu = { contains: q.cpu.trim() };

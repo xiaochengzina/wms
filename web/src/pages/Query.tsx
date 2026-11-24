@@ -24,7 +24,7 @@ export default function Query() {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
 
-  /** 把「内存/固态」一栏拆成两个条件：16+512 → 内存 16、固态 512 */
+  /** 把「内存/硬盘」一栏拆成两个条件：16+512 → 内存 16、硬盘 512 */
   const params = useMemo(() => {
     const mem = (filters.memDisk ?? '').trim();
     let ram = mem;
@@ -98,7 +98,7 @@ export default function Query() {
               </Form.Item>
             </Col>
             <Col xs={12} md={4}>
-              <Form.Item name="memDisk" label="内存 / 固态" style={{ marginBottom: 8 }} tooltip="可以只填一个，也可以填 16+512 同时匹配">
+              <Form.Item name="memDisk" label="内存 / 硬盘" style={{ marginBottom: 8 }} tooltip="可以只填一个，也可以填 16+512 同时匹配">
                 <Input allowClear placeholder="16+512" onPressEnter={() => form.submit()} />
               </Form.Item>
             </Col>
@@ -191,7 +191,7 @@ export default function Query() {
               { title: 'CPU', width: 130, render: (_, r) => r.product?.cpu || '-' },
               { title: '显卡', width: 100, render: (_, r) => r.product?.gpu || '-' },
               {
-                title: '内存 / 固态',
+                title: '内存 / 硬盘',
                 width: 130,
                 render: (_, r) => [r.product?.ram, r.product?.disk].filter(Boolean).join(' / ') || '-',
               },

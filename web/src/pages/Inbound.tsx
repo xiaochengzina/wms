@@ -31,7 +31,7 @@ const COLUMN_HINT = [
   ['2', '型号'],
   ['3', 'CPU'],
   ['4', '显卡（空 = 核显）'],
-  ['5', '内存/固态（如 16+512）'],
+  ['5', '内存/硬盘（如 16+512）'],
   ['6', '入库价格'],
   ['7', 'SN'],
   ['8', '入库人'],
@@ -226,7 +226,7 @@ export default function Inbound() {
               value={rawText}
               onChange={(e) => handleRaw(e.target.value)}
               autoSize={{ minRows: 3, maxRows: 6 }}
-              placeholder={'在这里按 Ctrl+V 粘贴（整行一起复制，包含制表符）\n格式：日期 → 型号 → CPU → 显卡 → 内存/固态 → 价格 → SN → 入库人 → 空 → 空 → 空 → 备注'}
+              placeholder={'在这里按 Ctrl+V 粘贴（整行一起复制，包含制表符）\n格式：日期 → 型号 → CPU → 显卡 → 内存/硬盘 → 价格 → SN → 入库人 → 空 → 空 → 空 → 备注'}
               style={{ fontFamily: 'Consolas, monospace', fontSize: 14 }}
             />
             {parsed && parsed.issues.length > 0 && (
@@ -280,7 +280,7 @@ export default function Inbound() {
                   </Form.Item>
                 </Col>
                 <Col xs={8} md={4}>
-                  <Form.Item name="disk" label="固态">
+                  <Form.Item name="disk" label="硬盘">
                     <Input placeholder="512G" />
                   </Form.Item>
                 </Col>
@@ -388,7 +388,7 @@ export default function Inbound() {
               ))}
             </Space>
             <div style={{ marginTop: 14, paddingTop: 12, borderTop: '1px solid #f0f0f0', color: '#999', fontSize: 12, lineHeight: 1.7 }}>
-              型号不用提前建档：系统会按「型号 + CPU + 显卡 + 内存 + 固态」自动匹配，没有就创建一个新型号。
+              型号不用提前建档：系统会按「型号 + CPU + 显卡 + 内存 + 硬盘」自动匹配，没有就创建一个新型号。
               同一型号再次入库会复用原型号并更新成本价。
             </div>
           </Card>

@@ -29,7 +29,7 @@ eq('型号', row1.model, 'ThinkPad X1 Carbon Gen 12');
 eq('CPU', row1.cpu, 'i7-1365U');
 eq('空显卡→核显', row1.gpu, '核显');
 eq('内存', row1.ram, '16G');
-eq('固态', row1.disk, '512G');
+eq('硬盘', row1.disk, '512G');
 eq('价格', row1.costYuan, 8999);
 eq('序列号', row1.sn, 'PF12345678');
 eq('入库人', row1.handler, '张三');
@@ -49,16 +49,16 @@ const rowDual = parsePastedRow(
   '2026-11-22\tHP EliteBook 840 G11\ti7-1365U\t\t16+512+1T\t3800\tPFDUAL001\t王五',
 );
 eq('双硬盘 内存', rowDual.ram, '16G');
-eq('双硬盘 固态全保留', rowDual.disk, '512G+1T');
+eq('双硬盘 两块盘都保留', rowDual.disk, '512G+1T');
 eq('双硬盘 不报错', rowDual.issues, []);
 
 const rowTriple = parsePastedRow('2026-11-22\tM\tC\t\t32G+1T+2T\t1\tS9\tA');
-eq('三段带单位 固态', rowTriple.disk, '1T+2T');
+eq('三段带单位 硬盘', rowTriple.disk, '1T+2T');
 eq('三段带单位 内存', rowTriple.ram, '32G');
 
 const rowOnlyRam = parsePastedRow('2026-11-22\tM\tC\t\t32\t1\tS8\tA');
 eq('只有内存', rowOnlyRam.ram, '32G');
-eq('只有内存时固态为空', rowOnlyRam.disk, '');
+eq('只有内存时硬盘为空', rowOnlyRam.disk, '');
 
 // 2c. 第三段带中文说明（机械硬盘 / 固态）
 eq('1T机械 保留中文', parseMemoryCell('16+512+1T机械').disk, '512G+1T机械');

@@ -38,7 +38,7 @@ export const LABEL = {
     cpu: true,
     /** 显卡（没独立显卡时显示"核显"） */
     gpu: true,
-    /** 内存/固态 */
+    /** 内存/硬盘 */
     memory: true,
     /** 入库价 */
     price: true,

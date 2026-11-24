@@ -13,7 +13,7 @@ export interface LabelData {
   gpu?: string | null;
   /** 内存，如 16G */
   ram?: string | null;
-  /** 固态，如 512G */
+  /** 硬盘，如 512G */
   disk?: string | null;
   /** 入库时间（ISO 或 Date），显示规则见 formatLabelTime */
   inboundAt?: string | Date | null;
@@ -58,7 +58,7 @@ export function PrintLabel({ data }: { data: LabelData | null }) {
  * 版式（从上到下）：
  *   ① 型号                大字加粗
  *   ② CPU · 显卡
- *   ③ 内存/固态      ¥价格  ← 左右分列
+ *   ③ 内存/硬盘      ¥价格  ← 左右分列
  *   ④ 入库时间      入库人  ← 左右分列
  *   ⑤ 条码（居中，宽度 96%，不顶纸边）
  *   ⑥ SN 文字（条码扫不出来时兜底）
@@ -170,7 +170,7 @@ export default function SerialLabel({
         </div>
       )}
 
-      {/* ③ 内存/固态 + 价格：固态可能很长（512G+1T机械硬盘），让它省略，价格必须完整 */}
+      {/* ③ 内存/硬盘 + 价格：硬盘可能很长（512G+1T机械硬盘），让它省略，价格必须完整 */}
       {(memory || price) && (
         <div
           style={{
