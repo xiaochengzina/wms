@@ -25,6 +25,7 @@
     "test:label-pages": "node scripts/label-pages-check.mjs",
     "test:label-shot": "node scripts/label-shot.mjs",
     "release": "npm run build && node scripts/package.mjs",
+    "build:tray": "node scripts/build-tray.mjs",
     "db:push": "prisma db push",
     "db:studio": "prisma studio",
     "db:seed": "tsx prisma/seed.ts",

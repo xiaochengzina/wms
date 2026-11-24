@@ -66,8 +66,9 @@ export async function setAutostart(enable: boolean): Promise<AutostartStatus> {
 
   const file = startupFilePath();
   const startBat = path.join(ROOT_DIR, 'start.bat');
-  // 优先用托盘（带图标，能右键停止/重启/备份），其次是纯后台启动器。
+  // 优先用编译好的托盘 exe（窗口子系统，绝对不会闪黑框），其次 vbs，最后 start.bat。
   // 文件名必须是纯英文：这个 .bat 的内容由 cmd 按当前代码页解析，中文路径会被拆错。
+  const trayExe = path.join(ROOT_DIR, 'WMS-Tray.exe');
   const trayVbs = path.join(ROOT_DIR, 'tray.vbs');
   const hiddenVbs = path.join(ROOT_DIR, 'start-hidden.vbs');
 
@@ -76,32 +77,18 @@ export async function setAutostart(enable: boolean): Promise<AutostartStatus> {
       if (!fs.existsSync(startBat)) throw new Error(`找不到启动脚本：${startBat}`);
       fs.mkdirSync(path.dirname(file), { recursive: true });
       // 用 chcp 65001 保证路径里有中文时也不乱码；文件本身写成无 BOM 的 UTF-8
-      const useTray = fs.existsSync(trayVbs);
-      const useHidden = !useTray && fs.existsSync(hiddenVbs);
-      const content = useTray
-        ? [
-            '@echo off',
-            'chcp 65001 >nul',
-            `cd /d "${ROOT_DIR}"`,
-            `wscript.exe "${trayVbs}"`,
-            '',
-          ].join('\r\n')
-        : useHidden
-          ? [
-              '@echo off',
-              'chcp 65001 >nul',
-              `cd /d "${ROOT_DIR}"`,
-              `wscript.exe "${hiddenVbs}"`,
-              '',
-            ].join('\r\n')
-          : [
-              '@echo off',
-              'chcp 65001 >nul',
-              `cd /d "${ROOT_DIR}"`,
-              `call "${startBat}"`,
-              '',
-            ].join('\r\n');
-      fs.writeFileSync(file, content, { encoding: 'utf8' });
+      const head = ['@echo off', 'chcp 65001 >nul', `cd /d "${ROOT_DIR}"`];
+      let body: string[];
+      if (fs.existsSync(trayExe)) {
+        body = [`start "" "${trayExe}"`];
+      } else if (fs.existsSync(trayVbs)) {
+        body = [`wscript.exe "${trayVbs}"`];
+      } else if (fs.existsSync(hiddenVbs)) {
+        body = [`wscript.exe "${hiddenVbs}"`];
+      } else {
+        body = [`call "${startBat}"`];
+      }
+      fs.writeFileSync(file, [...head, ...body, ''].join('\r\n'), { encoding: 'utf8' });
     } else if (fs.existsSync(file)) {
       fs.unlinkSync(file);
     }
