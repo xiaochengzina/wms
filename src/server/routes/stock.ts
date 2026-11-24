@@ -38,7 +38,7 @@ export default async function stockRoutes(app: FastifyInstance) {
           product: {
             select: {
               id: true, sku: true, name: true, brand: true, model: true,
-              cpu: true, ram: true, disk: true, costCents: true, priceCents: true, minStock: true,
+              cpu: true, gpu: true, ram: true, disk: true, costCents: true, priceCents: true, minStock: true,
             },
           },
           warehouse: { select: { id: true, code: true, name: true } },

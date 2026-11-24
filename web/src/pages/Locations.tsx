@@ -303,10 +303,13 @@ export default function Locations() {
                               setPrintData({
                                 sn: r.sn,
                                 model: r.product?.name ?? '',
-                                spec: buildSpec(r.product),
-                                sku: r.product?.sku,
-                                locationCode: active.code,
-                                inboundAt: r.inboundAt ?? undefined,
+                                cpu: r.product?.cpu,
+                                gpu: r.product?.gpu,
+                                ram: r.product?.ram,
+                                disk: r.product?.disk,
+                                inboundAt: r.inboundAt,
+                                priceYuan:
+                                  r.product?.costCents != null ? r.product.costCents / 100 : null,
                               })
                             }
                           />

@@ -119,6 +119,8 @@ export interface SerialItem {
     gpu?: string | null;
     ram?: string | null;
     disk?: string | null;
+    costCents?: number | null;
+    priceCents?: number | null;
   };
   status: string;
   warehouseId?: string | null;

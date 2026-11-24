@@ -23,6 +23,7 @@
     "test:bench": "node scripts/scan-bench.mjs",
     "test:label": "node scripts/label-check.mjs",
     "test:label-pages": "node scripts/label-pages-check.mjs",
+    "test:label-shot": "node scripts/label-shot.mjs",
     "db:push": "prisma db push",
     "db:studio": "prisma studio",
     "db:seed": "tsx prisma/seed.ts",

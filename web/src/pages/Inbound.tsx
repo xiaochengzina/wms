@@ -8,7 +8,7 @@ import dayjs from 'dayjs';
 import { api, fmtDate } from '../api';
 import { parsePastedRow, type PastedRow } from '@shared/pastedRow';
 import { qtyColor } from '../utils';
-import SerialLabel, { buildSpec, PrintLabel, type LabelData } from '../components/SerialLabel';
+import SerialLabel, { PrintLabel, type LabelData } from '../components/SerialLabel';
 import { LABEL } from '../label';
 import type { Options, ScreenData } from '../types';
 
@@ -19,6 +19,8 @@ interface QuickResult {
   product: { sku: string; name: string; cpu?: string; gpu?: string; ram?: string; disk?: string };
   location: { code: string; name: string };
   createdProduct: boolean;
+  /** 入库价（元），前端补上，用于打标签 */
+  costYuan?: number | null;
   /** 下面两个是前端补上的，用于打标签 */
   inboundAt?: string;
   handler?: string;
@@ -87,11 +89,13 @@ export default function Inbound() {
     ? {
         sn: result.sn,
         model: result.model,
-        spec: buildSpec(result.product),
-        sku: result.product.sku,
-        locationCode: result.location.code,
+        cpu: result.product.cpu,
+        gpu: result.product.gpu,
+        ram: result.product.ram,
+        disk: result.product.disk,
         inboundAt: result.inboundAt,
         handler: result.handler,
+        priceYuan: result.costYuan,
       }
     : null;
 
@@ -138,8 +142,12 @@ export default function Inbound() {
       });
       setResult({
         ...res,
-        inboundAt: values.date ? dayjs(values.date).format('YYYY-MM-DD') : dayjs().format('YYYY-MM-DD'),
+        // 今天的单子带上时刻（打标签用）；补录的历史单只有日期
+        inboundAt: values.date && !dayjs(values.date).isSame(dayjs(), 'day')
+          ? dayjs(values.date).format('YYYY-MM-DD')
+          : new Date().toISOString(),
         handler: values.handler,
+        costYuan: values.costYuan ?? null,
       });
       setRawText('');
       setParsed(null);
