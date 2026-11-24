@@ -1,0 +1,200 @@
+/**
+ * 手机端布局自检。
+ * 用 iPhone 尺寸的视口逐页访问，检查：
+ *   1. 有没有横向溢出（页面比屏幕宽 → 手机上会左右乱飘）
+ *   2. 控制台有没有报错
+ * 同时截图，方便肉眼确认。
+ *
+ * 运行：node scripts/mobile-check.mjs
+ */
+import { chromium } from 'playwright-core';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const BASE = process.env.WMS_URL ?? 'http://127.0.0.1';
+const OUT = path.resolve('.artifacts/mobile');
+fs.mkdirSync(OUT, { recursive: true });
+
+const errors = [];
+const problems = [];
+const shots = [];
+
+const browser = await chromium.launch({ channel: 'msedge', headless: true });
+const context = await browser.newContext({
+  viewport: { width: 390, height: 844 },
+  deviceScaleFactor: 2,
+  isMobile: true,
+  hasTouch: true,
+  locale: 'zh-CN',
+  userAgent:
+    'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
+});
+await context.addInitScript(() => {
+  window.print = () => {
+    window.__printed = (window.__printed || 0) + 1;
+  };
+});
+
+const page = await context.newPage();
+page.on('console', (m) => {
+  if (m.type() === 'error') errors.push(`[console] ${m.text()}`);
+});
+page.on('pageerror', (e) => errors.push(`[pageerror] ${e.message}`));
+
+async function measure(name) {
+  const m = await page.evaluate(() => ({
+    doc: document.documentElement.scrollWidth,
+    win: window.innerWidth,
+    body: document.body.scrollWidth,
+  }));
+  const over = m.doc - m.win;
+  const label = over > 1 ? `✗ ${name} 横向溢出 ${over}px（页面 ${m.doc} / 屏幕 ${m.win}）` : `✓ ${name} 无横向溢出`;
+  console.log(`  ${label}`);
+  if (over > 1) problems.push(`${name}: 溢出 ${over}px`);
+  return m;
+}
+
+async function shot(name) {
+  await page.screenshot({ path: path.join(OUT, `${name}.png`), fullPage: false });
+  shots.push(name);
+}
+
+/** 打开抽屉菜单并点某一项 */
+async function nav(label) {
+  await page.locator('.ant-layout-header button').first().click();
+  await page.waitForTimeout(450);
+  const item = page.locator('.ant-drawer .ant-menu-item', { hasText: label }).first();
+  await item.waitFor({ timeout: 8000 });
+  await item.click();
+  await page.waitForTimeout(1000);
+}
+
+async function step(name, fn) {
+  try {
+    await fn();
+  } catch (err) {
+    errors.push(`[step:${name}] ${err.message.split('\n')[0]}`);
+    console.log(`  ✗ ${name}: ${err.message.split('\n')[0]}`);
+  }
+}
+
+console.log(`\n手机端自检 ${BASE}（390×844）\n`);
+await page.goto(BASE, { waitUntil: 'networkidle' });
+
+await step('login', async () => {
+  await page.getByPlaceholder('用户名').waitFor({ timeout: 15000 });
+  await measure('登录页');
+  await shot('01-login');
+  await page.getByPlaceholder('用户名').fill('admin');
+  await page.getByPlaceholder('密码').fill('123456');
+  await page.getByRole('button', { name: /登\s*录/ }).click();
+  await page.getByText('在库机器', { exact: true }).waitFor({ timeout: 15000 });
+  await page.waitForTimeout(1200);
+});
+
+await step('screen', async () => {
+  await measure('库存大屏');
+  await shot('02-screen');
+});
+
+await step('drawer', async () => {
+  await page.locator('.ant-layout-header button').first().click();
+  await page.waitForTimeout(600);
+  await measure('抽屉菜单');
+  await shot('03-drawer');
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(400);
+});
+
+await step('inbound', async () => {
+  await nav('入库');
+  await page.getByText('粘贴 Excel 里的一整行').first().waitFor({ timeout: 10000 });
+  await page.waitForTimeout(600);
+  await measure('入库');
+  await shot('04-inbound');
+});
+
+await step('outbound', async () => {
+  await nav('出库');
+  await page.getByText('扫描要出库的机器').waitFor({ timeout: 10000 });
+  await page.waitForTimeout(500);
+  const sns = await page.evaluate(async () => {
+    const d = await (await fetch('/api/stock/serials?status=IN_STOCK&pageSize=2')).json();
+    return (d.items ?? []).map((i) => i.sn);
+  });
+  if (sns.length) {
+    await page.locator('textarea').first().fill(sns.join('\n'));
+    await page.waitForTimeout(1200);
+  }
+  await measure('出库');
+  await shot('05-outbound');
+});
+
+await step('query', async () => {
+  await nav('库位查询');
+  await page.waitForTimeout(800);
+  await measure('库位查询');
+  await shot('06-query');
+});
+
+await step('loans', async () => {
+  await nav('待还清单');
+  await page.getByText('借出和送修的机器都在这儿').waitFor({ timeout: 10000 });
+  await page.waitForTimeout(800);
+  await measure('待还清单');
+  await shot('07-loans');
+});
+
+await step('locations', async () => {
+  await nav('库位管理');
+  await page.getByText('库位分布').first().waitFor({ timeout: 10000 });
+  await page.waitForTimeout(800);
+  await measure('库位管理');
+  await shot('08-locations');
+});
+
+await step('stocktake', async () => {
+  await nav('盘点');
+  await page.getByText('只做对比，不改库存').waitFor({ timeout: 10000 });
+  await page.waitForTimeout(700);
+  await measure('盘点');
+  await shot('09-stocktake');
+});
+
+await step('history', async () => {
+  await nav('历史记录');
+  await page.getByText('出入库记录').first().waitFor({ timeout: 10000 });
+  await page.waitForTimeout(900);
+  await measure('历史记录');
+  await shot('10-history');
+});
+
+await step('users', async () => {
+  await nav('账号管理');
+  await page.getByRole('button', { name: '新增用户' }).waitFor({ timeout: 10000 });
+  await page.waitForTimeout(700);
+  await measure('账号管理');
+  await shot('11-users');
+});
+
+await step('settings', async () => {
+  await nav('系统设置');
+  await page.getByText('自动备份和开机自动启动').waitFor({ timeout: 10000 });
+  await page.waitForTimeout(900);
+  await measure('系统设置');
+  await shot('12-settings');
+});
+
+await browser.close();
+
+console.log(`\n截图 ${shots.length} 张 → ${OUT}`);
+if (problems.length) {
+  console.log(`\n布局问题 ${problems.length} 个：`);
+  for (const p of problems) console.log('  - ' + p);
+}
+if (errors.length) {
+  console.log(`\n运行错误 ${errors.length} 个：`);
+  for (const e of errors) console.log('  - ' + e);
+}
+if (!problems.length && !errors.length) console.log('\n手机端布局正常，无溢出、无报错。');
+else process.exitCode = 1;

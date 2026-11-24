@@ -99,6 +99,7 @@ export default function Users() {
           loading={isLoading}
           dataSource={data ?? []}
           pagination={false}
+          scroll={{ x: 780 }}
           columns={[
             {
               title: '用户名',

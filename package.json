@@ -17,6 +17,7 @@
     "typecheck": "tsc --noEmit",
     "test:api": "node scripts/e2e-api.mjs",
     "test:ui": "node scripts/ui-check.mjs",
+    "test:mobile": "node scripts/mobile-check.mjs",
     "test:label": "node scripts/label-check.mjs",
     "test:label-pages": "node scripts/label-pages-check.mjs",
     "db:push": "prisma db push",

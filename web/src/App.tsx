@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import {
-  Layout, Menu, Dropdown, Avatar, Space, Tag, Typography, Modal, Form, Input, App as AntApp, Result, Button,
+  Layout, Menu, Dropdown, Avatar, Space, Tag, Typography, Modal, Form, Input, App as AntApp, Result, Button, Drawer,
 } from 'antd';
 import {
   ExportOutlined,
@@ -22,6 +22,7 @@ import {
 } from '@ant-design/icons';
 import { useAuth } from './auth';
 import { api } from './api';
+import { useIsMobile } from './hooks/useIsMobile';
 import Login from './pages/Login';
 import Screen from './pages/Screen';
 import Inbound from './pages/Inbound';
@@ -71,8 +72,10 @@ function Shell() {
   const location = useLocation();
   const { message } = AntApp.useApp();
   const [collapsed, setCollapsed] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [pwdOpen, setPwdOpen] = useState(false);
   const [pwdForm] = Form.useForm();
+  const isMobile = useIsMobile();
 
   const items = useMemo(() => {
     const daily = DAILY.filter((n) => can(n.perm)).map((n) => ({ key: n.key, icon: n.icon, label: n.label }));
@@ -83,6 +86,39 @@ function Shell() {
   }, [can]);
 
   const selectedKey = [...DAILY, ...MANAGE_ITEMS].find((n) => location.pathname.startsWith(n.key))?.key ?? '/screen';
+
+  const logoNode = (mini: boolean) => (
+    <div
+      style={{
+        height: 56,
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        color: '#fff',
+        fontWeight: 600,
+        fontSize: mini ? 14 : 15,
+        letterSpacing: 1,
+        borderBottom: '1px solid rgba(255,255,255,0.1)',
+        whiteSpace: 'nowrap',
+        overflow: 'hidden',
+      }}
+    >
+      {mini ? 'WMS' : '笔记本仓库'}
+    </div>
+  );
+
+  const menuNode = (
+    <Menu
+      theme="dark"
+      mode="inline"
+      selectedKeys={[selectedKey]}
+      items={items}
+      onClick={({ key }) => {
+        navigate(key);
+        setDrawerOpen(false);
+      }}
+    />
+  );
 
   const changePassword = async () => {
     const values = await pwdForm.validateFields();
@@ -98,31 +134,32 @@ function Shell() {
 
   return (
     <Layout style={{ minHeight: '100vh' }}>
-      <Sider collapsible collapsed={collapsed} trigger={null} width={200} theme="dark">
-        <div
-          style={{
-            height: 56,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            color: '#fff',
-            fontWeight: 600,
-            fontSize: collapsed ? 14 : 15,
-            letterSpacing: 1,
-            borderBottom: '1px solid rgba(255,255,255,0.1)',
-            whiteSpace: 'nowrap',
-            overflow: 'hidden',
-          }}
+      {!isMobile && (
+        <Sider collapsible collapsed={collapsed} trigger={null} width={200} theme="dark">
+          {logoNode(collapsed)}
+          {menuNode}
+        </Sider>
+      )}
+
+      {/* 手机上侧边栏放不下，改成抽屉菜单 */}
+      {isMobile && (
+        <Drawer
+          placement="left"
+          open={drawerOpen}
+          onClose={() => setDrawerOpen(false)}
+          width={220}
+          closable={false}
+          styles={{ body: { padding: 0, background: '#001529' } }}
         >
-          {collapsed ? 'WMS' : '笔记本仓库'}
-        </div>
-        <Menu theme="dark" mode="inline" selectedKeys={[selectedKey]} items={items} onClick={({ key }) => navigate(key)} />
-      </Sider>
+          {logoNode(false)}
+          {menuNode}
+        </Drawer>
+      )}
 
       <Layout>
         <Header
           style={{
-            padding: '0 20px',
+            padding: isMobile ? '0 10px' : '0 20px',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
@@ -132,16 +169,18 @@ function Shell() {
             background: '#fff',
           }}
         >
-          <Space>
+          <Space size={4}>
             <Button
               type="text"
-              icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
-              onClick={() => setCollapsed(!collapsed)}
+              icon={isMobile || collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
+              onClick={() => (isMobile ? setDrawerOpen(true) : setCollapsed(!collapsed))}
             />
-            <Typography.Text type="secondary">{TITLES[location.pathname] ?? ''}</Typography.Text>
+            <Typography.Text type="secondary" style={{ fontSize: isMobile ? 13 : 14 }}>
+              {TITLES[location.pathname] ?? ''}
+            </Typography.Text>
           </Space>
-          <Space size={16}>
-            <Tag color="blue">{roleLabel}</Tag>
+          <Space size={isMobile ? 6 : 16}>
+            {!isMobile && <Tag color="blue">{roleLabel}</Tag>}
             <Dropdown
               menu={{
                 items: [
@@ -162,13 +201,13 @@ function Shell() {
             >
               <Space style={{ cursor: 'pointer' }}>
                 <Avatar size="small" icon={<UserOutlined />} style={{ background: '#1668dc' }} />
-                <Typography.Text>{user?.displayName}</Typography.Text>
+                {!isMobile && <Typography.Text>{user?.displayName}</Typography.Text>}
               </Space>
             </Dropdown>
           </Space>
         </Header>
 
-        <Content style={{ padding: 18, overflow: 'auto' }}>
+        <Content style={{ padding: isMobile ? 10 : 18, overflow: 'auto' }}>
           <Routes>
             <Route path="/" element={<Navigate to="/screen" replace />} />
             <Route path="/screen" element={<Screen />} />

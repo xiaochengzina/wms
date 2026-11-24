@@ -210,6 +210,7 @@ export default function Screen() {
           size="small"
           rowKey="id"
           pagination={false}
+          scroll={{ x: 720 }}
           dataSource={recent.data?.items ?? []}
           locale={{ emptyText: '暂无记录' }}
           columns={[

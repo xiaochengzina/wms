@@ -127,8 +127,8 @@ export default function Locations() {
 
   return (
     <div>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
-        <Space size={12}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 14 }}>
+        <Space size={12} wrap>
           <Typography.Title level={4} style={{ margin: 0 }}>
             库位管理
           </Typography.Title>
@@ -268,7 +268,7 @@ export default function Locations() {
                   loading={machines.isLoading}
                   dataSource={rows}
                   pagination={false}
-                  scroll={{ y: 420 }}
+                  scroll={{ x: 520, y: 420 }}
                   rowSelection={{
                     selectedRowKeys: selected,
                     onChange: (keys) => setSelected(keys as string[]),

@@ -31,7 +31,7 @@ export default function Login() {
       }}
     >
       <Card
-        style={{ width: 400, boxShadow: '0 12px 40px rgba(0,0,0,0.28)', borderRadius: 10 }}
+        style={{ width: '100%', maxWidth: 400, margin: '0 16px', boxShadow: '0 12px 40px rgba(0,0,0,0.28)', borderRadius: 10 }}
         styles={{ body: { padding: '36px 32px 28px' } }}
       >
         <div style={{ textAlign: 'center', marginBottom: 28 }}>

@@ -4,6 +4,7 @@ import { CheckCircleFilled, ExportOutlined, ScanOutlined } from '@ant-design/ico
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../api';
 import { parseSn } from '../utils';
+import { useIsMobile } from '../hooks/useIsMobile';
 import { SERIAL_STATUS } from '@shared/constants';
 import type { SerialItem } from '../types';
 
@@ -24,6 +25,7 @@ export default function Outbound() {
   const [saving, setSaving] = useState(false);
   const [result, setResult] = useState<{ orderNo: string; count: number; label: string } | null>(null);
   const snRef = useRef<any>(null);
+  const isMobile = useIsMobile();
 
   useEffect(() => {
     const t = setTimeout(() => setDebounced(snText), 350);
@@ -96,7 +98,7 @@ export default function Outbound() {
 
   return (
     <div style={{ maxWidth: 1180, margin: '0 auto' }}>
-      <div style={{ marginBottom: 16, display: 'flex', alignItems: 'baseline', gap: 12 }}>
+      <div style={{ marginBottom: 16, display: 'flex', alignItems: 'baseline', gap: 12, flexWrap: 'wrap' }}>
         <Typography.Title level={4} style={{ margin: 0 }}>
           <ExportOutlined style={{ color: '#fa8c16', marginRight: 8 }} />
           电脑出库
@@ -154,38 +156,63 @@ export default function Outbound() {
 
             {items.length > 0 && (
               <div>
-                {items.map((i) => (
-                  <div
-                    key={i.sn}
-                    style={{
-                      display: 'grid',
-                      gridTemplateColumns: '1.2fr 2fr 1fr 0.9fr',
-                      gap: 10,
-                      alignItems: 'center',
-                      padding: '9px 14px',
-                      borderBottom: '1px solid #f5f5f5',
-                      fontSize: 13,
-                      background: !i.found || i.status !== 'IN_STOCK' ? '#fff2f0' : undefined,
-                    }}
-                  >
-                    <span style={{ fontFamily: 'Consolas, monospace' }}>{i.sn}</span>
-                    <span>{i.found ? i.product?.name : <Typography.Text type="danger">未找到</Typography.Text>}</span>
-                    <span>
-                      {i.found ? (
-                        <Tag color="blue">{i.location?.code ?? '未归位'}</Tag>
-                      ) : (
-                        <Typography.Text type="danger">—</Typography.Text>
-                      )}
-                    </span>
-                    <span>
-                      {i.found ? (
-                        <Tag color={SERIAL_STATUS[i.status]?.color}>{SERIAL_STATUS[i.status]?.label}</Tag>
-                      ) : (
-                        <Tag color="red">不存在</Tag>
-                      )}
-                    </span>
-                  </div>
-                ))}
+                {items.map((i) => {
+                  const bad = !i.found || i.status !== 'IN_STOCK';
+                  return isMobile ? (
+                    <div
+                      key={i.sn}
+                      style={{
+                        padding: '9px 12px',
+                        borderBottom: '1px solid #f5f5f5',
+                        background: bad ? '#fff2f0' : undefined,
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                        <span style={{ fontFamily: 'Consolas, monospace', fontSize: 13 }}>{i.sn}</span>
+                        {i.found ? (
+                          <Tag color={SERIAL_STATUS[i.status]?.color}>{SERIAL_STATUS[i.status]?.label}</Tag>
+                        ) : (
+                          <Tag color="red">不存在</Tag>
+                        )}
+                      </div>
+                      <div style={{ fontSize: 12, color: '#888', marginTop: 3 }}>
+                        {i.found ? i.product?.name : '系统中没有这个序列号'}
+                        {i.found && ` · 库位 ${i.location?.code ?? '未归位'}`}
+                      </div>
+                    </div>
+                  ) : (
+                    <div
+                      key={i.sn}
+                      style={{
+                        display: 'grid',
+                        gridTemplateColumns: '1.2fr 2fr 1fr 0.9fr',
+                        gap: 10,
+                        alignItems: 'center',
+                        padding: '9px 14px',
+                        borderBottom: '1px solid #f5f5f5',
+                        fontSize: 13,
+                        background: bad ? '#fff2f0' : undefined,
+                      }}
+                    >
+                      <span style={{ fontFamily: 'Consolas, monospace' }}>{i.sn}</span>
+                      <span>{i.found ? i.product?.name : <Typography.Text type="danger">未找到</Typography.Text>}</span>
+                      <span>
+                        {i.found ? (
+                          <Tag color="blue">{i.location?.code ?? '未归位'}</Tag>
+                        ) : (
+                          <Typography.Text type="danger">—</Typography.Text>
+                        )}
+                      </span>
+                      <span>
+                        {i.found ? (
+                          <Tag color={SERIAL_STATUS[i.status]?.color}>{SERIAL_STATUS[i.status]?.label}</Tag>
+                        ) : (
+                          <Tag color="red">不存在</Tag>
+                        )}
+                      </span>
+                    </div>
+                  );
+                })}
               </div>
             )}
 

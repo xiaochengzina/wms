@@ -7,6 +7,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, fmtDateTime } from '../api';
 import { useAuth } from '../auth';
 import { parseSn } from '../utils';
+import { useIsMobile } from '../hooks/useIsMobile';
 import type { Options, Paged } from '../types';
 
 interface Stat {
@@ -61,6 +62,7 @@ export default function Stocktake() {
   const [snText, setSnText] = useState('');
   const [scanning, setScanning] = useState(false);
   const [filter, setFilter] = useState<'all' | 'missing' | 'extra' | 'scanned'>('all');
+  const isMobile = useIsMobile();
 
   const list = useQuery({
     queryKey: ['stocktakes', page, pageSize],
@@ -183,7 +185,7 @@ export default function Stocktake() {
 
   return (
     <div>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 14 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10, flexWrap: 'wrap', marginBottom: 14 }}>
         <div>
           <Typography.Title level={4} style={{ margin: 0 }}>
             盘点
@@ -205,6 +207,7 @@ export default function Stocktake() {
           size="middle"
           loading={list.isLoading}
           dataSource={list.data?.items ?? []}
+          scroll={{ x: 900 }}
           locale={{ emptyText: <Empty description="还没有盘点记录" /> }}
           pagination={{
             current: page,
@@ -300,7 +303,7 @@ export default function Stocktake() {
       <Drawer
         title={st ? `盘点 ${st.code}` : '盘点详情'}
         open={!!detailId}
-        width={860}
+        width={isMobile ? '100%' : 860}
         onClose={() => {
           setDetailId(null);
           setSnText('');
@@ -319,17 +322,17 @@ export default function Stocktake() {
         {st && (
           <>
             <Row gutter={12} style={{ marginBottom: 14 }}>
-              <Col span={6}>
+              <Col xs={12} sm={6}>
                 <Card size="small">
                   <Statistic title="应盘" value={st.stat.expected} suffix="台" />
                 </Card>
               </Col>
-              <Col span={6}>
+              <Col xs={12} sm={6}>
                 <Card size="small">
                   <Statistic title="已盘到" value={st.stat.scannedExpected} suffix="台" valueStyle={{ color: '#52c41a' }} />
                 </Card>
               </Col>
-              <Col span={6}>
+              <Col xs={12} sm={6}>
                 <Card size="small">
                   <Statistic
                     title="未盘到"
@@ -339,7 +342,7 @@ export default function Stocktake() {
                   />
                 </Card>
               </Col>
-              <Col span={6}>
+              <Col xs={12} sm={6}>
                 <Card size="small">
                   <Statistic
                     title="多出来"
@@ -378,7 +381,7 @@ export default function Stocktake() {
               </Card>
             )}
 
-            <Space style={{ marginBottom: 10 }}>
+            <Space style={{ marginBottom: 10 }} wrap>
               {[
                 { key: 'all', label: `全部 ${items.length}` },
                 { key: 'missing', label: `未盘到 ${st.stat.missing}` },
@@ -400,6 +403,7 @@ export default function Stocktake() {
               rowKey="id"
               size="small"
               dataSource={filtered}
+              scroll={{ x: 560 }}
               pagination={{ pageSize: 50, showTotal: (t) => `共 ${t} 行` }}
               locale={{ emptyText: '没有符合条件的记录' }}
               columns={[

@@ -125,7 +125,7 @@ export default function Loans() {
 
   return (
     <div>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 14 }}>
         <div>
           <Typography.Title level={4} style={{ margin: 0 }}>
             待还清单

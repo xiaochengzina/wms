@@ -155,7 +155,7 @@ export default function Inbound() {
 
   return (
     <div style={{ maxWidth: 1180, margin: '0 auto' }}>
-      <div style={{ marginBottom: 14, display: 'flex', alignItems: 'baseline', gap: 12 }}>
+      <div style={{ marginBottom: 14, display: 'flex', alignItems: 'baseline', gap: 12, flexWrap: 'wrap' }}>
         <Typography.Title level={4} style={{ margin: 0 }}>
           <ImportOutlined style={{ color: '#1668dc', marginRight: 8 }} />
           电脑入库
@@ -244,46 +244,46 @@ export default function Inbound() {
           <Card size="small" title="② 核对信息（可直接修改）" style={{ marginTop: 14 }}>
             <Form form={form} layout="vertical" requiredMark={false}>
               <Row gutter={12}>
-                <Col span={8}>
+                <Col xs={12} md={8}>
                   <Form.Item name="date" label="入库日期">
                     <DatePicker style={{ width: '100%' }} placeholder="选择日期" />
                   </Form.Item>
                 </Col>
-                <Col span={16}>
+                <Col xs={24} md={16}>
                   <Form.Item name="model" label="型号" rules={[{ required: true, message: '型号不能为空' }]}>
                     <Input placeholder="例如 ThinkPad X1 Carbon Gen 12" />
                   </Form.Item>
                 </Col>
               </Row>
               <Row gutter={12}>
-                <Col span={6}>
+                <Col xs={12} md={6}>
                   <Form.Item name="cpu" label="CPU">
                     <Input placeholder="i7-1365U" />
                   </Form.Item>
                 </Col>
-                <Col span={6}>
+                <Col xs={12} md={6}>
                   <Form.Item name="gpu" label="显卡" tooltip="留空即核显">
                     <Input placeholder="核显" />
                   </Form.Item>
                 </Col>
-                <Col span={4}>
+                <Col xs={8} md={4}>
                   <Form.Item name="ram" label="内存">
                     <Input placeholder="16G" />
                   </Form.Item>
                 </Col>
-                <Col span={4}>
+                <Col xs={8} md={4}>
                   <Form.Item name="disk" label="固态">
                     <Input placeholder="512G" />
                   </Form.Item>
                 </Col>
-                <Col span={4}>
+                <Col xs={8} md={4}>
                   <Form.Item name="costYuan" label="入库价（元）">
                     <InputNumber min={0} precision={2} style={{ width: '100%' }} />
                   </Form.Item>
                 </Col>
               </Row>
               <Row gutter={12}>
-                <Col span={10}>
+                <Col xs={24} md={10}>
                   <Form.Item
                     name="sn"
                     label="序列号 SN"
@@ -295,12 +295,12 @@ export default function Inbound() {
                     <Input placeholder="扫码或粘贴" style={{ fontFamily: 'Consolas, monospace' }} />
                   </Form.Item>
                 </Col>
-                <Col span={6}>
+                <Col xs={12} md={6}>
                   <Form.Item name="handler" label="入库人">
                     <Input placeholder="从表格带入" />
                   </Form.Item>
                 </Col>
-                <Col span={8}>
+                <Col xs={12} md={8}>
                   <Form.Item name="remark" label="备注">
                     <Input placeholder="可选" />
                   </Form.Item>
