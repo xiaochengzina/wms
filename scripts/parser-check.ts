@@ -2,7 +2,7 @@
  * 粘贴行解析器的单元测试。
  * 运行：npx tsx scripts/parser-check.ts
  */
-import { parsePastedRow } from '../src/shared/pastedRow.js';
+import { parsePastedRow, parseMemoryCell } from '../src/shared/pastedRow.js';
 
 let pass = 0;
 let fail = 0;
@@ -59,6 +59,14 @@ eq('三段带单位 内存', rowTriple.ram, '32G');
 const rowOnlyRam = parsePastedRow('2026-11-22\tM\tC\t\t32\t1\tS8\tA');
 eq('只有内存', rowOnlyRam.ram, '32G');
 eq('只有内存时固态为空', rowOnlyRam.disk, '');
+
+// 2c. 第三段带中文说明（机械硬盘 / 固态）
+eq('1T机械 保留中文', parseMemoryCell('16+512+1T机械').disk, '512G+1T机械');
+eq('1T机械硬盘', parseMemoryCell('16+512+1T机械硬盘').disk, '512G+1T机械硬盘');
+eq('数量词中间有空格也能认', parseMemoryCell('16+512+1T 机械').disk, '512G+1T机械');
+eq('机械盘带转速', parseMemoryCell('16+512+1T 机械硬盘 7200转').disk, '512G+1T机械硬盘7200转');
+eq('三块盘都保留', parseMemoryCell('16+512+2T机械+256G固态').disk, '512G+2T机械+256G固态');
+eq('带中文时内存不受影响', parseMemoryCell('32+512+1T机械').ram, '32G');
 
 // 3. 日期格式
 eq('斜杠日期', parsePastedRow('2026/1/5\tM\tC\t\t16+512\t1\tS1\tA').date, '2026-01-05');

@@ -114,15 +114,6 @@ export default function SerialLabel({
   const price = show.price ? formatMoney(data.priceYuan) : '';
   const when = show.date ? formatLabelTime(data.inboundAt) : '';
 
-  const metaStyle: React.CSSProperties = {
-    fontSize: `${fontPt.meta}pt`,
-    fontWeight: 600,
-    whiteSpace: 'nowrap',
-    overflow: 'hidden',
-    textOverflow: 'ellipsis',
-    flex: '0 0 auto',
-  };
-
   return (
     <div
       className={`serial-label${preview ? ' serial-label-preview' : ''}`}
@@ -179,33 +170,64 @@ export default function SerialLabel({
         </div>
       )}
 
-      {/* ③ 内存/固态 + 价格 */}
+      {/* ③ 内存/固态 + 价格：固态可能很长（512G+1T机械硬盘），让它省略，价格必须完整 */}
       {(memory || price) && (
         <div
           style={{
             display: 'flex',
-            justifyContent: memory && price ? 'space-between' : 'flex-start',
-            gap: '1mm',
-            ...metaStyle,
+            justifyContent: 'space-between',
+            alignItems: 'baseline',
+            gap: '1.5mm',
+            fontSize: `${fontPt.meta}pt`,
+            fontWeight: 600,
+            flex: '0 0 auto',
+            minWidth: 0,
           }}
         >
-          <span>{memory}</span>
-          {price && <span style={{ fontWeight: 700 }}>{price}</span>}
+          <span
+            style={{
+              flex: '1 1 auto',
+              minWidth: 0,
+              whiteSpace: 'nowrap',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+            }}
+          >
+            {memory}
+          </span>
+          {price && <span style={{ flex: '0 0 auto', fontWeight: 700 }}>{price}</span>}
         </div>
       )}
 
-      {/* ④ 入库时间 + 入库人 */}
+      {/* ④ 入库时间 + 入库人：时间优先完整，姓名过长则省略 */}
       {(when || (show.handler && data.handler)) && (
         <div
           style={{
             display: 'flex',
-            justifyContent: when && data.handler ? 'space-between' : 'flex-start',
-            gap: '1mm',
-            ...metaStyle,
+            justifyContent: 'space-between',
+            alignItems: 'baseline',
+            gap: '1.5mm',
+            fontSize: `${fontPt.meta}pt`,
+            fontWeight: 600,
+            flex: '0 0 auto',
+            minWidth: 0,
           }}
         >
-          <span>{when}</span>
-          {show.handler && data.handler && <span style={{ maxWidth: '40%' }}>{data.handler}</span>}
+          <span style={{ flex: '0 0 auto', whiteSpace: 'nowrap' }}>{when}</span>
+          {show.handler && data.handler && (
+            <span
+              style={{
+                flex: '1 1 auto',
+                minWidth: 0,
+                textAlign: 'right',
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+              }}
+            >
+              {data.handler}
+            </span>
+          )}
         </div>
       )}
 
