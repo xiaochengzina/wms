@@ -6,7 +6,7 @@ import { requirePermission } from '../lib/auth.js';
 import { writeAudit } from '../lib/audit.js';
 import { verifyBalances } from '../services/stock.js';
 import { parseSnList } from '../services/stock.js';
-import { SERIAL_STATUS } from '../../shared/constants.js';
+import { SERIAL_STATUS, OUT_ON_LOAN_STATUS } from '../../shared/constants.js';
 
 export default async function stockRoutes(app: FastifyInstance) {
   /** 按 商品 × 仓库 汇总的库存 */
@@ -375,7 +375,8 @@ export default async function stockRoutes(app: FastifyInstance) {
           _count: { _all: true },
           _sum: { costCents: true },
         }),
-        prisma.serialItem.count({ where: { status: 'LOANED' } }),
+        // 外借未还 = 借出 + 送修，两者都还在外面没回来
+        prisma.serialItem.count({ where: { status: { in: OUT_ON_LOAN_STATUS } } }),
         prisma.warehouse.findMany({ where: { active: true }, select: { id: true, code: true, name: true } }),
         prisma.serialItem.count({ where: { status: 'IN_STOCK', locationId: null, ...scope } }),
       ]);

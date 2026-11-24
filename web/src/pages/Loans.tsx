@@ -13,6 +13,9 @@ import type { Paged, ScreenData } from '../types';
 interface LoanRow {
   id: string;
   sn: string;
+  status: string;
+  kind: 'LOAN' | 'REPAIR';
+  kindLabel: string;
   product?: { id: string; sku: string; name: string; cpu?: string; gpu?: string; ram?: string; disk?: string };
   orderNo?: string | null;
   borrowedAt?: string | null;
@@ -27,7 +30,7 @@ interface LoanRow {
 }
 
 interface LoanResp extends Paged<LoanRow> {
-  summary: { total: number; overdue: number; dueSoon: number; noDueDate: number };
+  summary: { total: number; loaned: number; repair: number; overdue: number; dueSoon: number; noDueDate: number };
 }
 
 export default function Loans() {
@@ -75,14 +78,15 @@ export default function Loans() {
 
   const doReturn = async () => {
     if (!returning) return;
-    if (!locationId) return message.warning('请选择归还到哪个库位');
+    const verb = returning.kind === 'REPAIR' ? '返库' : '归还';
+    if (!locationId) return message.warning(`请选择${verb}到哪个库位`);
     setSaving(true);
     try {
       const res = await api.post<{ orderNo: string; sn: string; location: { code: string } }>(
         `/loans/${returning.id}/return`,
         { locationId },
       );
-      message.success(`${res.sn} 已归还到 ${res.location.code}`);
+      message.success(`${res.sn} 已${verb}到 ${res.location.code}`);
       setReturning(null);
       setLocationId(undefined);
       refetch();
@@ -126,7 +130,7 @@ export default function Loans() {
           <Typography.Title level={4} style={{ margin: 0 }}>
             待还清单
           </Typography.Title>
-          <Typography.Text type="secondary">借出去的机器都在这儿，归还时自动回到库位</Typography.Text>
+          <Typography.Text type="secondary">借出和送修的机器都在这儿 —— 两类都算外借未还，归还或返库后自动回到库位</Typography.Text>
         </div>
         <Button icon={<ReloadOutlined />} loading={isFetching} onClick={() => refetch()}>
           刷新
@@ -134,28 +138,28 @@ export default function Loans() {
       </div>
 
       <Row gutter={[16, 16]} style={{ marginBottom: 14 }}>
-        <Col xs={8}>
+        <Col xs={12} md={6}>
           <Card size="small">
-            <Statistic title="借出中" value={summary?.total ?? 0} suffix="台" prefix={<FieldTimeOutlined style={{ color: '#1668dc' }} />} />
+            <Statistic title="外借未还" value={summary?.total ?? 0} suffix="台" prefix={<FieldTimeOutlined style={{ color: '#1668dc' }} />} />
           </Card>
         </Col>
-        <Col xs={8}>
+        <Col xs={12} md={6}>
+          <Card size="small">
+            <Statistic title="借出中" value={summary?.loaned ?? 0} suffix="台" />
+          </Card>
+        </Col>
+        <Col xs={12} md={6}>
+          <Card size="small">
+            <Statistic title="送修中" value={summary?.repair ?? 0} suffix="台" />
+          </Card>
+        </Col>
+        <Col xs={12} md={6}>
           <Card size="small">
             <Statistic
               title="已逾期"
               value={summary?.overdue ?? 0}
               suffix="台"
               valueStyle={{ color: (summary?.overdue ?? 0) > 0 ? '#ff4d4f' : undefined }}
-            />
-          </Card>
-        </Col>
-        <Col xs={8}>
-          <Card size="small">
-            <Statistic
-              title="3 天内到期"
-              value={summary?.dueSoon ?? 0}
-              suffix="台"
-              valueStyle={{ color: (summary?.dueSoon ?? 0) > 0 ? '#fa8c16' : undefined }}
             />
           </Card>
         </Col>
@@ -215,6 +219,12 @@ export default function Loans() {
           columns={[
             { title: '状态', width: 120, render: (_, r) => statusCell(r) },
             {
+              title: '类型',
+              dataIndex: 'kindLabel',
+              width: 80,
+              render: (v, r) => <Tag color={r.kind === 'REPAIR' ? 'gold' : 'blue'}>{v}</Tag>,
+            },
+            {
               title: '序列号',
               dataIndex: 'sn',
               width: 170,
@@ -266,10 +276,10 @@ export default function Loans() {
                         options.refetch();
                       }}
                     >
-                      归还
+                      {r.kind === 'REPAIR' ? '返库' : '归还'}
                     </Button>
                   )}
-                  {can('outbound:write') && (
+                  {can('outbound:write') && r.kind === 'LOAN' && (
                     <Button
                       size="small"
                       type="link"
@@ -291,12 +301,12 @@ export default function Loans() {
 
       {/* 归还 */}
       <Modal
-        title={returning ? `归还 ${returning.sn}` : '归还'}
+        title={returning ? `${returning.kind === 'REPAIR' ? '维修返库' : '归还'} ${returning.sn}` : '归还'}
         open={!!returning}
         onCancel={() => setReturning(null)}
         onOk={doReturn}
         confirmLoading={saving}
-        okText="确认归还"
+        okText={returning?.kind === 'REPAIR' ? '确认返库' : '确认归还'}
         destroyOnClose
       >
         <div style={{ marginBottom: 12, color: '#666' }}>
@@ -307,13 +317,13 @@ export default function Loans() {
           style={{ width: '100%' }}
           showSearch
           optionFilterProp="label"
-          placeholder="归还到哪个库位"
+          placeholder={returning?.kind === 'REPAIR' ? '返库到哪个库位' : '归还到哪个库位'}
           value={locationId}
           onChange={setLocationId}
           options={locationOptions}
         />
         <div style={{ marginTop: 12, color: '#999', fontSize: 12 }}>
-          确认后会自动生成一张「借出归还」入库单，机器回到在库状态并占用该库位。
+          确认后会自动生成一张「{returning?.kind === 'REPAIR' ? '维修返库' : '借出归还'}」入库单，机器回到在库状态并占用该库位。
         </div>
       </Modal>
 

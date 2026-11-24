@@ -371,6 +371,54 @@ async function main() {
     check('演示借出数据已还原', true);
   }
 
+  // ---------------------------------------------------------------- 送修也属于外借未还
+  const inStockList = await call('/stock/serials?status=IN_STOCK&pageSize=10');
+  const repairTarget = (inStockList.data?.items ?? []).find((s) => s.sn !== s1?.sn);
+
+  if (repairTarget) {
+    const repairOut = await call('/outbound', 'POST', {
+      type: 'REPAIR',
+      warehouseId,
+      lines: [{ productId: repairTarget.productId, qty: 1, unitPriceCents: 0, snList: [repairTarget.sn] }],
+    });
+    check('送修出库可创建', repairOut.status === 200, JSON.stringify(repairOut.data));
+    await call(`/outbound/${repairOut.data.id}/confirm`, 'POST');
+
+    const afterRepair = await call(`/stock/serials?q=${repairTarget.sn}`);
+    check('送修后状态为维修中', afterRepair.data?.items?.[0]?.status === 'REPAIR');
+
+    const screenRepair = await call('/stock/screen');
+    check(
+      '大屏「外借未还」把送修也算进去',
+      screenRepair.data?.totals?.loaned >= 2,
+      `实际 ${screenRepair.data?.totals?.loaned}（应为借出+送修）`,
+    );
+
+    const loansWithRepair = await call('/loans');
+    const repairRow = (loansWithRepair.data?.items ?? []).find((i) => i.sn === repairTarget.sn);
+    check('送修的机器出现在待还清单', !!repairRow, String(loansWithRepair.data?.total));
+    check('待还清单区分借出与送修', repairRow?.kind === 'REPAIR' && repairRow?.kindLabel === '送修', String(repairRow?.kind));
+    check(
+      '汇总里分别统计借出与送修',
+      (loansWithRepair.data?.summary?.loaned ?? 0) >= 1 && (loansWithRepair.data?.summary?.repair ?? 0) >= 1,
+      JSON.stringify(loansWithRepair.data?.summary),
+    );
+
+    const repairBack = await call(`/loans/${repairRow.id}/return`, 'POST', { locationId: repairTarget.locationId });
+    check('送修返库成功', repairBack.status === 200, JSON.stringify(repairBack.data));
+    check('返库走的是「维修返库」入库单', repairBack.data?.inboundType === 'REPAIR_BACK', String(repairBack.data?.inboundType));
+
+    const afterBack = await call(`/stock/serials?q=${repairTarget.sn}`);
+    check(
+      '返库后机器在库且回到原库位',
+      afterBack.data?.items?.[0]?.status === 'IN_STOCK' && afterBack.data?.items?.[0]?.locationId === repairTarget.locationId,
+      `${afterBack.data?.items?.[0]?.status}/${afterBack.data?.items?.[0]?.locationId}`,
+    );
+
+    const extendRepair = await call(`/loans/${repairTarget.id}/extend`, 'POST', { dueDate: '2026-12-31' });
+    check('送修的机器不能续借', expectFail(extendRepair, '借出'), JSON.stringify(extendRepair.data));
+  }
+
   // ---------------------------------------------------------------- 盘点
   const createdStocktakes = [];
   const stCreate = await call('/stocktakes', 'POST', { warehouseId, locationId, remark: '接口回归测试' });

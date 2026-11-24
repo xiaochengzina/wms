@@ -10,10 +10,9 @@ import type { SerialItem } from '../types';
 type Resolved = (SerialItem & { found: boolean }) | { sn: string; found: false };
 
 const TYPES = [
-  { value: 'SALE', label: '销售出库', desc: '卖给客户' },
-  { value: 'LOAN', label: '借出', desc: '样机借出，可归还' },
-  { value: 'REPAIR', label: '送修', desc: '送厂维修' },
-  { value: 'SCRAP', label: '报废', desc: '彻底出库' },
+  { value: 'SALE', label: '出库', desc: '正常卖出' },
+  { value: 'LOAN', label: '借出', desc: '' },
+  { value: 'REPAIR', label: '送修', desc: '修好后要入库' },
 ];
 
 export default function Outbound() {
@@ -209,7 +208,7 @@ export default function Outbound() {
                 {TYPES.map((t) => (
                   <Radio key={t.value} value={t.value} style={{ width: '100%', padding: '6px 0' }}>
                     <span style={{ fontWeight: 500 }}>{t.label}</span>
-                    <span style={{ color: '#999', marginLeft: 8, fontSize: 12 }}>{t.desc}</span>
+                    {t.desc && <span style={{ color: '#999', marginLeft: 8, fontSize: 12 }}>{t.desc}</span>}
                   </Radio>
                 ))}
               </Space>

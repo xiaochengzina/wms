@@ -179,6 +179,14 @@ if (!READONLY) await step('outbound-submit', async () => {
   await page.getByText('扫描要出库的机器').waitFor({ timeout: 10000 });
   await page.waitForTimeout(500);
 
+  const types = (await page.locator('.ant-radio-wrapper').allInnerTexts()).map((t) => t.trim());
+  console.log(`     出库原因: ${types.join(' / ')}`);
+  if (types.length !== 3) errors.push(`[outbound] 出库原因应为 3 项，实际 ${types.length}: ${types.join('/')}`);
+  if (!types.some((t) => t.includes('出库'))) errors.push('[outbound] 缺少「出库」选项');
+  if (!types.some((t) => t.includes('借出'))) errors.push('[outbound] 缺少「借出」选项');
+  if (!types.some((t) => t.includes('送修'))) errors.push('[outbound] 缺少「送修」选项');
+  if (types.some((t) => t.includes('报废'))) errors.push('[outbound] 出库原因里不应该再有「报废」');
+
   await page.locator('textarea').first().fill(`${SN_A}\n${SN_B}`);
   await page.getByText(SN_A).first().waitFor({ timeout: 10000 });
   await page.waitForTimeout(900);
@@ -302,7 +310,7 @@ await step('query', async () => {
 // ---------------------------------------------------------------- 待还清单
 await step('loans', async () => {
   await page.locator('.ant-menu-item', { hasText: '待还清单' }).first().click();
-  await page.getByText('借出去的机器都在这儿').waitFor({ timeout: 15000 });
+  await page.getByText('借出和送修的机器都在这儿').waitFor({ timeout: 15000 });
   await page.waitForTimeout(900);
   await shot('17-loans');
 });

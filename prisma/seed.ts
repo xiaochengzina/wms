@@ -215,7 +215,7 @@ async function seedDemo(adminId: string, warehouseId: string) {
         partnerId: customers[1].id,
         warehouseId,
         dueDate: due,
-        remark: '演示数据：样机借出（已逾期）',
+        remark: '演示数据：借出（已逾期）',
         operatorId: adminId,
         totalQty: toLoan.length,
         totalAmountCents: 0,

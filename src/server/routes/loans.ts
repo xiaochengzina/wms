@@ -5,27 +5,35 @@ import { badRequest, nextOrderNo, notFound, pageParams, paged, parse } from '../
 import { currentUser, requirePermission } from '../lib/auth.js';
 import { writeAudit } from '../lib/audit.js';
 import { cancelInboundOrder, confirmInboundOrder } from '../services/stock.js';
-import { SERIAL_STATUS } from '../../shared/constants.js';
+import { OUTBOUND_TYPES, RETURN_INBOUND_TYPE, OUT_ON_LOAN_STATUS, SERIAL_STATUS } from '../../shared/constants.js';
 
 /**
- * 借出 / 待还管理。
+ * 借出 / 送修 —— 都是"外借未还"。
  *
- * 借出在数据上就是：序列号状态 = LOANED，出库单 type=LOAN，可带 dueDate。
- * 这里把它们整理成"谁借了、什么时候该还、逾期几天"，并提供归还与续借。
+ * 机器借出去或送去维修，仍然是公司资产，都要通过入库回到仓库：
+ *   借出  → 状态 LOANED，归还在建 LOAN_BACK 入库单
+ *   送修  → 状态 REPAIR，返库建 REPAIR_BACK 入库单
+ * 两者在待还清单里用"类型"列区分，处理动作都是"归还"。
  */
 
 const DAY = 86_400_000;
 
+/** 从序列号状态反推这是哪种外借 */
+function kindOf(status: string) {
+  if (status === 'REPAIR') return { kind: 'REPAIR', kindLabel: '送修' };
+  return { kind: 'LOAN', kindLabel: '借出' };
+}
+
 export default async function loanRoutes(app: FastifyInstance) {
-  /** 借出中清单 */
+  /** 外借未还清单（借出 + 送修） */
   app.get('/', { preHandler: requirePermission('stock:read') }, async (req) => {
     const q = req.query as Record<string, string>;
     const { page, pageSize } = pageParams(q);
     const keyword = (q.q ?? '').trim().toUpperCase();
 
-    // 借出的机器通常只有几十台，全部取回算完逾期天数再分页，比在库里排序简单可靠
+    // 外借的机器通常只有几十台，全部取回算完逾期天数再分页，比在库里排序简单可靠
     const serials = await prisma.serialItem.findMany({
-      where: { status: 'LOANED' },
+      where: { status: { in: OUT_ON_LOAN_STATUS } },
       orderBy: { outboundAt: 'desc' },
       include: {
         product: { select: { id: true, sku: true, name: true, cpu: true, gpu: true, ram: true, disk: true } },
@@ -51,9 +59,13 @@ export default async function loanRoutes(app: FastifyInstance) {
       const days = due ? Math.floor((now - due.getTime()) / DAY) : null;
       const overdueDays = days !== null && days > 0 ? days : 0;
       const daysLeft = due ? Math.ceil((due.getTime() - now) / DAY) : null;
+      const meta = kindOf(s.status);
       return {
         id: s.id,
         sn: s.sn,
+        status: s.status,
+        kind: meta.kind,
+        kindLabel: meta.kindLabel,
         product: s.product,
         costCents: s.costCents,
         orderNo: s.outboundOrderNo ?? null,
@@ -72,6 +84,8 @@ export default async function loanRoutes(app: FastifyInstance) {
 
     const summary = {
       total: items.length,
+      loaned: items.filter((i) => i.kind === 'LOAN').length,
+      repair: items.filter((i) => i.kind === 'REPAIR').length,
       overdue: items.filter((i) => i.overdue).length,
       dueSoon: items.filter((i) => i.dueSoon).length,
       noDueDate: items.filter((i) => !i.dueDate).length,
@@ -111,9 +125,13 @@ export default async function loanRoutes(app: FastifyInstance) {
 
     const serial = await prisma.serialItem.findUnique({ where: { id } });
     if (!serial) throw notFound('机器不存在');
-    if (serial.status !== 'LOANED') {
-      throw badRequest(`这台机器当前状态是「${SERIAL_STATUS[serial.status]?.label ?? serial.status}」，不在借出中`);
+    if (!OUT_ON_LOAN_STATUS.includes(serial.status)) {
+      throw badRequest(`这台机器当前状态是「${SERIAL_STATUS[serial.status]?.label ?? serial.status}」，不在外借中`);
     }
+
+    // 借出 → 借出归还；送修 → 维修返库
+    const inboundType = RETURN_INBOUND_TYPE[serial.status] ?? 'LOAN_BACK';
+    const backLabel = serial.status === 'REPAIR' ? '维修返库' : '借出归还';
 
     const loc = await prisma.location.findUnique({ where: { id: body.locationId } });
     if (!loc) throw badRequest('库位不存在');
@@ -127,13 +145,13 @@ export default async function loanRoutes(app: FastifyInstance) {
       return tx.inboundOrder.create({
         data: {
           orderNo,
-          type: 'LOAN_BACK',
+          type: inboundType,
           status: 'DRAFT',
           warehouseId: loc.warehouseId,
           locationId: loc.id,
           partnerId: src?.partnerId ?? null,
           bizDate: new Date(),
-          remark: `借出归还（原出库单 ${serial.outboundOrderNo ?? '-'}）`,
+          remark: `${backLabel}（原出库单 ${serial.outboundOrderNo ?? '-'}）`,
           operatorId: user.id,
           totalQty: 1,
           totalAmountCents: serial.costCents,
@@ -159,13 +177,20 @@ export default async function loanRoutes(app: FastifyInstance) {
     }
 
     await writeAudit(req, {
-      action: 'LOAN_RETURN',
+      action: serial.status === 'REPAIR' ? 'REPAIR_BACK' : 'LOAN_RETURN',
       targetType: 'InboundOrder',
       targetId: draft.id,
-      detail: { sn: serial.sn, orderNo: draft.orderNo, location: loc.code },
+      detail: { sn: serial.sn, orderNo: draft.orderNo, location: loc.code, inboundType },
     });
 
-    return { orderNo: draft.orderNo, sn: serial.sn, location: { id: loc.id, code: loc.code, name: loc.name } };
+    return {
+      orderNo: draft.orderNo,
+      sn: serial.sn,
+      inboundType,
+      kind: serial.status === 'REPAIR' ? 'REPAIR' : 'LOAN',
+      backLabel,
+      location: { id: loc.id, code: loc.code, name: loc.name },
+    };
   });
 
   /** 续借：改应还日期 */
@@ -178,7 +203,7 @@ export default async function loanRoutes(app: FastifyInstance) {
 
     const serial = await prisma.serialItem.findUnique({ where: { id } });
     if (!serial) throw notFound('机器不存在');
-    if (serial.status !== 'LOANED') throw badRequest('这台机器不在借出中');
+    if (serial.status !== 'LOANED') throw badRequest('只有「借出」的机器可以续借，送修的请修好后直接返库');
     if (!serial.outboundOrderNo) throw badRequest('找不到对应的借出单');
 
     const order = await prisma.outboundOrder.findUnique({ where: { orderNo: serial.outboundOrderNo } });

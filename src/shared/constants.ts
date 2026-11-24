@@ -103,6 +103,8 @@ export interface BizTypeMeta {
   partner?: 'SUPPLIER' | 'CUSTOMER';
   /** 该类型出库后序列号应变成的状态（仅出库用） */
   serialStatus?: string;
+  /** 出库后机器仍属公司资产，需要走入库归还（借出、送修） */
+  requiresReturn?: boolean;
   description?: string;
 }
 
@@ -143,33 +145,35 @@ export const INBOUND_TYPES: Record<string, BizTypeMeta> = {
 
 export const OUTBOUND_TYPES: Record<string, BizTypeMeta> = {
   SALE: {
-    label: '销售出库',
+    label: '出库',
     requireSn: true,
     partner: 'CUSTOMER',
     serialStatus: 'SOLD',
-    description: '卖出的机器，出库后标记为已售',
+    description: '正常卖出，出库后不再回到仓库',
   },
   LOAN: {
     label: '借出',
     requireSn: true,
     partner: 'CUSTOMER',
     serialStatus: 'LOANED',
-    description: '样机借给客户/销售，可归还',
+    description: '',
+    requiresReturn: true,
   },
   REPAIR: {
-    label: '送修出库',
+    label: '送修',
     requireSn: true,
     serialStatus: 'REPAIR',
-    description: '机器送去维修，仍属公司资产',
+    description: '送厂维修，修好后要入库',
+    requiresReturn: true,
   },
   SCRAP: {
-    label: '报废出库',
+    label: '报废',
     requireSn: true,
     serialStatus: 'SCRAP',
     description: '机器报废，永久出库',
   },
   TRANSFER: {
-    label: '调拨出库',
+    label: '调拨',
     requireSn: true,
     description: '调到其它仓库',
   },
@@ -177,6 +181,18 @@ export const OUTBOUND_TYPES: Record<string, BizTypeMeta> = {
     label: '其它出库',
     requireSn: true,
   },
+};
+
+/**
+ * 这些出库状态的机器仍属公司资产，都算"外借未还"，必须通过入库归还。
+ * 借出 → 借出归还；送修 → 维修返库。
+ */
+export const OUT_ON_LOAN_STATUS = ['LOANED', 'REPAIR'];
+
+/** 这类状态要用哪种入库类型收回来 */
+export const RETURN_INBOUND_TYPE: Record<string, string> = {
+  LOANED: 'LOAN_BACK',
+  REPAIR: 'REPAIR_BACK',
 };
 
 export const INBOUND_BIZ_TYPE = {
