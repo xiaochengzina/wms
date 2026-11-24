@@ -44,6 +44,22 @@ eq('1T 保留单位', row2.disk, '1T');
 eq('缺备注列不报错', row2.issues, []);
 eq('缺备注列为空', row2.remark, '');
 
+// 2b. 双硬盘：16+512+1T  —— 第三段不能丢
+const rowDual = parsePastedRow(
+  '2026-11-22\tHP EliteBook 840 G11\ti7-1365U\t\t16+512+1T\t3800\tPFDUAL001\t王五',
+);
+eq('双硬盘 内存', rowDual.ram, '16G');
+eq('双硬盘 固态全保留', rowDual.disk, '512G+1T');
+eq('双硬盘 不报错', rowDual.issues, []);
+
+const rowTriple = parsePastedRow('2026-11-22\tM\tC\t\t32G+1T+2T\t1\tS9\tA');
+eq('三段带单位 固态', rowTriple.disk, '1T+2T');
+eq('三段带单位 内存', rowTriple.ram, '32G');
+
+const rowOnlyRam = parsePastedRow('2026-11-22\tM\tC\t\t32\t1\tS8\tA');
+eq('只有内存', rowOnlyRam.ram, '32G');
+eq('只有内存时固态为空', rowOnlyRam.disk, '');
+
 // 3. 日期格式
 eq('斜杠日期', parsePastedRow('2026/1/5\tM\tC\t\t16+512\t1\tS1\tA').date, '2026-01-05');
 eq('中文日期', parsePastedRow('2026年11月9日\tM\tC\t\t16+512\t1\tS1\tA').date, '2026-11-09');

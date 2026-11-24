@@ -81,15 +81,30 @@ export function parseMoneyCell(input: string): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
-/** "16+512" → { ram: "16G", disk: "512G" }；"16G+1T" 原样保留单位 */
+/**
+ * 解析"内存/固态"这一列。
+ *
+ *   "16+512"      → { ram: "16G",  disk: "512G" }
+ *   "16G+512G"    → { ram: "16G",  disk: "512G" }
+ *   "16+512+1T"   → { ram: "16G",  disk: "512G+1T" }   ← 双硬盘，第二块也保留
+ *   "32"          → { ram: "32G",  disk: "" }
+ *
+ * 注意：第三段及以后（第二块硬盘、独立缓存盘之类）**全部并进 disk**，
+ * 不能丢 —— 早期版本只取前两段，"16+512+1T" 里的 1T 会被静默吃掉。
+ */
 export function parseMemoryCell(input: string): { ram: string; disk: string } {
   const s = (input ?? '').replace(/\s/g, '').replace(/＋/g, '+');
   if (!s) return { ram: '', disk: '' };
 
+  // 纯数字补上 G，带单位的原样保留（1T / 512G / 2TB 都不动）
   const norm = (x: string) => (/^\d+$/.test(x) ? `${x}G` : x);
   const parts = s.split('+').filter(Boolean);
-  if (parts.length >= 2) return { ram: norm(parts[0]), disk: norm(parts[1]) };
-  return { ram: norm(parts[0]), disk: '' };
+  if (parts.length === 0) return { ram: '', disk: '' };
+
+  return {
+    ram: norm(parts[0]),
+    disk: parts.slice(1).map(norm).join('+'),
+  };
 }
 
 export function parsePastedRow(raw: string): PastedRow {
