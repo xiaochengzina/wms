@@ -19,15 +19,17 @@ import loanRoutes from './routes/loans.js';
 import stocktakeRoutes from './routes/stocktakes.js';
 import systemRoutes from './routes/system.js';
 import { startBackupScheduler } from './services/backup.js';
+import { ensureCertificate } from './services/https.js';
 import userRoutes from './routes/users.js';
 import auditRoutes from './routes/audit.js';
 import dashboardRoutes from './routes/dashboard.js';
 
-export function buildApp() {
+export function buildApp(opts: { https?: { key: string; cert: string } } = {}) {
   const app = Fastify({
     logger: { level: process.env.LOG_LEVEL ?? 'info' },
     bodyLimit: 20 * 1024 * 1024,
     trustProxy: true,
+    ...(opts.https ? { https: opts.https } : {}),
   });
 
   app.register(cookie);
@@ -128,20 +130,44 @@ async function main() {
     process.exit(1);
   }
 
+  // 再起一个 HTTPS 实例：手机相机扫码必须是安全上下文（https），
+  // 起不来也不影响 HTTP 正常用，只打个警告。
+  let httpsPort: number | null = null;
+  if (config.httpsEnabled) {
+    try {
+      const bundle = await ensureCertificate();
+      const httpsApp = buildApp({ https: { key: bundle.key, cert: bundle.cert } });
+      await httpsApp.listen({ port: config.httpsPort, host: config.host });
+      httpsPort = config.httpsPort;
+      if (bundle.generated) console.log(`  已生成自签名证书：${bundle.file}`);
+    } catch (err: any) {
+      console.warn(`  HTTPS 启动失败（${err?.message ?? err}），仅使用 HTTP，手机相机扫码将不可用。`);
+    }
+  }
+
   // 服务起来之后再挂备份定时器（每分钟检查一次该不该备份）
   startBackupScheduler();
 
   const hasWeb = fs.existsSync(config.webDist);
-  // 80 端口就不显示 :80 了，地址更干净
-  const hostUrl = (host: string) => (config.port === 80 ? `http://${host}` : `http://${host}:${config.port}`);
+  // 80/443 就不显示端口了，地址更干净
+  const u = (scheme: string, host: string, port: number) =>
+    port === (scheme === 'https' ? 443 : 80) ? `${scheme}://${host}` : `${scheme}://${host}:${port}`;
+
   const lines = [
     '',
     '  ╔══════════════════════════════════════════════════════╗',
     '  ║        笔记本电脑仓库管理系统  已启动                ║',
     '  ╚══════════════════════════════════════════════════════╝',
     '',
-    `  本机访问   ${hostUrl('localhost')}`,
-    ...lanAddresses().map((ip) => `  局域网访问 ${hostUrl(ip)}`),
+    `  本机访问   ${u('http', 'localhost', config.port)}`,
+    ...lanAddresses().map((ip) => `  局域网访问 ${u('http', ip, config.port)}`),
+    ...(httpsPort
+      ? [
+          '',
+          `  手机扫码   ${u('https', 'localhost', httpsPort)}（首次会提示证书不受信任，点「继续访问」）`,
+          ...lanAddresses().map((ip) => `             ${u('https', ip, httpsPort)}`),
+        ]
+      : []),
     '',
     `  数据库     ${config.dbFile}`,
     `  前端资源   ${hasWeb ? config.webDist : '未构建（开发模式请访问 http://localhost:5173）'}`,

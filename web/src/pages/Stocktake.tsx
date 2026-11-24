@@ -2,12 +2,13 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   App as AntApp, Button, Card, Col, Drawer, Empty, Form, Input, Modal, Row, Select, Space, Statistic, Table, Tag, Typography,
 } from 'antd';
-import { CheckCircleOutlined, PlusOutlined, ScanOutlined, StopOutlined } from '@ant-design/icons';
+import { CheckCircleOutlined, PlusOutlined, ScanOutlined, StopOutlined, CameraOutlined } from '@ant-design/icons';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, fmtDateTime } from '../api';
 import { useAuth } from '../auth';
 import { parseSn } from '../utils';
 import { useIsMobile } from '../hooks/useIsMobile';
+import CameraScanner from '../components/CameraScanner';
 import type { Options, Paged } from '../types';
 
 interface Stat {
@@ -62,6 +63,7 @@ export default function Stocktake() {
   const [snText, setSnText] = useState('');
   const [scanning, setScanning] = useState(false);
   const [filter, setFilter] = useState<'all' | 'missing' | 'extra' | 'scanned'>('all');
+  const [scanOpen, setScanOpen] = useState(false);
   const isMobile = useIsMobile();
 
   const list = useQuery({
@@ -370,13 +372,18 @@ export default function Stocktake() {
                   placeholder="把光标放这里，逐台扫码；也可以一次粘贴多个序列号（换行/逗号分隔）"
                   style={{ fontFamily: 'Consolas, monospace', fontSize: 14 }}
                 />
-                <div style={{ marginTop: 8, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <div style={{ marginTop: 8, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                   <Typography.Text type="secondary" style={{ fontSize: 12 }}>
                     本次已填 {parseSn(snText).length} 个
                   </Typography.Text>
-                  <Button type="primary" icon={<ScanOutlined />} loading={scanning} onClick={submitScan}>
-                    登记
-                  </Button>
+                  <Space size={8}>
+                    <Button size="small" icon={<CameraOutlined />} onClick={() => setScanOpen(true)}>
+                      相机扫码
+                    </Button>
+                    <Button type="primary" icon={<ScanOutlined />} loading={scanning} onClick={submitScan}>
+                      登记
+                    </Button>
+                  </Space>
                 </div>
               </Card>
             )}
@@ -421,6 +428,13 @@ export default function Stocktake() {
           </>
         )}
       </Drawer>
+
+      <CameraScanner
+        open={scanOpen}
+        onClose={() => setScanOpen(false)}
+        title="扫要盘点的机器"
+        onDetect={(code) => setSnText((prev) => (prev ? `${prev}\n${code}` : code))}
+      />
     </div>
   );
 }

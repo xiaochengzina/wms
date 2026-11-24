@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { App as AntApp, Alert, Button, Card, Col, Empty, Input, Radio, Row, Space, Tag, Typography } from 'antd';
-import { CheckCircleFilled, ExportOutlined, ScanOutlined } from '@ant-design/icons';
+import { CheckCircleFilled, ExportOutlined, ScanOutlined, CameraOutlined } from '@ant-design/icons';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../api';
 import { parseSn } from '../utils';
 import { useIsMobile } from '../hooks/useIsMobile';
+import CameraScanner from '../components/CameraScanner';
 import { SERIAL_STATUS } from '@shared/constants';
 import type { SerialItem } from '../types';
 
@@ -26,6 +27,7 @@ export default function Outbound() {
   const [result, setResult] = useState<{ orderNo: string; count: number; label: string } | null>(null);
   const snRef = useRef<any>(null);
   const isMobile = useIsMobile();
+  const [scanOpen, setScanOpen] = useState(false);
 
   useEffect(() => {
     const t = setTimeout(() => setDebounced(snText), 350);
@@ -125,7 +127,14 @@ export default function Outbound() {
           <Card
             size="small"
             title="① 扫描要出库的机器"
-            extra={<Tag color={sns.length > 0 ? 'orange' : 'default'}>{sns.length} 台</Tag>}
+            extra={
+              <Space size={8}>
+                <Button size="small" icon={<CameraOutlined />} onClick={() => setScanOpen(true)}>
+                  相机扫码
+                </Button>
+                <Tag color={sns.length > 0 ? 'orange' : 'default'}>{sns.length} 台</Tag>
+              </Space>
+            }
           >
             <Input.TextArea
               ref={snRef}
@@ -281,6 +290,13 @@ export default function Outbound() {
           </Card>
         </Col>
       </Row>
+
+      <CameraScanner
+        open={scanOpen}
+        onClose={() => setScanOpen(false)}
+        title="扫要出库的机器"
+        onDetect={(code) => setSnText((prev) => (prev ? `${prev}\n${code}` : code))}
+      />
     </div>
   );
 }

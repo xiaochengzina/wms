@@ -34,6 +34,9 @@ if (!process.env.DATABASE_URL || process.env.DATABASE_URL.startsWith('file:')) {
 export const config = {
   port: Number(process.env.PORT ?? 80),
   host: process.env.HOST ?? '0.0.0.0',
+  /** 同时开 HTTPS：手机相机扫码必须走 https */
+  httpsEnabled: (process.env.HTTPS ?? '1') !== '0',
+  httpsPort: Number(process.env.HTTPS_PORT ?? 443),
   sessionDays: Number(process.env.SESSION_DAYS ?? 7),
   dbFile,
   isProd: process.env.NODE_ENV === 'production',
