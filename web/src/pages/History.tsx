@@ -250,10 +250,19 @@ function HistoryTab() {
         }}
         columns={[
           {
-            title: '时间',
-            dataIndex: 'createdAt',
+            title: '业务日期',
+            dataIndex: 'bizDate',
             width: 140,
-            render: (v, r) => fmtDateTime(r.confirmedAt ?? v),
+            // 主显业务日期（补录的历史单靠它才是正确的时间顺序），
+            // 下面小字是真正录入系统的时间 —— 批量导入时全都一样，这是正常的
+            render: (_v, r) => (
+              <div>
+                <div style={{ fontWeight: 600 }}>{String(r.bizDate).slice(0, 10)}</div>
+                <div style={{ fontSize: 11, color: '#999' }}>
+                  录入 {fmtDateTime(r.confirmedAt ?? r.createdAt).slice(5)}
+                </div>
+              </div>
+            ),
           },
           {
             title: '方向',

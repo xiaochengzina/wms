@@ -125,10 +125,15 @@ async function fetchHistory(f: HistoryFilter, opts: { take: number; skip?: numbe
     wantOut ? prisma.outboundOrder.count({ where }) : Promise.resolve(0),
   ]);
 
+  // 按「业务日期」倒序排（补录的历史单据才有正确的时间顺序），同一天再按录入时间
   const merged = [
     ...ins.map((o: any) => normalize(o, 'IN')),
     ...outs.map((o: any) => normalize(o, 'OUT')),
-  ].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  ].sort((a, b) => {
+    const byBiz = new Date(b.bizDate).getTime() - new Date(a.bizDate).getTime();
+    if (byBiz !== 0) return byBiz;
+    return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+  });
 
   return { merged, total: inTotal + outTotal };
 }
@@ -156,9 +161,27 @@ function timeText(v: string | Date): string {
 function buildHistorySheet(merged: ReturnType<typeof normalize>[]): Sheet {
   return {
     name: '出入库记录',
-    header: ['时间', '方向', '单号', '类型', '状态', '型号', '序列号', '数量', '金额(元)', '仓库', '操作人', '往来单位', '备注'],
-    widths: [18, 8, 18, 12, 10, 30, 26, 8, 12, 10, 10, 20, 24],
+    header: [
+      '业务日期',
+      '录入时间',
+      '方向',
+      '单号',
+      '类型',
+      '状态',
+      '型号',
+      '序列号',
+      '数量',
+      '金额(元)',
+      '仓库',
+      '操作人',
+      '往来单位',
+      '备注',
+    ],
+    widths: [12, 18, 8, 18, 12, 10, 30, 26, 8, 12, 10, 10, 20, 24],
     rows: merged.map((r) => [
+      // 业务日期 = 单据上的入库/出库日期（补录的历史单以它为准）
+      timeText(r.bizDate).slice(0, 10),
+      // 录入时间 = 系统里真正点确认的时间
       timeText(r.confirmedAt ?? r.createdAt),
       r.direction === 'IN' ? '入库' : '出库',
       r.orderNo,
