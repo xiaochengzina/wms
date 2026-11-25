@@ -61,10 +61,20 @@ function buildAutostartContent(): string {
   return [...head, ...body, ''].join('\r\n');
 }
 
+/** 从启动项内容里认出它引用的启动器路径（start "" "x.exe" / wscript "x.vbs" / call "x.bat"） */
+function referencedLauncher(content: string): string | null {
+  const m = content.match(/"([^"]+\.(?:exe|vbs|bat))"/i);
+  return m ? m[1] : null;
+}
+
 /**
  * 启动时同步开机启动项：
  *   1. 把旧文件名 WMS-Laptop.bat 迁移成 WMS-Tray.bat（保留用户"已开启"的状态）
- *   2. 如果内容指向的启动器已经不存在了（比如换了 exe），自动改写成当前正确的
+ *   2. **只在启动项已经失效时才修正** —— 即它引用的启动器文件不存在了
+ *      （换了 exe、删了旧脚本、整个目录被移动过）。
+ *
+ * 为什么第 2 步这么保守：同一台机器上可能还跑着另一个副本（比如把绿色版解压到别处试一下），
+ * 那个副本不应该把正式安装的启动项"抢"过去。只有内容确实坏了才接管。
  *
  * 幂等，没开启自启时什么都不做。
  */
@@ -87,11 +97,16 @@ export function syncAutostart(): void {
 
     if (!fs.existsSync(file)) return;
 
-    const desired = buildAutostartContent();
     const current = fs.readFileSync(file, 'utf8');
+    const target = referencedLauncher(current);
+
+    // 指向的启动器文件还在 → 这是（本副本或别的副本的）有效启动项，不要动它
+    if (target && fs.existsSync(target)) return;
+
+    const desired = buildAutostartContent();
     if (current !== desired) {
       fs.writeFileSync(file, desired, { encoding: 'utf8' });
-      console.log('[autostart] 开机启动项内容已更新为当前启动方式');
+      console.log(`[autostart] 启动项指向的启动器已不存在（${target ?? '未识别'}），已修正为当前启动方式`);
     }
   } catch (err: any) {
     console.warn('[autostart] 同步开机启动项失败：', err?.message ?? err);
