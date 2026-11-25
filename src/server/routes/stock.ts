@@ -496,8 +496,8 @@ async function buildModelSheet(opts: {
     opts.sort === 'asc' ? a.qty - b.qty || a.name.localeCompare(b.name) : b.qty - a.qty || a.name.localeCompare(b.name),
   );
 
-  const header = ['型号', '品牌', 'CPU', '显卡'];
-  const widths = [32, 12, 16, 16];
+  const header = ['型号', 'CPU', '显卡'];
+  const widths = [34, 16, 16];
   if (opts.byRam) {
     header.push('内存');
     widths.push(10);
@@ -510,7 +510,7 @@ async function buildModelSheet(opts: {
   widths.push(10, 10, 14);
 
   const rows: (string | number)[][] = items.map((i) => {
-    const row: (string | number)[] = [i.name, i.brand || '', i.cpu || '—', i.gpu || '核显'];
+    const row: (string | number)[] = [i.name, i.cpu || '—', i.gpu || '核显'];
     if (opts.byRam) row.push(i.ram || '');
     if (opts.byDisk) row.push(i.disk || '');
     row.push(

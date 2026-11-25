@@ -14,7 +14,6 @@ import { useIsMobile } from '../hooks/useIsMobile';
 
 interface ModelGroup {
   name: string;
-  brand: string;
   cpu: string;
   gpu: string;
   ram: string;
@@ -93,12 +92,7 @@ export default function ModelStats() {
         width: 260,
         fixed: isMobile ? undefined : 'left',
         sorter: (a: ModelGroup, b: ModelGroup) => a.name.localeCompare(b.name),
-        render: (_: string, r: ModelGroup) => (
-          <div>
-            <div style={{ fontWeight: 600 }}>{r.name}</div>
-            {r.brand && <div style={{ fontSize: 12, color: '#999' }}>{r.brand}</div>}
-          </div>
-        ),
+        render: (_: string, r: ModelGroup) => <div style={{ fontWeight: 600 }}>{r.name}</div>,
       },
       {
         title: 'CPU',

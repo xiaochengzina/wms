@@ -13,7 +13,6 @@ import { prisma } from '../db.js';
  */
 export interface ModelGroup {
   name: string;
-  brand: string;
   cpu: string;
   gpu: string;
   ram: string;
@@ -36,7 +35,7 @@ export async function computeModelStats(opts: ModelStatsOptions = {}) {
     },
     select: {
       costCents: true,
-      product: { select: { name: true, brand: true, cpu: true, gpu: true, ram: true, disk: true } },
+      product: { select: { name: true, cpu: true, gpu: true, ram: true, disk: true } },
     },
   });
 
@@ -53,7 +52,7 @@ export async function computeModelStats(opts: ModelStatsOptions = {}) {
     const key = [name, cpu, gpu, ram, disk].join('\u0001');
     let g = map.get(key);
     if (!g) {
-      g = { name, brand: p?.brand ?? '', cpu, gpu, ram, disk, qty: 0, costCents: 0 };
+      g = { name, cpu, gpu, ram, disk, qty: 0, costCents: 0 };
       map.set(key, g);
     }
     g.qty += 1;

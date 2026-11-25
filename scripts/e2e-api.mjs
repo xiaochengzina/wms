@@ -590,7 +590,7 @@ async function main() {
 
   const modelsCsv = (await fetchFile('/stock/model-stats/export?sort=asc')).buf.toString('utf8');
   check('机型统计可导出 CSV', modelsCsv.charCodeAt(0) === 0xfeff, String(modelsCsv.charCodeAt(0)));
-  check('CSV 表头正确', modelsCsv.includes('型号,品牌,CPU,显卡,在库数量'), modelsCsv.slice(1, 30));
+  check('CSV 表头正确（不含品牌）', modelsCsv.includes('型号,CPU,显卡,在库数量'), modelsCsv.slice(1, 30));
   check('CSV 带合计行', modelsCsv.includes('合计'), '');
 
   const modelsDetail = (await fetchFile('/stock/model-stats/export.xlsx?byRam=1&byDisk=1')).buf;
