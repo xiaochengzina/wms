@@ -6,7 +6,6 @@ import {
 import {
   CloudDownloadOutlined,
   DeleteOutlined,
-  PoweroffOutlined,
   SaveOutlined,
   ThunderboltOutlined,
 } from '@ant-design/icons';
@@ -73,7 +72,6 @@ export default function Settings() {
   const [draft, setDraft] = useState<BackupSettings | null>(null);
   const [saving, setSaving] = useState(false);
   const [running, setRunning] = useState(false);
-  const [toggling, setToggling] = useState(false);
 
   const backups = useQuery({
     queryKey: ['system-backups'],
@@ -153,19 +151,6 @@ export default function Settings() {
 
   const download = (file: BackupFile) => {
     window.open(`/api/system/backups/${file.name}/download`, '_blank');
-  };
-
-  const toggleAutostart = async (enable: boolean) => {
-    setToggling(true);
-    try {
-      const s = await api.post<AutostartStatus>('/system/autostart', { enable });
-      message.success(s.enabled ? '已设置开机自动启动' : '已取消开机自启');
-      qc.invalidateQueries({ queryKey: ['system-autostart'] });
-    } catch (err: any) {
-      message.error(err.message);
-    } finally {
-      setToggling(false);
-    }
   };
 
   const files = backups.data?.files ?? [];
@@ -275,38 +260,31 @@ export default function Settings() {
 
         <Col xs={24} lg={9}>
           <Card size="small" title="开机自动启动" loading={autostart.isLoading}>
-            <Space direction="vertical" size={14} style={{ width: '100%' }}>
+            <Space direction="vertical" size={12} style={{ width: '100%' }}>
               <Space>
                 <span>当前状态：</span>
-                {autostart.data?.enabled ? <Tag color="success">已启用</Tag> : <Tag>未启用</Tag>}
+                {autostart.data?.enabled ? <Tag color="success">已开启</Tag> : <Tag>未开启</Tag>}
               </Space>
 
-              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                {autostart.data?.detail}
-              </Typography.Text>
-
-              {autostart.data?.supported ? (
-                <Button
-                  type={autostart.data?.enabled ? 'default' : 'primary'}
-                  danger={autostart.data?.enabled}
-                  icon={<PoweroffOutlined />}
-                  loading={toggling}
-                  onClick={() => toggleAutostart(!autostart.data?.enabled)}
-                  block
-                >
-                  {autostart.data?.enabled ? '取消开机自启' : '开启开机自启'}
-                </Button>
-              ) : (
-                <Alert type="warning" showIcon message="当前系统不支持" description={autostart.data?.detail} />
-              )}
+              <Alert
+                type="info"
+                showIcon
+                message="这项请在服务器本机设置"
+                description={
+                  <span>
+                    开机自启改的是<b>服务器这台机器</b>的 Windows 启动项，属于本机运维操作，
+                    不放在网页上（否则从别的电脑点一下就会误改服务器）。
+                    <br />
+                    请在<b>服务器右下角的托盘图标</b>上右键 → 勾选「开机自动启动」。
+                  </span>
+                }
+              />
 
               <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                原理：在<b>当前用户</b>的「启动」文件夹里放一个{' '}
-                <code>{autostart.data?.taskName ?? 'WMS-Laptop.bat'}</code>，登录 Windows 时自动执行。
-                <br />
-                <b>启动后是任务栏右下角的一个托盘图标，没有窗口</b>：右键图标可以打开系统、
-                查看日志、重启或停止服务、立即备份、开关开机自启。这个操作不需要管理员权限；
-                如果需要「开机即启、不用登录」，得改成 Windows 服务（需要管理员）。
+                开启后，登录 Windows 会自动在右下角出现托盘图标，服务随之后台启动（无窗口）。
+                {autostart.data?.supported
+                  ? '这个操作不需要管理员权限。'
+                  : '当前系统不是 Windows，请在服务器上用托盘操作。'}
               </Typography.Text>
             </Space>
           </Card>

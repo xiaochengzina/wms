@@ -116,7 +116,15 @@ export default async function systemRoutes(app: FastifyInstance) {
     return { version: APP_VERSION, startedAt: new Date(STARTED_AT).toISOString(), uptimeMin: Math.round((Date.now() - STARTED_AT) / 60000), health };
   });
 
-  app.post('/autostart', { preHandler: requirePermission('setting:write') }, async (req) => {
+  // 开关机自启：改的是本机 Windows 启动文件夹，属于本机运维操作。
+  // 网页端只读展示状态、不提供开关；这里也只接受本机回环调用（托盘/本机脚本走这条），
+  // 远程从别的电脑点会直接被拒，避免误改服务器启动项。
+  app.post('/autostart', { preHandler: requirePermission('setting:write') }, async (req, reply) => {
+    const ip = (req.ip ?? '').replace('::ffff:', '');
+    const loopback = ip === '127.0.0.1' || ip === '::1' || ip === 'localhost';
+    if (!loopback) {
+      return reply.code(403).send({ message: '开机自动启动请在服务器本机的托盘图标上操作' });
+    }
     const body = parse(z.object({ enable: z.boolean() }), req.body);
     const status = await setAutostart(body.enable);
     await writeAudit(req, {
