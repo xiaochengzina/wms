@@ -349,6 +349,29 @@ node scripts/stop-server.mjs     # 停止后台服务
 npm run db:clear
 ```
 
+### 批量导入历史 Excel
+
+系统界面是「一次入一台」的，但要迁移历史台账（几千上万行）就得用批量工具。两步：
+
+```bash
+# 1. Excel → JSON（需要 Python + openpyxl；只读第 3 行起的数据）
+python scripts/xlsx-to-json.py
+
+# 2. JSON → 入库（可指定起始日期和条数）
+node scripts/import-inbound.mjs --from 2026-11-01
+node scripts/import-inbound.mjs --from 2026-01-01 --limit 500
+node scripts/import-inbound.mjs --from 2026-11-01 --dry-run   # 只统计不写库
+```
+
+导入规则：
+
+- **只导有序列号的行**，同一份表里重复的 SN 只导第一次；系统里已存在的自动跳过
+- 内存/固态按「第一个 + 是内存、其余全是硬盘」拆（`8+256` → `8G`/`256G`，`16+256+1T` → `16G`/`256G+1T`）
+- **库位随机分配**（`--concurrency` 控制并发，默认 6；SQLite 写并发高会偶尔超时，失败的重跑一次即可续上）
+- 每台机器生成一张入库单，所以历史记录条数 = 导入台数
+
+> 实测：1,641 台约 48 秒导完，99.5% 一次成功，剩下的是 SQLite 并发写超时，降并发重跑就补齐了。
+
 ---
 
 ## 七、目录结构

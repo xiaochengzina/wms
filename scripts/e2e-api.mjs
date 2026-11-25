@@ -302,7 +302,8 @@ async function main() {
   const byCpu = await call('/stock/serials?status=IN_STOCK&cpu=i7');
   check(
     '按 CPU 筛选',
-    byCpu.data?.total > 0 && (byCpu.data.items ?? []).every((x) => (x.product?.cpu ?? '').includes('i7')),
+    // 接口查询本身不区分大小写（SQLite LIKE），断言也要一致，否则真实数据里的 I7-14650 会被误判
+    byCpu.data?.total > 0 && (byCpu.data.items ?? []).every((x) => (x.product?.cpu ?? '').toLowerCase().includes('i7')),
     String(byCpu.data?.total),
   );
 

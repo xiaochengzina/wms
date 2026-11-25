@@ -258,8 +258,22 @@ await step('location-move', async () => {
 });
 
 // 只截图模式：打开空库位的删除确认框（不提交）
+// 注意：如果所有库位都有机器，"删除库位"按钮会被禁用（这是正确行为），
+// 所以这里动态找一个空库位；找不到就只截一张图说明按钮是被禁用的。
 if (READONLY) await step('location-delete', async () => {
-  await page.getByText('A-02-01', { exact: true }).first().click();
+  const screen = await page.evaluate(async () => {
+    const r = await fetch('/api/stock/screen');
+    return r.ok ? r.json() : null;
+  });
+  const emptyLoc = (screen?.locations ?? []).find((l) => l.qty === 0);
+
+  if (!emptyLoc) {
+    await shot('12c-location-delete');
+    console.log('     （所有库位都有机器，删除按钮按设计禁用，跳过确认框）');
+    return;
+  }
+
+  await page.getByText(emptyLoc.code, { exact: true }).first().click();
   await page.waitForTimeout(500);
   await page.getByRole('button', { name: '删除库位' }).click();
   await page.waitForTimeout(700);
