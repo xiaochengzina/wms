@@ -124,7 +124,7 @@ export function buildApp(opts: { https?: { key: string; cert: string } } = {}) {
 
   app.get('/api/health', async () => ({ ok: true, version: APP_VERSION, time: new Date().toISOString() }));
 
-  // 优雅关闭端点：只允许本机调用（停止服务.bat / 托盘程序走的这条路）。
+  // 优雅关闭端点：只允许本机调用（托盘程序走的这条路）。
   // 不要求登录是因为停止脚本没有会话；限定回环地址后远程无法触发。
   app.post('/api/system/shutdown', async (req, reply) => {
     const ip = (req.ip ?? '').replace('::ffff:', '');
@@ -296,7 +296,7 @@ async function main() {
     `  前端资源   ${hasWeb ? config.webDist : '未构建（开发模式请访问 http://localhost:5173）'}`,
     '',
     '  初始账号   admin / 123456（登录后请立即修改密码）',
-    '  关闭服务   托盘右键「停止服务」或 停止服务.bat（会优雅停止，数据落盘）',
+    '  关闭服务   托盘右键「停止服务」（会优雅停止，数据落盘）',
     ...(warnings.length ? ['', ...warnings.map((w) => `  ⚠️  ${w}`)] : []),
     '',
   ];

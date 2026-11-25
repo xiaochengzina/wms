@@ -47,16 +47,11 @@ function buildAutostartContent(): string {
   const head = ['@echo off', 'chcp 65001 >nul', `cd /d "${ROOT_DIR}"`];
 
   const trayExe = path.join(ROOT_DIR, 'WMS-Tray.exe');
-  const hiddenVbs = path.join(ROOT_DIR, 'start-hidden.vbs');
 
-  let body: string[];
-  if (fs.existsSync(trayExe)) {
-    body = [`start "" "${trayExe}"`];
-  } else if (fs.existsSync(hiddenVbs)) {
-    body = [`wscript.exe "${hiddenVbs}"`];
-  } else {
-    body = [`call "${path.join(ROOT_DIR, 'start.bat')}"`];
-  }
+  // 优先托盘 exe（绿色包/正式部署都有）；源码环境没编译 exe 时退回 start.bat。
+  const body = fs.existsSync(trayExe)
+    ? [`start "" "${trayExe}"`]
+    : [`call "${path.join(ROOT_DIR, 'start.bat')}"`];
 
   return [...head, ...body, ''].join('\r\n');
 }

@@ -7,7 +7,7 @@
  * 做三件事：
  *   1. 已经在跑就不重复启动（看 data/server.pid）
  *   2. 把服务作为**分离进程**拉起，窗口隐藏，输出重定向到 logs/server.log
- *   3. 记下 PID，方便「停止服务.bat」精确关闭
+ *   3. 记下 PID，方便停止逻辑精确关闭
  *
  * 启动失败（比如端口被占用）会弹一个系统消息框 —— 因为这时候没有控制台可看。
  */
@@ -68,7 +68,7 @@ if (fs.existsSync(PID_FILE)) {
   if (running && isAlive(running)) {
     const port = readPort();
     console.log(`服务已经在运行（PID ${running}），不必重复启动。`);
-    alertBox(`服务已经在运行了。\n\n地址：http://localhost${port === 80 ? '' : `:${port}`}\n\n要停止请运行「停止服务.bat」。`, false);
+    alertBox(`服务已经在运行了。\n\n地址：http://localhost${port === 80 ? '' : `:${port}`}\n\n要停止请用托盘右键「停止服务」，或运行 node scripts/stop-server.mjs。`, false);
     process.exit(0);
   }
   fs.rmSync(PID_FILE, { force: true });
@@ -125,4 +125,4 @@ const port = readPort();
 console.log(`已在后台启动，PID ${child.pid}`);
 console.log(`  地址  http://localhost${port === 80 ? '' : `:${port}`}`);
 console.log(`  日志  ${LOG_FILE}`);
-console.log('  停止  运行「停止服务.bat」');
+console.log('  停止  托盘右键「停止服务」或 node scripts/stop-server.mjs');
