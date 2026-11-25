@@ -52,6 +52,7 @@ export default function ModelStats() {
 
   const items = data?.items ?? [];
   const total = data?.totalQty ?? 0;
+  const maxQty = items.reduce((m, i) => Math.max(m, i.qty), 0);
 
   const columns = useMemo(() => {
     const cols: any[] = [
@@ -101,20 +102,44 @@ export default function ModelStats() {
 
     cols.push(
       {
-        title: '在库数量',
+        title: '数量分布',
         dataIndex: 'qty',
-        width: 120,
-        align: 'right',
-        sorter: (a: ModelGroup, b: ModelGroup) => a.qty - b.qty,
-        render: (v: number) => (
-          <span style={{ fontWeight: 700, fontSize: 16, color: '#1668dc' }}>{v}</span>
-        ),
-      },
-      {
-        title: '占比',
-        width: 90,
-        align: 'right',
-        render: (_: unknown, r: ModelGroup) => (total ? `${((r.qty / total) * 100).toFixed(1)}%` : '-'),
+        width: 300,
+        // 排序由右上角的「多→少 / 少→多」控制（服务端排序），这里不再挂本地 sorter，避免两套顺序打架
+        render: (v: number) => {
+          // 条长相对"最多的那种配置"，一眼看出差距；括号里是占全库的比例
+          const pct = maxQty ? Math.max(3, Math.round((v / maxQty) * 100)) : 0;
+          const share = total ? ((v / total) * 100).toFixed(1) : '0.0';
+          return (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <div
+                style={{
+                  flex: 1,
+                  minWidth: 60,
+                  height: 14,
+                  background: '#f0f2f5',
+                  borderRadius: 7,
+                  overflow: 'hidden',
+                }}
+                title={`${v} 台，占全库 ${share}%`}
+              >
+                <div
+                  style={{
+                    width: `${pct}%`,
+                    height: '100%',
+                    borderRadius: 7,
+                    background: 'linear-gradient(90deg, #69b1ff 0%, #1668dc 100%)',
+                    transition: 'width 0.4s ease',
+                  }}
+                />
+              </div>
+              <span style={{ fontWeight: 700, fontSize: 15, color: '#1668dc', minWidth: 26, textAlign: 'right' }}>
+                {v}
+              </span>
+              <span style={{ fontSize: 12, color: '#999', minWidth: 46, textAlign: 'right' }}>{share}%</span>
+            </div>
+          );
+        },
       },
       {
         title: '在库成本',
@@ -127,7 +152,7 @@ export default function ModelStats() {
     );
 
     return cols;
-  }, [byRam, byDisk, total, isMobile]);
+  }, [byRam, byDisk, total, maxQty, isMobile]);
 
   return (
     <div>
@@ -233,7 +258,8 @@ export default function ModelStats() {
         />
         <div style={{ marginTop: 8, fontSize: 12, color: '#999' }}>
           「在库」= 状态为在库的机器；借出、送修、已售不在统计范围内。
-          点表头可以按型号、数量、成本重新排序。
+          进度条长度按最多的那种配置为满格，右边是该配置的台数和占全库的比例。
+          右上角切换「多 → 少 / 少 → 多」，点型号或成本表头也能按那列排序。
         </div>
       </Card>
     </div>
