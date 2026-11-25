@@ -219,6 +219,126 @@ async function main() {
   verify = await call('/stock/verify');
   check('全部撤销后对账仍然一致', verify.data?.ok === true, JSON.stringify(verify.data?.issues));
 
+  // ---------------------------------------------------------------- 作废档案复活 + 归还/撤销链路（v0.1.1 加固项）
+  const reviveIn = await call('/inbound', 'POST', {
+    type: 'PURCHASE',
+    warehouseId,
+    locationId,
+    lines: [{ productId, qty: 1, unitCostCents: 100000, snList: [SN1] }],
+  });
+  const reviveOk = await call(`/inbound/${reviveIn.data?.id}/confirm`, 'POST');
+  check('撤销入库留下的作废档案可重新采购入库', reviveOk.status === 200, JSON.stringify(reviveOk.data?.message ?? reviveOk.status));
+
+  const revived = await call(`/stock/serials?q=${SN1}`);
+  check('复活后在库且状态正常', revived.data?.items?.[0]?.status === 'IN_STOCK', String(revived.data?.items?.[0]?.status));
+
+  // 借出 SN1，作为归还链路的"原出库单"
+  const loanDoc = await call('/outbound', 'POST', {
+    type: 'LOAN',
+    warehouseId,
+    lines: [{ productId, qty: 1, unitPriceCents: 0, snList: [SN1] }],
+  });
+  await call(`/outbound/${loanDoc.data?.id}/confirm`, 'POST');
+  const loanNo = loanDoc.data?.orderNo;
+
+  // 1) 类型细分：借出中的机器不能走「退货入库」（那是给已售机器用的）
+  const wrongType = await call('/inbound', 'POST', {
+    type: 'RETURN',
+    warehouseId,
+    locationId,
+    lines: [{ productId, qty: 1, unitCostCents: 0, snList: [SN1] }],
+  });
+  const wt = await call(`/inbound/${wrongType.data?.id}/confirm`, 'POST');
+  check('归还类型与机器状态必须匹配（借出机不能走退货入库）', expectFail(wt, '只接收'), JSON.stringify(wt.data?.message ?? wt.status));
+  await call(`/inbound/${wrongType.data?.id}/cancel`, 'POST');
+
+  // 2) SN 归属校验：不能把 A 机型的机器挂到 B 机型名下归还
+  const p2 = await call('/products', 'POST', { name: 'E2E 归还错位机', brand: 'TEST', costCents: 1 });
+  const wrongProd = await call('/inbound', 'POST', {
+    type: 'LOAN_BACK',
+    warehouseId,
+    locationId,
+    lines: [{ productId: p2.data?.id, qty: 1, unitCostCents: 0, snList: [SN1] }],
+  });
+  const wp = await call(`/inbound/${wrongProd.data?.id}/confirm`, 'POST');
+  check('归还入库校验 SN 的商品归属', expectFail(wp, '不能挂到'), JSON.stringify(wp.data?.message ?? wp.status));
+  await call(`/inbound/${wrongProd.data?.id}/cancel`, 'POST');
+
+  // 3) 正确归还 → 撤销归还 → 机器回到借出、挂回原借出单
+  const goodBack = await call('/inbound', 'POST', {
+    type: 'LOAN_BACK',
+    warehouseId,
+    locationId,
+    lines: [{ productId, qty: 1, unitCostCents: 100000, snList: [SN1] }],
+  });
+  const gb = await call(`/inbound/${goodBack.data?.id}/confirm`, 'POST');
+  check('借出归还入库成功', gb.status === 200, JSON.stringify(gb.data?.message ?? gb.status));
+
+  const cancelBack = await call(`/inbound/${goodBack.data?.id}/cancel`, 'POST');
+  check('归还单支持直接撤销（不再只能开反向出库）', cancelBack.status === 200, JSON.stringify(cancelBack.data?.message ?? cancelBack.status));
+
+  const backToLoan = await call(`/stock/serials?q=${SN1}`);
+  const b2l = backToLoan.data?.items?.[0];
+  check(
+    '撤销归还后机器回到借出并挂回原借出单',
+    b2l?.status === 'LOANED' && b2l?.outboundOrderNo === loanNo,
+    `${b2l?.status}/${b2l?.outboundOrderNo}`,
+  );
+  check('撤销归还后对账一致', (await call('/stock/verify')).data?.ok === true);
+
+  // 3b) 再正确归还一次，把机器拿回库里，继续销售/退货链路
+  const backAgain = await call('/inbound', 'POST', {
+    type: 'LOAN_BACK',
+    warehouseId,
+    locationId,
+    lines: [{ productId, qty: 1, unitCostCents: 100000, snList: [SN1] }],
+  });
+  const ba = await call(`/inbound/${backAgain.data?.id}/confirm`, 'POST');
+  check('再次归还成功', ba.status === 200, JSON.stringify(ba.data?.message ?? ba.status));
+
+  // 4) 单据依赖链：已售 → 退货入库 → 此时不许撤销原销售单（后续有有效归还单）
+  const saleDoc = await call('/outbound', 'POST', {
+    type: 'SALE',
+    warehouseId,
+    lines: [{ productId, qty: 1, unitPriceCents: 150000, snList: [SN1] }],
+  });
+  await call(`/outbound/${saleDoc.data?.id}/confirm`, 'POST');
+  const retIn = await call('/inbound', 'POST', {
+    type: 'RETURN',
+    warehouseId,
+    locationId,
+    lines: [{ productId, qty: 1, unitCostCents: 100000, snList: [SN1] }],
+  });
+  const ri = await call(`/inbound/${retIn.data?.id}/confirm`, 'POST');
+  check('已售机器退货入库成功', ri.status === 200, JSON.stringify(ri.data?.message ?? ri.status));
+
+  const earlySaleCancel = await call(`/outbound/${saleDoc.data?.id}/cancel`, 'POST');
+  check('销售单之后有有效退货单时，撤销被拒绝', expectFail(earlySaleCancel, '后续'), JSON.stringify(earlySaleCancel.data?.message ?? earlySaleCancel.status));
+
+  const cancelRet = await call(`/inbound/${retIn.data?.id}/cancel`, 'POST');
+  check('退货入库单可撤销', cancelRet.status === 200, JSON.stringify(cancelRet.data?.message ?? cancelRet.status));
+
+  const afterRetCancel = await call(`/stock/serials?q=${SN1}`);
+  check(
+    '撤销退货后机器回到已售、挂回原销售单',
+    afterRetCancel.data?.items?.[0]?.status === 'SOLD' && afterRetCancel.data?.items?.[0]?.outboundOrderNo === saleDoc.data?.orderNo,
+    String(afterRetCancel.data?.items?.[0]?.status),
+  );
+
+  const saleCancelNow = await call(`/outbound/${saleDoc.data?.id}/cancel`, 'POST');
+  check('作废退货单后，销售单可以撤销了', saleCancelNow.status === 200, JSON.stringify(saleCancelNow.data?.message ?? saleCancelNow.status));
+
+  check('归还/撤销全链路走完，对账仍一致', (await call('/stock/verify')).data?.ok === true);
+
+  // 收尾：按依赖链从后往前作废（归还单 → 借出单 → 复活采购单），机器回到作废档案
+  await call(`/inbound/${backAgain.data?.id}/cancel`, 'POST');
+  const loanCancelNow = await call(`/outbound/${loanDoc.data?.id}/cancel`, 'POST');
+  check('归还作废后借出单也能撤销', loanCancelNow.status === 200, JSON.stringify(loanCancelNow.data?.message ?? loanCancelNow.status));
+  await call(`/inbound/${reviveIn.data?.id}/cancel`, 'POST');
+  const afterAll = await call(`/stock/serials?status=IN_STOCK&q=${SN1}`);
+  check('全链路结束后机器不再在库', (afterAll.data?.total ?? 0) === 0, String(afterAll.data?.total));
+  check('全链路收尾后对账一致', (await call('/stock/verify')).data?.ok === true, JSON.stringify((await call('/stock/verify')).data?.issues));
+
   // ---------------------------------------------------------------- 粘贴整行入库（自动建型号）
   const quickSn = `QK${Date.now().toString(36).toUpperCase()}`;
   const quickModel = `粘贴测试机 ${quickSn.slice(-4)}`;
@@ -616,9 +736,41 @@ async function main() {
   const modelsDetail = (await fetchFile('/stock/model-stats/export.xlsx?byRam=1&byDisk=1')).buf;
   check('细分后导出文件更大（多了内存/硬盘列）', modelsDetail.length > modelsXlsx.buf.length, `${modelsDetail.length} / ${modelsXlsx.buf.length}`);
 
-  // ---------------------------------------------------------------- 权限
+  // ---------------------------------------------------------------- 权限与安全
   const noAuth = await fetch(`${BASE}/products`);
   check('未登录访问被拒绝', noAuth.status === 401);
+
+  // X-Forwarded-For 伪造不生效：服务前面没有反向代理，req.ip 必须来自真实连接
+  // （trustProxy 一旦打开，远程就能冒充 127.0.0.1 骗过"仅本机"守卫）
+  await fetch(BASE + '/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '203.0.113.9' },
+    body: JSON.stringify({ username: 'admin', password: 'wrong-on-purpose' }),
+  });
+  const aud = await call('/audit?action=LOGIN_FAILED&pageSize=1');
+  const lastIp = String(aud.data?.items?.[0]?.ip ?? '');
+  check(
+    'X-Forwarded-For 不影响审计里的来源 IP',
+    lastIp !== '203.0.113.9' && lastIp.includes('127'),
+    lastIp,
+  );
+
+  // 声明了 JSON 却解析不了：必须直接 400，而不是吞成空对象报"请选择仓库"
+  const badJson = await fetch(BASE + '/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{name: 这不是合法JSON',
+  });
+  const badJsonBody = await badJson.json().catch(() => null);
+  check(
+    '非法 JSON 请求体直接报 400',
+    badJson.status === 400 && String(badJsonBody?.message ?? '').includes('不是合法 JSON'),
+    JSON.stringify(badJsonBody),
+  );
+
+  // 配置组合查重：同「型号+CPU+显卡+内存+硬盘」不允许再建一个型号（库存会裂成两条）
+  const dupCfg = await call('/products', 'POST', { name: 'E2E 自动化测试机', brand: 'TEST2', costCents: 1 });
+  check('相同配置组合不能重复建档', expectFail(dupCfg, '相同配置'), JSON.stringify(dupCfg.data?.message ?? dupCfg.status));
 
   console.log(`\n通过 ${pass} 项，失败 ${fail} 项`);
   if (fail > 0) {
@@ -628,7 +780,7 @@ async function main() {
   }
 
   // 清理测试商品与盘点单
-  return { productIds: [productId, quickProductId].filter(Boolean), stocktakeIds: createdStocktakes };
+  return { productIds: [productId, quickProductId, p2?.data?.id].filter(Boolean), stocktakeIds: createdStocktakes };
 }
 
 const cleanupTargets = (await main().catch((err) => {

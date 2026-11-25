@@ -11,6 +11,8 @@
  *   D. 余额不为负
  *   E. SN 全局唯一（DB 约束 + 复查）
  *   F. 并发双击确认：同一单并发确认两次，恰好一次成功、一次被拒
+ *   G. 账实相符：余额表 == 在库序列号计数（按商品×仓库）
+ *   H. 配置不裂号：并发粘贴同一配置，只产生一个型号
  *
  * 全程用独立临时库和独立端口，不碰正式数据。
  *
@@ -194,14 +196,16 @@ try {
         nCancel++;
       } else if (r.status === 409) rejected++;
     } else if (roll < 0.85) {
-      // 借出归还 / 维修返库
+      // 借出归还 / 维修返库（产出的入库单也登记进 orders，后面可以被随机撤销 —— 归还单撤销是新能力）
       const loans = await api('/api/loans');
       const items = loans.data?.items ?? [];
       if (!items.length) continue;
       const l = pick(items);
       const r = await api(`/api/loans/${l.id}/return`, 'POST', { locationId: pick(locations).id });
-      if (r.status === 200) nReturn++;
-      else rejected++;
+      if (r.status === 200) {
+        nReturn++;
+        if (r.data?.orderId) orders.push({ id: r.data.orderId, kind: 'in', status: 'CONFIRMED' });
+      } else rejected++;
     } else {
       // 移动库位
       const inStock = await api('/api/stock/serials?status=IN_STOCK&pageSize=20');
@@ -214,6 +218,34 @@ try {
       if (r.status === 200) nMove++;
       else rejected++;
     }
+  }
+
+  // ---------------------------------------------------------------- H. 并发粘贴同一配置：型号不能裂成两个
+  {
+    const burst = await Promise.all(
+      Array.from({ length: 6 }, (_, k) =>
+        api('/api/inbound/quick', 'POST', {
+          raw: '',
+          model: '并发机型X',
+          cpu: 'i9-9999',
+          gpu: '',
+          ram: '32G',
+          disk: '2T',
+          costYuan: 9999,
+          sn: `FZB${String(k).padStart(4, '0')}`,
+          handler: 'fuzz',
+          warehouseId: whId,
+          locationId: pick(locations).id,
+        }),
+      ),
+    );
+    const okBurst = burst.filter((r) => r.status === 200);
+    // SQLite 单写者模型下允许个别请求因锁超时失败（原子事务，失败不留垃圾），
+    // 但 6 个并发只许出现极少量失败，且失败的错误信息不能是"裂号"相关
+    assert('H1 并发入库至少 5 个成功', okBurst.length >= 5, `成功 ${okBurst.length}/6，例 ${JSON.stringify(burst.find((b) => b.status !== 200)?.data?.message ?? '')}`);
+    for (const r of okBurst) orders.push({ id: r.data?.orderId ?? null, kind: 'in', status: 'CONFIRMED' });
+    const productsForBurst = await api('/api/products?q=' + encodeURIComponent('并发机型X'));
+    assert('H2 同一配置只有一个型号', productsForBurst.data?.total === 1, `实际 ${productsForBurst.data?.total} 条`);
   }
 
   // ---------------------------------------------------------------- F. 并发双击确认
@@ -274,6 +306,26 @@ try {
   );
   assert('E SN 无重复', dup.length === 0, JSON.stringify(dup).slice(0, 200));
 
+  // G. 账实相符（独立重算，不走 /verify 接口 —— 接口自己坏了也要能发现）
+  const serialByProduct = await prisma.$queryRawUnsafe(
+    `SELECT productId, warehouseId, COUNT(*) AS cnt FROM SerialItem
+      WHERE status = 'IN_STOCK' AND warehouseId IS NOT NULL
+      GROUP BY productId, warehouseId`,
+  );
+  const balByProduct = await prisma.stockBalance.findMany({ where: { qty: { not: 0 } } });
+  const gSerial = new Map(serialByProduct.map((r) => [`${r.productId}::${r.warehouseId}`, Number(r.cnt)]));
+  const gBal = new Map(balByProduct.map((r) => [`${r.productId}::${r.warehouseId}`, r.qty]));
+  const gIssues = [];
+  for (const [key, cnt] of gSerial) if ((gBal.get(key) ?? 0) !== cnt) gIssues.push(`${key}: bal=${gBal.get(key) ?? 0} serial=${cnt}`);
+  for (const [key, qty] of gBal) if (!gSerial.has(key) && qty !== 0) gIssues.push(`${key}: bal=${qty} serial=0`);
+  assert('G 余额 == 在库序列号数', gIssues.length === 0, gIssues.slice(0, 3).join(' | '));
+
+  // 作废档案（VOIDED）必须彻底离开库存口径
+  const badVoid = await prisma.serialItem.count({
+    where: { status: 'VOIDED', OR: [{ warehouseId: { not: null } }, { outboundOrderNo: { not: null } }] },
+  });
+  assert('B3 作废档案不带仓库/出库单号', badVoid === 0, `${badVoid} 台`);
+
   await prisma.$disconnect();
 
   console.log(
@@ -292,6 +344,6 @@ if (failures.length) {
   console.log(`\n（种子 ${SEED} 可复现：node scripts/integrity-fuzz.mjs ${N_OPS} ${SEED}）`);
   process.exit(1);
 } else {
-  console.log(`✓ 全部不变量成立（A 对账 / B 状态一致 / C 作废归零 / D 余额非负 / E SN 唯一 / F 并发双击）`);
+  console.log(`✓ 全部不变量成立（A 对账 / B 状态一致 / C 作废归零 / D 余额非负 / E SN 唯一 / F 并发双击 / G 账实相符 / H 配置不裂号）`);
   process.exit(0);
 }
