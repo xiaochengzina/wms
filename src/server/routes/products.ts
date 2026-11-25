@@ -4,7 +4,7 @@ import { prisma } from '../db.js';
 import { badRequest, conflict, notFound, pageParams, paged, parse } from '../lib/http.js';
 import { requirePermission } from '../lib/auth.js';
 import { writeAudit } from '../lib/audit.js';
-import { nextProductSku } from '../lib/sku.js';
+import { nextProductSku, specKeyOf } from '../lib/sku.js';
 
 const productSchema = z.object({
   sku: z.string().trim().max(40).optional(),
@@ -113,7 +113,12 @@ export default async function productRoutes(app: FastifyInstance) {
     const exists = await prisma.product.findUnique({ where: { sku } });
     if (exists) throw conflict(`商品编码 ${sku} 已存在`);
 
-    const product = await prisma.product.create({ data: { ...body, sku } });
+    // 配置组合唯一（型号+CPU+显卡+内存+硬盘）：同配置重复建档 = 库存裂成两条，直接拦下并指路
+    const specKey = specKeyOf({ model: body.name, cpu: body.cpu, gpu: body.gpu, ram: body.ram, disk: body.disk });
+    const dup = await prisma.product.findUnique({ where: { specKey } });
+    if (dup) throw conflict(`已存在相同配置的型号「${dup.name}」（${dup.sku}），请直接使用它，不要重复建档`);
+
+    const product = await prisma.product.create({ data: { ...body, sku, specKey } });
     await writeAudit(req, { action: 'PRODUCT_CREATE', targetType: 'Product', targetId: product.id, detail: { sku, name: product.name } });
     return product;
   });
@@ -130,7 +135,22 @@ export default async function productRoutes(app: FastifyInstance) {
       if (dup) throw conflict(`商品编码 ${body.sku} 已被占用`);
     }
 
-    const product = await prisma.product.update({ where: { id }, data: body });
+    // 改了任何一个参与组合的字段，都要重新算 specKey 并查重
+    const touched = ['name', 'cpu', 'gpu', 'ram', 'disk'].some((k) => k in body);
+    let specKey: string | undefined;
+    if (touched) {
+      specKey = specKeyOf({
+        model: body.name ?? existing.name,
+        cpu: body.cpu !== undefined ? body.cpu : existing.cpu,
+        gpu: body.gpu !== undefined ? body.gpu : existing.gpu,
+        ram: body.ram !== undefined ? body.ram : existing.ram,
+        disk: body.disk !== undefined ? body.disk : existing.disk,
+      });
+      const clash = await prisma.product.findFirst({ where: { specKey, id: { not: id } } });
+      if (clash) throw conflict(`改出来的配置和型号「${clash.name}」（${clash.sku}）重复，库存会混，不能保存`);
+    }
+
+    const product = await prisma.product.update({ where: { id }, data: { ...body, ...(specKey ? { specKey } : {}) } });
     await writeAudit(req, { action: 'PRODUCT_UPDATE', targetType: 'Product', targetId: id, detail: body });
     return product;
   });

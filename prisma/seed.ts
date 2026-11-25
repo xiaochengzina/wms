@@ -1,6 +1,7 @@
 import '../src/server/env.js';
 import { prisma } from '../src/server/db.js';
 import { hashPassword } from '../src/server/lib/auth.js';
+import { specKeyOf } from '../src/server/lib/sku.js';
 import { confirmInboundOrder, confirmOutboundOrder } from '../src/server/services/stock.js';
 
 const withDemo = process.argv.includes('--demo');
@@ -110,7 +111,12 @@ async function seedDemo(adminId: string, warehouseId: string) {
     const def = productDefs[i];
     products.push(
       await prisma.product.create({
-        data: { ...def, sku: `LN${String(i + 1).padStart(4, '0')}`, category: '笔记本电脑' },
+        data: {
+          ...def,
+          sku: `LN${String(i + 1).padStart(4, '0')}`,
+          category: '笔记本电脑',
+          specKey: specKeyOf({ model: def.name, cpu: def.cpu, gpu: def.gpu, ram: def.ram, disk: def.disk }),
+        },
       }),
     );
   }

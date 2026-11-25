@@ -87,6 +87,12 @@ model Product {
   screen String?
   color  String?
 
+  /// 「型号+CPU+显卡+内存+硬盘」的规范化组合键（小写、去多余空白、\\u0001 分隔）。
+  /// SKU 匹配以它为准并加唯一约束：并发入库不会把同一配置裂成两个型号。
+  /// 空值参与组合（存 ""，不是 NULL —— SQLite 唯一索引里 NULL 互不相等，起不到约束作用）。
+  /// 老库用 npm run db:backfill-spec 回填并合并裂号商品。
+  specKey String? @unique
+
   /// 采购成本，单位：分
   costCents  Int @default(0)
   /// 建议售价，单位：分
