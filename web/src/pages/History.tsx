@@ -95,11 +95,15 @@ function HistoryTab() {
       if (range?.[1]) params.set('to', range[1]);
 
       const path = kind === 'xlsx' ? '/api/history/export.xlsx' : '/api/history/export';
-      const n = await downloadFile(
+      const { rows: n, truncated } = await downloadFile(
         `${path}?${params.toString()}`,
         `出入库记录-${dayjs().format('YYYYMMDD-HHmm')}.${kind}`,
       );
-      message.success(n != null ? `已导出 ${n} 条记录` : '已导出');
+      if (truncated) {
+        message.warning(`记录超过 2 万条，本次只导出了最近的 2 万条 —— 请缩小日期范围分批导出`, 6);
+      } else {
+        message.success(n != null ? `已导出 ${n} 条记录` : '已导出');
+      }
     } catch (err: any) {
       message.error(err?.message ?? '导出失败');
     } finally {
@@ -360,8 +364,12 @@ function MoveTab() {
       if (range?.[0]) params.set('from', range[0]);
       if (range?.[1]) params.set('to', range[1]);
       const path = kind === 'xlsx' ? '/api/history/moves/export.xlsx' : '/api/history/moves/export';
-      await downloadFile(`${path}?${params.toString()}`, `库位移动记录-${dayjs().format('YYYYMMDD-HHmm')}.${kind}`);
-      message.success('已导出');
+      const { truncated } = await downloadFile(
+        `${path}?${params.toString()}`,
+        `库位移动记录-${dayjs().format('YYYYMMDD-HHmm')}.${kind}`,
+      );
+      if (truncated) message.warning('移动记录超过 2 万条，只导出了最近的 2 万条 —— 请缩小日期范围', 6);
+      else message.success('已导出');
     } catch (err: any) {
       message.error(err?.message ?? '导出失败');
     } finally {

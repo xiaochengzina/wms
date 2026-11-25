@@ -56,8 +56,10 @@ export async function sheetToXlsx(sheet: Sheet): Promise<Buffer> {
 /**
  * 把表格作为文件返回。
  * 中文文件名用 RFC 5987 的 filename* 编码，兼容各浏览器；同时给个 ASCII 的兜底名。
+ *
+ * truncated：数据超过导出上限被截断时传 true，前端据此提示用户缩小范围。
  */
-export function sendSheet(reply: any, sheet: Sheet, ext: 'csv' | 'xlsx') {
+export function sendSheet(reply: any, sheet: Sheet, ext: 'csv' | 'xlsx', truncated = false) {
   const mime =
     ext === 'xlsx'
       ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
@@ -66,5 +68,6 @@ export function sendSheet(reply: any, sheet: Sheet, ext: 'csv' | 'xlsx') {
   reply
     .type(mime)
     .header('Content-Disposition', `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(`${sheet.name}-${stamp()}.${ext}`)}`)
-    .header('X-Total-Rows', String(sheet.rows.length));
+    .header('X-Total-Rows', String(sheet.rows.length))
+    .header('X-Truncated', truncated ? '1' : '0');
 }

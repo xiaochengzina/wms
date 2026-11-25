@@ -72,7 +72,7 @@ export default function ModelStats() {
       params.set('sort', sort);
 
       const path = kind === 'xlsx' ? '/api/stock/model-stats/export.xlsx' : '/api/stock/model-stats/export';
-      const n = await downloadFile(
+      const { rows: n } = await downloadFile(
         `${path}?${params.toString()}`,
         `在库机型统计-${dayjs().format('YYYYMMDD-HHmm')}.${kind}`,
       );

@@ -69,7 +69,10 @@ export const api = {
  * 而且能拿到后端返回的错误信息，不会只弹个空白页。
  * 返回后端放在 X-Total-Rows 里的条数（没有就是 null）。
  */
-export async function downloadFile(url: string, filename: string): Promise<number | null> {
+export async function downloadFile(
+  url: string,
+  filename: string,
+): Promise<{ rows: number | null; truncated: boolean }> {
   const res = await fetch(url, { credentials: 'include' });
   if (!res.ok) {
     let msg = `导出失败（${res.status}）`;
@@ -82,7 +85,8 @@ export async function downloadFile(url: string, filename: string): Promise<numbe
     throw new Error(msg);
   }
 
-  const total = Number(res.headers.get('X-Total-Rows')) || null;
+  const rows = Number(res.headers.get('X-Total-Rows')) || null;
+  const truncated = res.headers.get('X-Truncated') === '1';
   const blob = await res.blob();
   const objectUrl = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -92,7 +96,7 @@ export async function downloadFile(url: string, filename: string): Promise<numbe
   a.click();
   a.remove();
   URL.revokeObjectURL(objectUrl);
-  return total;
+  return { rows, truncated };
 }
 
 export const fmtDate = (v?: string | null) => {

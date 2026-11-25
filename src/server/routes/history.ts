@@ -39,10 +39,12 @@ const EXPORT_LIMIT = 20000;
 function buildWhere(f: HistoryFilter) {
   const common: any = {};
 
+  // 日期范围按「业务日期」过滤 —— 界面上那一列就是业务日期；
+  // 按录入时间过滤的话，批量导入的历史单会全部挤在导入那一天，筛选形同虚设
   if (f.from || f.to) {
-    common.createdAt = {};
-    if (f.from) common.createdAt.gte = new Date(f.from);
-    if (f.to) common.createdAt.lte = new Date(`${f.to} 23:59:59`);
+    common.bizDate = {};
+    if (f.from) common.bizDate.gte = new Date(f.from);
+    if (f.to) common.bizDate.lte = new Date(`${f.to} 23:59:59`);
   }
 
   const status = (f.status ?? '').trim();
@@ -116,10 +118,10 @@ async function fetchHistory(f: HistoryFilter, opts: { take: number; skip?: numbe
 
   const [ins, outs, inTotal, outTotal] = await Promise.all([
     wantIn
-      ? prisma.inboundOrder.findMany({ where, orderBy: { createdAt: 'desc' }, take: deep, include })
+      ? prisma.inboundOrder.findMany({ where, orderBy: [{ bizDate: 'desc' }, { createdAt: 'desc' }], take: deep, include })
       : Promise.resolve([] as any[]),
     wantOut
-      ? prisma.outboundOrder.findMany({ where, orderBy: { createdAt: 'desc' }, take: deep, include })
+      ? prisma.outboundOrder.findMany({ where, orderBy: [{ bizDate: 'desc' }, { createdAt: 'desc' }], take: deep, include })
       : Promise.resolve([] as any[]),
     wantIn ? prisma.inboundOrder.count({ where }) : Promise.resolve(0),
     wantOut ? prisma.outboundOrder.count({ where }) : Promise.resolve(0),
@@ -218,11 +220,11 @@ export default async function historyRoutes(app: FastifyInstance) {
   app.get('/export.xlsx', { preHandler: requirePermission('stock:read') }, async (req, reply) => {
     const q = req.query as Record<string, string>;
     const f = parse(historySchema, q);
-    const { merged } = await fetchHistory(f, { take: EXPORT_LIMIT });
+    const { merged, total } = await fetchHistory(f, { take: EXPORT_LIMIT });
 
     const sheet = buildHistorySheet(merged);
     const buffer = await sheetToXlsx(sheet);
-    sendSheet(reply, sheet, 'xlsx');
+    sendSheet(reply, sheet, 'xlsx', merged.length < total);
     return reply.send(buffer);
   });
 
@@ -230,10 +232,10 @@ export default async function historyRoutes(app: FastifyInstance) {
   app.get('/export', { preHandler: requirePermission('stock:read') }, async (req, reply) => {
     const q = req.query as Record<string, string>;
     const f = parse(historySchema, q);
-    const { merged } = await fetchHistory(f, { take: EXPORT_LIMIT });
+    const { merged, total } = await fetchHistory(f, { take: EXPORT_LIMIT });
 
     const sheet = buildHistorySheet(merged);
-    sendSheet(reply, sheet, 'csv');
+    sendSheet(reply, sheet, 'csv', merged.length < total);
     return reply.send(sheetToCsv(sheet));
   });
 
@@ -265,7 +267,7 @@ export default async function historyRoutes(app: FastifyInstance) {
     const items = await findMoves(req.query as Record<string, string>);
     const sheet = buildMoveSheet(items.map(mapMove));
     const buffer = await sheetToXlsx(sheet);
-    sendSheet(reply, sheet, 'xlsx');
+    sendSheet(reply, sheet, 'xlsx', items.length >= EXPORT_LIMIT);
     return reply.send(buffer);
   });
 
@@ -273,7 +275,7 @@ export default async function historyRoutes(app: FastifyInstance) {
   app.get('/moves/export', { preHandler: requirePermission('stock:read') }, async (req, reply) => {
     const items = await findMoves(req.query as Record<string, string>);
     const sheet = buildMoveSheet(items.map(mapMove));
-    sendSheet(reply, sheet, 'csv');
+    sendSheet(reply, sheet, 'csv', items.length >= EXPORT_LIMIT);
     return reply.send(sheetToCsv(sheet));
   });
 

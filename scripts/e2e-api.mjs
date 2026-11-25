@@ -549,14 +549,33 @@ async function main() {
     `${countValid} + ${countCancelled} = ${countValid + countCancelled}，全部 ${countAll}`,
   );
 
-  const countIn = (await call('/history?direction=IN&status=VALID&pageSize=1')).data?.total ?? 0;
-  check('只看入库 + 排除作废 能过滤', countIn <= countValid, `${countIn} / ${countValid}`);
+  const countIn = await call('/history?direction=IN&status=VALID&pageSize=1');
+  check('只看入库 + 排除作废 能过滤', (countIn.data?.total ?? 0) <= countValid, `${countIn.data?.total} / ${countValid}`);
+
+  // 压测暴露的正确性 bug：日期筛选必须按业务日期，不能按录入时间。
+  // 上面粘贴入库的 q 单：业务日期 2026-11-20，录入时间是"今天"。
+  // 按业务日期区间应能查到它；按"今天"反而查不到 —— 证明用的是 bizDate。
+  const novOrder = await call('/history?from=2026-11-20&to=2026-11-20&q=' + quickSn);
+  check(
+    '日期筛选按业务日期（补录/粘贴单能按单据日期查到）',
+    (novOrder.data?.items ?? []).some((i) => i.sns?.includes(quickSn)),
+    JSON.stringify(novOrder.data?.total),
+  );
+  const today = new Date().toISOString().slice(0, 10);
+  const wrongRange = await call('/history?from=2027-01-01&to=2027-01-02');
+  check('未来日期区间应为空（证明不是全放行）', wrongRange.data?.total === 0, String(wrongRange.data?.total));
 
   // 导出（二进制，不能走 call）
   async function fetchFile(path) {
     const res = await fetch(BASE + path, { headers: cookie ? { Cookie: cookie } : {} });
     const buf = Buffer.from(await res.arrayBuffer());
-    return { status: res.status, type: res.headers.get('content-type') ?? '', rows: res.headers.get('x-total-rows'), buf };
+    return {
+      status: res.status,
+      type: res.headers.get('content-type') ?? '',
+      rows: res.headers.get('x-total-rows'),
+      truncated: res.headers.get('x-truncated'),
+      buf,
+    };
   }
 
   const xlsx = await fetchFile('/history/export.xlsx?status=VALID');
@@ -565,12 +584,13 @@ async function main() {
   check('Excel 文件是 zip（PK 头）', xlsx.buf[0] === 0x50 && xlsx.buf[1] === 0x4b, `${xlsx.buf[0]},${xlsx.buf[1]}`);
   check('导出条数与筛选一致', Number(xlsx.rows) === countValid, `导出 ${xlsx.rows}，列表 ${countValid}`);
   check('Excel 文件非空', xlsx.buf.length > 2000, `${xlsx.buf.length} 字节`);
+  check('未超上限时不标记截断', xlsx.truncated === '0', String(xlsx.truncated));
 
   const csv = await fetchFile('/history/export?status=CANCELLED');
   const csvText = csv.buf.toString('utf8');
   check('导出 CSV 返回 200', csv.status === 200, String(csv.status));
   check('CSV 带 UTF-8 BOM', csvText.charCodeAt(0) === 0xfeff, String(csvText.charCodeAt(0)));
-  check('CSV 表头完整', csvText.includes('时间,方向,单号,类型,状态'), csvText.slice(1, 40));
+  check('CSV 表头完整（业务日期+录入时间两列）', csvText.includes('业务日期,录入时间,方向,单号,类型,状态'), csvText.slice(1, 40));
   check('CSV 条数与筛选一致', Number(csv.rows) === countCancelled, `导出 ${csv.rows}，列表 ${countCancelled}`);
 
   const movesXlsx = await fetchFile('/history/moves/export.xlsx');

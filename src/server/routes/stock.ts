@@ -189,43 +189,6 @@ export default async function stockRoutes(app: FastifyInstance) {
     return verifyBalances();
   });
 
-  /** 借出未归还（可筛选逾期） */
-  app.get('/loans', { preHandler: requirePermission('stock:read') }, async (req) => {
-    const q = req.query as Record<string, string>;
-    const where: any = { status: 'LOANED' };
-    if (q.overdue === '1') {
-      const rows = await prisma.serialItem.findMany({
-        where,
-        include: { product: { select: { sku: true, name: true } }, warehouse: { select: { name: true } } },
-      });
-      const orders = await prisma.outboundOrder.findMany({
-        where: { type: 'LOAN', status: 'CONFIRMED' },
-        select: { orderNo: true, dueDate: true, partner: { select: { name: true } } },
-      });
-      const dueMap = new Map(orders.map((o) => [o.orderNo, o]));
-      const now = Date.now();
-      return rows
-        .map((r) => {
-          const o = dueMap.get(r.outboundOrderNo ?? '');
-          return {
-            ...r,
-            dueDate: o?.dueDate ?? null,
-            customer: o?.partner?.name ?? null,
-            overdueDays: o?.dueDate ? Math.floor((now - o.dueDate.getTime()) / 86400000) : null,
-          };
-        })
-        .filter((r) => r.overdueDays !== null && r.overdueDays > 0)
-        .sort((a, b) => (b.overdueDays ?? 0) - (a.overdueDays ?? 0));
-    }
-
-    const rows = await prisma.serialItem.findMany({
-      where,
-      orderBy: { outboundAt: 'desc' },
-      include: { product: { select: { sku: true, name: true } } },
-    });
-    return rows;
-  });
-
   /** 出入库统计（首页图表） */
   app.get('/stats', { preHandler: requirePermission('stock:read') }, async (req) => {
     const q = req.query as Record<string, string>;
