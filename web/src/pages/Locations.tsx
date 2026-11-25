@@ -4,7 +4,7 @@ import {
 } from 'antd';
 import { AppstoreAddOutlined, DeleteOutlined, PrinterOutlined, SwapOutlined } from '@ant-design/icons';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, fmtDate } from '../api';
+import { api, fmtDate, yuan } from '../api';
 import { useAuth } from '../auth';
 import { qtyColor } from '../utils';
 import { buildSpec, PrintLabel, type LabelData } from '../components/SerialLabel';
@@ -268,7 +268,7 @@ export default function Locations() {
                   loading={machines.isLoading}
                   dataSource={rows}
                   pagination={false}
-                  scroll={{ x: 520, y: 420 }}
+                  scroll={{ x: 760, y: 420 }}
                   rowSelection={{
                     selectedRowKeys: selected,
                     onChange: (keys) => setSelected(keys as string[]),
@@ -290,6 +290,27 @@ export default function Locations() {
                       ),
                     },
                     { title: '入库', dataIndex: 'inboundAt', width: 92, render: (v) => fmtDate(v).slice(5) },
+                    {
+                      title: '入库价',
+                      dataIndex: 'costCents',
+                      width: 88,
+                      align: 'right',
+                      render: (v) => <span style={{ fontSize: 12 }}>{v ? yuan(v) : '-'}</span>,
+                    },
+                    {
+                      title: '备注',
+                      dataIndex: 'remark',
+                      width: 140,
+                      ellipsis: true,
+                      render: (v) =>
+                        v ? (
+                          <Tooltip title={v}>
+                            <span style={{ fontSize: 12 }}>{v}</span>
+                          </Tooltip>
+                        ) : (
+                          <span style={{ color: '#ddd' }}>—</span>
+                        ),
+                    },
                     {
                       title: '',
                       width: 56,

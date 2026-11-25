@@ -236,7 +236,7 @@ function HistoryTab() {
         size="middle"
         loading={isLoading}
         dataSource={data?.items ?? []}
-        scroll={{ x: 1280 }}
+        scroll={{ x: 1480 }}
         pagination={{
           current: page,
           pageSize,
@@ -308,6 +308,13 @@ function HistoryTab() {
           },
           { title: '仓库', dataIndex: 'warehouse', width: 80 },
           { title: '操作人', dataIndex: 'operator', width: 90 },
+          {
+            title: '备注',
+            dataIndex: 'remark',
+            width: 200,
+            ellipsis: true,
+            render: (v) => (v ? <Tooltip title={v}>{v}</Tooltip> : <span style={{ color: '#ccc' }}>—</span>),
+          },
           {
             title: '操作',
             width: 70,

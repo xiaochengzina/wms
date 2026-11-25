@@ -198,6 +198,19 @@ export interface ScreenData {
     qty: number;
   }[];
   products: { id: string; sku: string; name: string; brand?: string | null; qty: number }[];
+  /** 按「型号 + CPU + 显卡」细分的在库机型（大屏展示前 8 条） */
+  models: {
+    name: string;
+    brand: string;
+    cpu: string;
+    gpu: string;
+    ram: string;
+    disk: string;
+    qty: number;
+    costCents: number;
+  }[];
+  /** 细分后的配置总种类数 */
+  modelsTotal: number;
 }
 
 export interface AuditRow {

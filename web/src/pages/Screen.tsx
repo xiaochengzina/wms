@@ -20,6 +20,7 @@ import {
   ScanOutlined,
   AppstoreOutlined,
 } from '@ant-design/icons';
+import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api, fmtDate, fmtDateTime, yuan } from '../api';
 import { qtyColor } from '../utils';
@@ -27,6 +28,7 @@ import type { ScreenData, SerialItem } from '../types';
 import { SERIAL_STATUS } from '@shared/constants';
 
 export default function Screen() {
+  const navigate = useNavigate();
   const { message } = AntApp.useApp();
   const [keyword, setKeyword] = useState('');
   const [locating, setLocating] = useState(false);
@@ -178,17 +180,42 @@ export default function Screen() {
         </Col>
 
         <Col xs={24} lg={9}>
-          <Card title="在库机型">
-            {(data?.products ?? []).length === 0 && <Empty description="暂无在库机器" />}
-            <Space direction="vertical" style={{ width: '100%' }} size={12}>
-              {(data?.products ?? []).map((p) => {
-                const max = Math.max(1, data?.products?.[0]?.qty ?? 1);
+          <Card
+            title="在库机型"
+            extra={
+              <a onClick={() => navigate('/models')} style={{ fontSize: 12 }}>
+                查看全部 →
+              </a>
+            }
+          >
+            {(data?.models ?? []).length === 0 && <Empty description="暂无在库机器" />}
+            <Space direction="vertical" style={{ width: '100%' }} size={10}>
+              {(data?.models ?? []).map((p) => {
+                const max = Math.max(1, data?.models?.[0]?.qty ?? 1);
                 const pct = Math.round((p.qty / max) * 100);
                 return (
-                  <div key={p.id}>
+                  <div
+                    key={`${p.name}|${p.cpu}|${p.gpu}`}
+                    onClick={() => navigate('/models')}
+                    style={{ cursor: 'pointer' }}
+                    title="点击查看所有机型的配置明细"
+                  >
                     <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, fontSize: 13 }}>
-                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{p.name}</span>
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {p.name}
+                      </span>
                       <b style={{ color: '#1668dc' }}>{p.qty}</b>
+                    </div>
+                    <div
+                      style={{
+                        fontSize: 11,
+                        color: '#999',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {[p.cpu, p.gpu || '核显'].filter(Boolean).join(' · ') || '—'}
                     </div>
                     <div style={{ height: 6, background: '#f0f0f0', borderRadius: 3, marginTop: 5 }}>
                       <div style={{ width: `${pct}%`, height: '100%', background: '#1668dc', borderRadius: 3 }} />
@@ -196,6 +223,11 @@ export default function Screen() {
                   </div>
                 );
               })}
+              {(data?.modelsTotal ?? 0) > (data?.models ?? []).length && (
+                <div style={{ fontSize: 12, color: '#999', textAlign: 'center' }}>
+                  还有 {(data?.modelsTotal ?? 0) - (data?.models ?? []).length} 种配置，点「查看全部」
+                </div>
+              )}
               <div style={{ borderTop: '1px solid #f0f0f0', paddingTop: 10, display: 'flex', justifyContent: 'space-between' }}>
                 <Typography.Text type="secondary">在库成本</Typography.Text>
                 <Typography.Text strong>{yuan(totals?.valueCents)}</Typography.Text>

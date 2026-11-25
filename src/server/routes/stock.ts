@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { computeModelStats } from '../services/stats.js';
 import { prisma } from '../db.js';
 import { badRequest, conflict, notFound, pageParams, paged, parse } from '../lib/http.js';
 import { requirePermission } from '../lib/auth.js';
@@ -59,8 +60,11 @@ export default async function stockRoutes(app: FastifyInstance) {
     if (q.q) {
       where.OR = [
         { sn: { contains: q.q.toUpperCase() } },
+        { remark: { contains: q.q } },
         { product: { name: { contains: q.q } } },
         { product: { sku: { contains: q.q } } },
+        { product: { cpu: { contains: q.q } } },
+        { product: { gpu: { contains: q.q } } },
       ];
     }
     if (q.status && q.status !== 'ALL') where.status = q.status;
@@ -392,12 +396,16 @@ export default async function stockRoutes(app: FastifyInstance) {
     });
     const productMap = new Map(products.map((p) => [p.id, p]));
 
+    // 大屏「在库机型」按「型号 + CPU + 显卡」细分，和「在库机型」页面口径一致
+    const modelStats = await computeModelStats({ warehouseId: q.warehouseId });
+    const models = [...modelStats.items].sort((a, b) => b.qty - a.qty);
+
     return {
       updatedAt: new Date().toISOString(),
       totals: {
         qty: inStockAgg._count._all ?? 0,
         valueCents: inStockAgg._sum.costCents ?? 0,
-        productKinds: countsByProduct.length,
+        productKinds: modelStats.groups,
         loaned,
         locationCount: locations.length,
         unassigned,
@@ -411,12 +419,40 @@ export default async function stockRoutes(app: FastifyInstance) {
         warehouseName: whName.get(l.warehouseId) ?? '',
         qty: locQty.get(l.id) ?? 0,
       })),
+      /** 按配置细分的在库机型（大屏只显示前 8 条，完整列表见 /stock/model-stats） */
+      models: models.slice(0, 8),
+      modelsTotal: models.length,
       products: countsByProduct
         .map((c) => {
           const p = productMap.get(c.productId);
           return p ? { ...p, qty: c._count._all } : null;
         })
         .filter(Boolean),
+    };
+  });
+
+  /**
+   * 在库机型统计（只统计，不改任何数据）。
+   *
+   * 默认按「型号 + CPU + 显卡」分组；byRam / byDisk 传 1 再按内存、硬盘细分。
+   * 返回按数量从多到少排好的分组，前端可以自己再切换正序/倒序。
+   */
+  app.get('/model-stats', { preHandler: requirePermission('stock:read') }, async (req) => {
+    const q = req.query as Record<string, string>;
+    const byRam = q.byRam === '1' || q.byRam === 'true';
+    const byDisk = q.byDisk === '1' || q.byDisk === 'true';
+
+    const stats = await computeModelStats({ warehouseId: q.warehouseId, byRam, byDisk });
+    const items = [...stats.items].sort((a, b) =>
+      q.sort === 'asc' ? a.qty - b.qty || a.name.localeCompare(b.name) : b.qty - a.qty || a.name.localeCompare(b.name),
+    );
+
+    return {
+      ...stats,
+      items,
+      byRam,
+      byDisk,
+      sort: q.sort === 'asc' ? 'asc' : 'desc',
     };
   });
 }
@@ -445,4 +481,5 @@ export async function optionRoutes(app: FastifyInstance) {
 
     return { warehouses, partners, products };
   });
+
 }

@@ -1,10 +1,10 @@
 import { useMemo, useState } from 'react';
 import {
-  App as AntApp, Button, Card, Col, Empty, Form, Input, Row, Select, Space, Table, Tag, Typography,
+  App as AntApp, Button, Card, Col, Empty, Form, Input, Row, Select, Space, Table, Tag, Tooltip, Typography,
 } from 'antd';
 import { ReloadOutlined, SearchOutlined } from '@ant-design/icons';
 import { useQuery } from '@tanstack/react-query';
-import { api, fmtDate } from '../api';
+import { api, fmtDate, yuan } from '../api';
 import type { Paged, SerialItem } from '../types';
 import { SERIAL_STATUS } from '@shared/constants';
 
@@ -144,7 +144,7 @@ export default function Query() {
             size="middle"
             loading={isLoading}
             dataSource={rows}
-            scroll={{ x: 900 }}
+            scroll={{ x: 1400 }}
             pagination={{
               current: page,
               pageSize,
@@ -195,6 +195,20 @@ export default function Query() {
                 render: (v) => <Tag color={SERIAL_STATUS[v]?.color}>{SERIAL_STATUS[v]?.label ?? v}</Tag>,
               },
               { title: '入库日期', dataIndex: 'inboundAt', width: 110, render: (v) => fmtDate(v) },
+              {
+                title: '入库价',
+                dataIndex: 'costCents',
+                width: 100,
+                align: 'right',
+                render: (v) => (v ? yuan(v) : '-'),
+              },
+              {
+                title: '备注',
+                dataIndex: 'remark',
+                width: 200,
+                ellipsis: true,
+                render: (v) => (v ? <Tooltip title={v}>{v}</Tooltip> : <span style={{ color: '#ccc' }}>—</span>),
+              },
               { title: '所在仓库', width: 110, render: (_, r) => r.warehouse?.name ?? '-' },
             ]}
           />

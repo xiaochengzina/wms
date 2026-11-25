@@ -18,6 +18,7 @@ import {
   SearchOutlined,
   FieldTimeOutlined,
   AuditOutlined,
+  BarChartOutlined,
   SettingOutlined,
 } from '@ant-design/icons';
 import { useAuth } from './auth';
@@ -34,6 +35,7 @@ import Loans from './pages/Loans';
 import Stocktake from './pages/Stocktake';
 import Settings from './pages/Settings';
 import History from './pages/History';
+import ModelStats from './pages/ModelStats';
 import Users from './pages/Users';
 
 const { Header, Sider, Content } = Layout;
@@ -50,6 +52,7 @@ const MANAGE_ITEMS = [
   { key: '/locations', label: '库位管理', icon: <AppstoreOutlined />, perm: 'stock:read' },
   { key: '/stocktake', label: '盘点', icon: <AuditOutlined />, perm: 'stock:read' },
   { key: '/history', label: '历史记录', icon: <HistoryOutlined />, perm: 'stock:read' },
+  { key: '/models', label: '在库机型', icon: <BarChartOutlined />, perm: 'stock:read' },
   { key: '/users', label: '账号管理', icon: <TeamOutlined />, perm: 'user:read' },
   { key: '/settings', label: '系统设置', icon: <SettingOutlined />, perm: 'setting:write' },
 ];
@@ -63,6 +66,7 @@ const TITLES: Record<string, string> = {
   '/locations': '库位管理',
   '/stocktake': '盘点',
   '/history': '历史记录',
+  '/models': '在库机型统计',
   '/users': '账号管理',
   '/settings': '系统设置',
 };
@@ -255,6 +259,7 @@ function Shell() {
             <Route path="/locations" element={<Locations />} />
             <Route path="/stocktake" element={<Stocktake />} />
             <Route path="/history" element={<History />} />
+            <Route path="/models" element={<ModelStats />} />
             <Route path="/users" element={<Users />} />
             <Route path="/settings" element={<Settings />} />
             <Route

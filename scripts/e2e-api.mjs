@@ -489,6 +489,46 @@ async function main() {
   // 恢复成默认的保留份数，别把演示环境改乱
   await call('/system/backup-settings', 'PUT', { enabled: true, intervalHours: 24, keep: 30 });
 
+  // ---------------------------------------------------------------- 在库机型统计
+  const stats = (await call('/stock/model-stats')).data;
+  check('机型统计可读', Array.isArray(stats?.items), String(stats?.items?.length));
+  const screenNow = (await call('/stock/screen')).data;
+  check('统计台数与大屏在库数一致', stats?.totalQty === screenNow?.totals?.qty, `${stats?.totalQty} / ${screenNow?.totals?.qty}`);
+  check('统计里每个分组都有数量', (stats?.items ?? []).every((i) => i.qty > 0), '');
+  check(
+    '默认按数量从多到少',
+    (stats?.items ?? []).every((it, idx, arr) => (idx === 0 ? true : arr[idx - 1].qty >= it.qty)),
+    (stats?.items ?? []).map((i) => i.qty).join(','),
+  );
+
+  const statsAsc = (await call('/stock/model-stats?sort=asc')).data;
+  check(
+    '可切换成从少到多',
+    (statsAsc?.items ?? []).every((it, idx, arr) => (idx === 0 ? true : arr[idx - 1].qty <= it.qty)),
+    (statsAsc?.items ?? []).map((i) => i.qty).join(','),
+  );
+
+  const statsDetail = (await call('/stock/model-stats?byRam=1&byDisk=1')).data;
+  check(
+    '按内存/硬盘细分后分组数不会变少',
+    (statsDetail?.groups ?? 0) >= (stats?.groups ?? 0),
+    `${statsDetail?.groups} / ${stats?.groups}`,
+  );
+  check('细分后台数合计不变', statsDetail?.totalQty === stats?.totalQty, `${statsDetail?.totalQty} / ${stats?.totalQty}`);
+  check(
+    '细分后每组都带内存和硬盘字段',
+    (statsDetail?.items ?? []).every((i) => typeof i.ram === 'string' && typeof i.disk === 'string'),
+    '',
+  );
+
+  check('大屏也按配置细分返回 models', Array.isArray(screenNow?.models) && screenNow.models.length > 0, '');
+  check('大屏 models 条数不超过 8', (screenNow?.models ?? []).length <= 8, String(screenNow?.models?.length));
+  check(
+    '大屏机型种类 = 统计分组数',
+    screenNow?.totals?.productKinds === stats?.groups,
+    `${screenNow?.totals?.productKinds} / ${stats?.groups}`,
+  );
+
   // ---------------------------------------------------------------- 历史记录筛选与导出
   const countAll = (await call('/history?pageSize=1')).data?.total ?? 0;
   const countValid = (await call('/history?status=VALID&pageSize=1')).data?.total ?? 0;
