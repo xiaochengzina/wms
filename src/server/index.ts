@@ -4,6 +4,7 @@ import fastifyStatic from '@fastify/static';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import dgram from 'node:dgram';
 import { config } from './env.js';
 import { AppError } from './lib/http.js';
 import { initDatabase, prisma } from './db.js';
@@ -122,7 +123,12 @@ export function buildApp(opts: { https?: { key: string; cert: string } } = {}) {
   app.register(auditRoutes, { prefix: '/api/audit' });
   app.register(dashboardRoutes, { prefix: '/api/dashboard' });
 
-  app.get('/api/health', async () => ({ ok: true, version: APP_VERSION, time: new Date().toISOString() }));
+  app.get('/api/health', async () => ({
+    ok: true,
+    version: APP_VERSION,
+    lanUrl: bestLanUrl(),
+    time: new Date().toISOString(),
+  }));
 
   // 优雅关闭端点：只允许本机调用（托盘程序走的这条路）。
   // 不要求登录是因为停止脚本没有会话；限定回环地址后远程无法触发。
@@ -167,6 +173,44 @@ function lanAddresses(): string[] {
     }
   }
   return out;
+}
+
+/**
+ * 本机对外的主局域网 IP。
+ *
+ * 用一个 UDP socket "连接"一个地址、读取本地源 IP —— 这是判断"系统默认走哪张网卡"的标准做法。
+ * UDP connect 不发送任何数据包、不产生网络流量，只是让内核按路由表选定出口网卡。
+ * 好处：自动避开 VirtualBox/VMware 这类虚拟网卡和没有默认路由的适配器，
+ * 比枚举网卡再猜网关/描述可靠得多，也不用装任何东西。
+ */
+function primaryLanIp(): string | null {
+  const socket = dgram.createSocket('udp4');
+  try {
+    socket.connect(53, '8.8.8.8'); // 不发包，仅触发路由选择
+    const local = socket.address()?.address;
+    if (local && !local.startsWith('127.')) return local;
+    return null;
+  } catch {
+    return null;
+  } finally {
+    try {
+      socket.close();
+    } catch {
+      // 忽略
+    }
+  }
+}
+
+/** 局域网访问地址（端口 80 省略）。服务自己算，托盘/横幅都问它要，别各自扫描。 */
+export function bestLanUrl(): string {
+  const suffix = config.port === 80 ? '' : `:${config.port}`;
+  let ip = primaryLanIp();
+  if (!ip) {
+    // 完全没有默认路由（隔离网段）时，从本机 IPv4 里挑一个私网地址兜底
+    const ips = lanAddresses();
+    ip = ips.find((s) => s.startsWith('192.168.')) || ips.find((s) => s.startsWith('10.')) || ips[0];
+  }
+  return ip ? `http://${ip}${suffix}` : `http://localhost${suffix}`;
 }
 
 // ---------------------------------------------------------------- 启动横幅

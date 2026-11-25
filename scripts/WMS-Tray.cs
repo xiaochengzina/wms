@@ -12,14 +12,12 @@
 // 依赖：.NET Framework 4.x（Windows 10/11 自带），服务由 Node 运行。
 
 using System;
-using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.IO;
 using System.Net;
-using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -75,7 +73,7 @@ namespace WMS
                 logFile = Path.Combine(root, "logs\\server.log");
 
                 ReadPort();
-                url = GetLanUrl();
+                url = port == 80 ? "http://localhost" : "http://localhost:" + port;
 
                 startupBat = Path.Combine(
                     Environment.GetFolderPath(Environment.SpecialFolder.Startup), "WMS-Tray.bat");
@@ -137,99 +135,36 @@ namespace WMS
         }
 
         /// <summary>
-        /// 本机在局域网里的访问地址（优先挑真实内网 IP，不用 localhost）。
-        ///
-        /// 一台机器常有多个 192.168.*（虚拟机网卡、WSL、Hyper-V 的 host-only 适配器也是 192.168.x.1），
-        /// 直接取第一个可能选中虚拟网卡，同事根本连不上。所以按分数挑最靠谱的：
-        ///   - 排除虚拟网卡（描述含 VMware/VirtualBox/Hyper-V/vEthernet/TAP/WSL/Docker/Loopback 等）
-        ///   - 有默认网关的优先（那才是真正连进局域网/外网的网卡）
-        ///   - 再按网段偏好：192.168.* > 10.* > 172.16-31.*
-        /// 都找不到才退回 localhost。
+        /// 局域网访问地址：直接问服务（/api/health 的 lanUrl）。
+        /// 服务自己按路由表知道该走哪张网卡，托盘不再扫描网卡/网关/虚拟适配器 ——
+        /// 单一来源，也更准。服务没在跑时退回 localhost（此时也没地址可给同事）。
         /// </summary>
-        private static string GetLanUrl()
+        private static string QueryLanUrl()
         {
             string suffix = port == 80 ? "" : ":" + port;
-            try
-            {
-                List<LanCandidate> candidates = new List<LanCandidate>();
-
-                foreach (NetworkInterface ni in NetworkInterface.GetAllNetworkInterfaces())
-                {
-                    if (ni.OperationalStatus != OperationalStatus.Up) continue;
-                    if (ni.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
-
-                    string desc = ((ni.Description ?? "") + " " + (ni.Name ?? "")).ToLowerInvariant();
-                    bool isVirtual =
-                        ni.NetworkInterfaceType == NetworkInterfaceType.Tunnel ||
-                        desc.Contains("vmware") || desc.Contains("virtual") || desc.Contains("vbox") ||
-                        desc.Contains("hyper-v") || desc.Contains("vethernet") || desc.Contains("tap") ||
-                        desc.Contains("wsl") || desc.Contains("docker") || desc.Contains("loopback") ||
-                        desc.Contains("host-only") || desc.Contains("isatap");
-
-                    bool hasGateway = false;
-                    foreach (var g in ni.GetIPProperties().GatewayAddresses)
-                    {
-                        if (g.Address != null && g.Address.AddressFamily == AddressFamily.InterNetwork &&
-                            !g.Address.Equals(IPAddress.None))
-                        {
-                            hasGateway = true;
-                            break;
-                        }
-                    }
-
-                    foreach (UnicastIPAddressInformation ua in ni.GetIPProperties().UnicastAddresses)
-                    {
-                        if (ua.Address.AddressFamily != AddressFamily.InterNetwork) continue;
-                        string s = ua.Address.ToString();
-                        if (s.StartsWith("127.") || s.StartsWith("169.254.")) continue;
-                        candidates.Add(new LanCandidate
-                        {
-                            ip = s,
-                            virtualNic = isVirtual,
-                            gateway = hasGateway,
-                            rangeRank = RangeRank(s),
-                        });
-                    }
-                }
-
-                LanCandidate best = null;
-                foreach (LanCandidate c in candidates)
-                {
-                    if (best == null || Better(c, best)) best = c;
-                }
-
-                if (best != null) return "http://" + best.ip + suffix;
-            }
-            catch { }
+            bool ok;
+            string body = HttpGetLocal("/api/health", 2000, out ok);
+            string lan = ok ? ExtractJson(body, "lanUrl") : "";
+            if (lan.StartsWith("http")) return lan;
             return "http://localhost" + suffix;
         }
 
-        private static int RangeRank(string ip)
+        private static string HttpGetLocal(string path, int timeoutMs, out bool ok)
         {
-            if (ip.StartsWith("192.168.")) return 0;
-            if (ip.StartsWith("10.")) return 1;
-            string[] p = ip.Split('.');
-            int second;
-            if (p.Length == 4 && p[0] == "172" && int.TryParse(p[1], out second) && second >= 16 && second <= 31)
-                return 2;
-            return 3;
-        }
-
-        /// <summary>排序优先级：真实网卡 &gt; 虚拟网卡，有网关 &gt; 无网关，网段更常见 &gt; 更少见。</summary>
-        private static bool Better(LanCandidate a, LanCandidate b)
-        {
-            if (a.virtualNic != b.virtualNic) return !a.virtualNic;   // 非虚拟优先
-            if (a.gateway != b.gateway) return a.gateway;             // 有网关优先
-            if (a.rangeRank != b.rangeRank) return a.rangeRank < b.rangeRank; // 网段偏好
-            return false;
-        }
-
-        private class LanCandidate
-        {
-            public string ip;
-            public bool virtualNic;
-            public bool gateway;
-            public int rangeRank;
+            ok = false;
+            try
+            {
+                HttpWebRequest req = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + port + path);
+                req.Method = "GET";
+                req.Timeout = timeoutMs;
+                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                {
+                    ok = resp.StatusCode == HttpStatusCode.OK;
+                    using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                        return sr.ReadToEnd();
+                }
+            }
+            catch { return ""; }
         }
 
         /// <summary>用 GDI+ 现画一个仓库图标（斜顶库房 + 卷帘门 + 货箱），不依赖外部 .ico 文件。</summary>
@@ -567,8 +502,8 @@ namespace WMS
         private static void UpdateStatus()
         {
             bool up = IsServerListening();
-            // 每次刷新都重新探测局域网地址，DHCP 换 IP 后菜单里的地址也会跟着更新
-            url = GetLanUrl();
+            // 地址问服务要（服务自己知道走哪张网卡）；服务没起来时用 localhost 兜底
+            url = up ? QueryLanUrl() : (port == 80 ? "http://localhost" : "http://localhost:" + port);
             // 选中地址写一份诊断文件，方便核对"同事该输哪个地址"（变化时才写）
             if (url != lastUrl)
             {
