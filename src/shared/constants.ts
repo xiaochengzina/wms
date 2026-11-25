@@ -88,10 +88,21 @@ export const SERIAL_STATUS: Record<string, { label: string; color: string }> = {
   SOLD: { label: '已售', color: 'default' },
   REPAIR: { label: '维修中', color: 'warning' },
   SCRAP: { label: '已报废', color: 'error' },
+  /** 采购入库单被撤销后的档案：SN 仍占用（保证全局唯一、追溯不断链），但不在任何库存口径里 */
+  VOIDED: { label: '档案作废', color: 'default' },
 };
 
-/** 可以被"入库"动作重新收回库存的序列号状态（借出归还、维修返库） */
-export const RETURN_IN_ALLOWED_STATUS = ['LOANED', 'REPAIR', 'SOLD'];
+/**
+ * 每种"收回库存"类入库单，允许收回哪些状态的序列号 —— 按类型细分，不许混用。
+ * 「借出归还」只能收借出的，「退货入库」只能收已售的；
+ * 类型和状态对不上就是开错单（单据类型、流水 bizType、审计会全跟着错位）。
+ */
+export const RETURN_INBOUND_STATUS: Record<string, string[]> = {
+  RETURN: ['SOLD'],
+  LOAN_BACK: ['LOANED'],
+  REPAIR_BACK: ['REPAIR'],
+  OTHER: ['LOANED', 'REPAIR', 'SOLD'],
+};
 
 // ------------------------------------------------------------------ 入库类型
 

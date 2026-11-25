@@ -5,7 +5,7 @@ import {
   INBOUND_BIZ_TYPE,
   OUTBOUND_TYPES,
   OUTBOUND_BIZ_TYPE,
-  RETURN_IN_ALLOWED_STATUS,
+  RETURN_INBOUND_STATUS,
   SERIAL_STATUS,
 } from '../../shared/constants.js';
 
@@ -25,6 +25,12 @@ const orderStatusLabel = (s: string) =>
  * 决定这笔业务记在哪个时间点。
  * 当天作业用真实时间（便于看"刚才谁动的"）；补录历史数据时用单据上的业务日期，
  * 否则几个月前的采购会全部挤在今天。
+ *
+ * 两套时间口径，用途不同，看报表时先分清：
+ *   - 单据 bizDate：业务上属于哪天 —— 历史记录、对账、导出都按它筛（这是给人对账的口径）。
+ *   - 流水 occurredAt：这条变动"记账"的时间 —— 本函数在两者间做选择；
+ *     当天录的单记真实时间（能看到"刚才几点动的"），补录的单记业务日期（不挤在今天）。
+ * 间隔 ≤36 小时视为"当天正常作业"，>36 小时视为补录。
  */
 function occurredAtOf(bizDate: Date): Date {
   const now = new Date();
@@ -89,179 +95,273 @@ async function bumpBalance(
 //  入库
 // ============================================================================
 
-export async function confirmInboundOrder(orderId: string, ctx: OpCtx) {
-  return prisma.$transaction(async (tx) => {
-    const order = await tx.inboundOrder.findUnique({
-      where: { id: orderId },
-      include: { lines: { include: { product: true } } },
-    });
-    if (!order) throw notFound('入库单不存在');
-    if (order.status !== 'DRAFT') {
-      throw conflict(`单据当前为「${orderStatusLabel(order.status)}」状态，只有草稿才能确认`);
-    }
-    if (order.lines.length === 0) throw badRequest('单据没有明细行，无法确认');
-
-    const meta = INBOUND_TYPES[order.type];
-    if (!meta) throw badRequest(`未知的入库类型：${order.type}`);
-
-    // ---------- 第一步：先做全量校验，任何一条不通过就整单拒绝 ----------
-    const planned: { line: any; sns: string[] }[] = [];
-    const seenInOrder = new Set<string>();
-
-    for (const line of order.lines) {
-      if (line.qty <= 0) throw badRequest(`商品「${line.product.name}」的数量必须大于 0`);
-      const sns = parseSnList(line.snList);
-
-      if (meta.requireSn && sns.length !== line.qty) {
-        throw badRequest(
-          `商品「${line.product.name}」数量为 ${line.qty}，但填写了 ${sns.length} 个序列号，必须一一对应`,
-        );
-      }
-      for (const sn of sns) {
-        if (seenInOrder.has(sn)) throw badRequest(`序列号 ${sn} 在本单中重复出现`);
-        seenInOrder.add(sn);
-
-        const existing = await tx.serialItem.findUnique({ where: { sn } });
-        if (order.type === 'PURCHASE') {
-          if (existing) {
-            throw conflict(`序列号 ${sn} 已存在（当前状态：${statusLabel(existing.status)}），不能重复采购入库`);
-          }
-        } else {
-          if (!existing) throw conflict(`序列号 ${sn} 不存在，无法办理「${meta.label}」`);
-          if (existing.status === 'IN_STOCK') {
-            throw conflict(`序列号 ${sn} 已在库，不需要再次入库`);
-          }
-          if (!RETURN_IN_ALLOWED_STATUS.includes(existing.status)) {
-            throw conflict(
-              `序列号 ${sn} 当前状态为「${statusLabel(existing.status)}」，不允许办理「${meta.label}」`,
-            );
-          }
-        }
-      }
-      planned.push({ line, sns });
-    }
-
-    // ---------- 第二步：落库（序列号 / 流水 / 余额 / 单据状态） ----------
-    const ledgerRows: any[] = [];
-    const bizType = INBOUND_BIZ_TYPE[order.type as keyof typeof INBOUND_BIZ_TYPE] ?? 'ADJUST_IN';
-    let totalQty = 0;
-    let totalAmount = 0;
-    const occurredAt = occurredAtOf(order.bizDate);
-
-    for (const { line, sns } of planned) {
-      for (const sn of sns) {
-        let serialId: string;
-        const existing = await tx.serialItem.findUnique({ where: { sn } });
-
-        if (existing) {
-          // 退货/归还/返修：把已有单件收回库存
-          const updated = await tx.serialItem.update({
-            where: { id: existing.id },
-            data: {
-              status: 'IN_STOCK',
-              warehouseId: order.warehouseId,
-              locationId: order.locationId ?? null,
-              inboundOrderNo: order.orderNo,
-              inboundAt: occurredAt,
-              outboundOrderNo: null,
-              outboundAt: null,
-              costCents: line.unitCostCents || existing.costCents,
-              // 备注跟着机器走（行备注优先，其次单据备注），别只留在单据上
-              remark: line.remark ?? order.remark ?? existing.remark,
-            },
-          });
-          serialId = updated.id;
-        } else {
-          const created = await tx.serialItem.create({
-            data: {
-              sn,
-              productId: line.productId,
-              status: 'IN_STOCK',
-              warehouseId: order.warehouseId,
-              locationId: order.locationId ?? null,
-              costCents: line.unitCostCents,
-              inboundOrderNo: order.orderNo,
-              inboundAt: occurredAt,
-              // 备注要落到每台机器上，否则库位查询/序列号里看不到（原来这里漏了）
-              remark: line.remark ?? order.remark ?? null,
-            },
-          });
-          serialId = created.id;
-        }
-
-        ledgerRows.push({
-          productId: line.productId,
-          warehouseId: order.warehouseId,
-          locationId: order.locationId ?? null,
-          qty: 1,
-          direction: 'IN',
-          bizType,
-          bizNo: order.orderNo,
-          serialId,
-          operatorId: ctx.userId,
-          remark: `${meta.label}`,
-          occurredAt,
-        });
-        totalQty += 1;
-        totalAmount += line.unitCostCents;
-      }
-      await bumpBalance(tx, line.productId, order.warehouseId, sns.length);
-    }
-
-    if (ledgerRows.length > 0) {
-      await tx.stockLedger.createMany({ data: ledgerRows });
-    }
-
-    return tx.inboundOrder.update({
-      where: { id: order.id },
-      data: {
-        status: 'CONFIRMED',
-        confirmedAt: new Date(),
-        operatorId: ctx.userId,
-        totalQty,
-        totalAmountCents: totalAmount,
-      },
-    });
-  }, TX_OPTIONS);
+/**
+ * 确认入库单。
+ * executor 传入既有事务时可以"建草稿 + 确认"原子完成（粘贴入库走这条路）；
+ * 不传则自己开一个独立事务。
+ */
+export async function confirmInboundOrder(orderId: string, ctx: OpCtx, executor?: any) {
+  if (executor) return confirmInboundTx(executor, orderId, ctx);
+  return prisma.$transaction((tx) => confirmInboundTx(tx, orderId, ctx), TX_OPTIONS);
 }
 
-export async function cancelInboundOrder(orderId: string, ctx: OpCtx) {
-  return prisma.$transaction(async (tx) => {
-    const order = await tx.inboundOrder.findUnique({
-      where: { id: orderId },
-      include: { lines: { include: { product: true } } },
-    });
-    if (!order) throw notFound('入库单不存在');
-    if (order.status === 'CANCELLED') throw conflict('单据已作废，无需重复操作');
+async function confirmInboundTx(tx: any, orderId: string, ctx: OpCtx) {
+  const order = await tx.inboundOrder.findUnique({
+    where: { id: orderId },
+    include: { lines: { include: { product: true } } },
+  });
+  if (!order) throw notFound('入库单不存在');
+  if (order.status !== 'DRAFT') {
+    throw conflict(`单据当前为「${orderStatusLabel(order.status)}」状态，只有草稿才能确认`);
+  }
+  if (order.lines.length === 0) throw badRequest('单据没有明细行，无法确认');
 
-    // 草稿直接作废，不涉及库存
-    if (order.status === 'DRAFT') {
-      return tx.inboundOrder.update({
-        where: { id: orderId },
-        data: { status: 'CANCELLED', cancelledAt: new Date(), operatorId: ctx.userId },
-      });
+  const meta = INBOUND_TYPES[order.type];
+  if (!meta) throw badRequest(`未知的入库类型：${order.type}`);
+
+  // ---------- 第一步：先做全量校验，任何一条不通过就整单拒绝 ----------
+  const planned: { line: any; sn: string; existing: any }[] = [];
+  const seenInOrder = new Set<string>();
+
+  for (const line of order.lines) {
+    if (line.qty <= 0) throw badRequest(`商品「${line.product.name}」的数量必须大于 0`);
+    const sns = parseSnList(line.snList);
+
+    if (meta.requireSn && sns.length !== line.qty) {
+      throw badRequest(
+        `商品「${line.product.name}」数量为 ${line.qty}，但填写了 ${sns.length} 个序列号，必须一一对应`,
+      );
     }
+    for (const sn of sns) {
+      if (seenInOrder.has(sn)) throw badRequest(`序列号 ${sn} 在本单中重复出现`);
+      seenInOrder.add(sn);
 
-    // 已确认单据：只有"采购入库"可以撤销，因为它的每一台机器都带 inbounOrderNo 可精确追溯
-    if (order.type !== 'PURCHASE') {
-      throw conflict('只有「采购入库」支持撤销确认；退货、归还类单据请开一张反向出库单冲销');
-    }
-
-    const serials = await tx.serialItem.findMany({ where: { inboundOrderNo: order.orderNo } });
-    if (serials.length === 0) throw conflict('未找到该单入库的序列号，无法撤销');
-
-    for (const s of serials) {
-      if (s.status !== 'IN_STOCK' || s.outboundOrderNo) {
-        throw conflict(
-          `序列号 ${s.sn} 已发生后续业务（状态：${statusLabel(s.status)}），不能撤销本单，请先冲销后续单据`,
-        );
+      const existing = await tx.serialItem.findUnique({ where: { sn } });
+      if (order.type === 'PURCHASE') {
+        // VOIDED = 采购入库被撤销后留下的档案：SN 仍占用（唯一性/追溯不断链），但允许重新采购建档
+        if (existing && existing.status !== 'VOIDED') {
+          throw conflict(`序列号 ${sn} 已存在（当前状态：${statusLabel(existing.status)}），不能重复采购入库`);
+        }
+      } else {
+        if (!existing) throw conflict(`序列号 ${sn} 不存在，无法办理「${meta.label}」`);
+        if (existing.status === 'IN_STOCK') {
+          throw conflict(`序列号 ${sn} 已在库，不需要再次入库`);
+        }
+        if (existing.status === 'VOIDED') {
+          throw conflict(`序列号 ${sn} 的档案已作废，请按「采购入库」重新建档`);
+        }
+        // 状态必须和单据类型对上：借出归还只能收借出的、退货入库只能收已售的。
+        // 混用会让单据类型、流水 bizType、审计全部错位。
+        const allowed = RETURN_INBOUND_STATUS[order.type] ?? [];
+        if (!allowed.includes(existing.status)) {
+          if (!allowed.length) {
+            throw conflict(`「${meta.label}」不走收回流程：跨仓移动请用「调拨出库」`);
+          }
+          const need = allowed.map(statusLabel).join('、');
+          throw conflict(
+            `序列号 ${sn} 当前状态为「${statusLabel(existing.status)}」，「${meta.label}」只接收「${need}」的机器，请选对入库类型`,
+          );
+        }
+        // SN 的商品归属必须和明细行一致（出库有这道守卫，入库同样必须有，
+        // 否则余额记在 A 机型、机器留在 B 机型，两套库存口径从此分裂且对账查不出来）
+        if (existing.productId !== line.productId) {
+          const cur = await tx.product.findUnique({
+            where: { id: existing.productId },
+            select: { name: true },
+          });
+          throw conflict(
+            `序列号 ${sn} 属于商品「${cur?.name ?? '未知'}」，不能挂到「${line.product.name}」名下入库`,
+          );
+        }
       }
+      planned.push({ line, sn, existing });
+    }
+  }
+
+  // ---------- 第二步：落库（序列号 / 流水 / 余额 / 单据状态） ----------
+  const ledgerRows: any[] = [];
+  const bizType = INBOUND_BIZ_TYPE[order.type as keyof typeof INBOUND_BIZ_TYPE] ?? 'ADJUST_IN';
+  let totalQty = 0;
+  let totalAmount = 0;
+  const occurredAt = occurredAtOf(order.bizDate);
+
+  for (const { line, sn, existing } of planned) {
+    let serialId: string;
+
+    if (existing) {
+      // 退货/归还/返修：把已有单件收回库存；VOIDED 档案复活：同时挂到本单明细的商品上
+      const updated = await tx.serialItem.update({
+        where: { id: existing.id },
+        data: {
+          productId: existing.status === 'VOIDED' ? line.productId : undefined,
+          status: 'IN_STOCK',
+          warehouseId: order.warehouseId,
+          locationId: order.locationId ?? null,
+          inboundOrderNo: order.orderNo,
+          inboundAt: occurredAt,
+          outboundOrderNo: null,
+          outboundAt: null,
+          costCents: line.unitCostCents || existing.costCents,
+          // 备注跟着机器走（行备注优先，其次单据备注），别只留在单据上
+          remark: line.remark ?? order.remark ?? existing.remark,
+        },
+      });
+      serialId = updated.id;
+    } else {
+      const created = await tx.serialItem.create({
+        data: {
+          sn,
+          productId: line.productId,
+          status: 'IN_STOCK',
+          warehouseId: order.warehouseId,
+          locationId: order.locationId ?? null,
+          costCents: line.unitCostCents,
+          inboundOrderNo: order.orderNo,
+          inboundAt: occurredAt,
+          // 备注要落到每台机器上，否则库位查询/序列号里看不到（原来这里漏了）
+          remark: line.remark ?? order.remark ?? null,
+        },
+      });
+      serialId = created.id;
     }
 
-    // 反向流水
-    const reverseRows = serials.map((s) => ({
-      productId: s.productId,
-      warehouseId: s.warehouseId ?? order.warehouseId,
+    ledgerRows.push({
+      productId: line.productId,
+      warehouseId: order.warehouseId,
+      locationId: order.locationId ?? null,
+      qty: 1,
+      direction: 'IN',
+      bizType,
+      bizNo: order.orderNo,
+      serialId,
+      operatorId: ctx.userId,
+      remark: `${meta.label}`,
+      occurredAt,
+    });
+    totalQty += 1;
+    totalAmount += line.unitCostCents;
+    await bumpBalance(tx, line.productId, order.warehouseId, 1);
+  }
+
+  if (ledgerRows.length > 0) {
+    await tx.stockLedger.createMany({ data: ledgerRows });
+  }
+
+  return tx.inboundOrder.update({
+    where: { id: order.id },
+    data: {
+      status: 'CONFIRMED',
+      confirmedAt: new Date(),
+      operatorId: ctx.userId,
+      totalQty,
+      totalAmountCents: totalAmount,
+    },
+  });
+}
+
+export async function cancelInboundOrder(orderId: string, ctx: OpCtx, executor?: any) {
+  if (executor) return cancelInboundTx(executor, orderId, ctx);
+  return prisma.$transaction((tx) => cancelInboundTx(tx, orderId, ctx), TX_OPTIONS);
+}
+
+/** 查一批单据号各自的当前状态（流水 bizNo → 单据 status） */
+async function docStatusMap(tx: any, orderNos: unknown[]): Promise<Map<string, string>> {
+  const nos = [...new Set(orderNos.filter(Boolean) as string[])];
+  const map = new Map<string, string>();
+  if (!nos.length) return map;
+  const [ins, outs] = await Promise.all([
+    tx.inboundOrder.findMany({ where: { orderNo: { in: nos } }, select: { orderNo: true, status: true } }),
+    tx.outboundOrder.findMany({ where: { orderNo: { in: nos } }, select: { orderNo: true, status: true } }),
+  ]);
+  for (const o of [...ins, ...outs]) map.set(o.orderNo, o.status);
+  return map;
+}
+
+/** 流水行去噪：去掉挂在本单和已作废单据上的行，剩下的才是"真实续接的历史" */
+async function validLedgerRows(tx: any, rows: any[], excludeOrderNo: string) {
+  const statuses = await docStatusMap(tx, rows.map((r) => r.bizNo));
+  return rows.filter((r) => r.bizNo !== excludeOrderNo && statuses.get(r.bizNo) !== 'CANCELLED');
+}
+
+async function cancelInboundTx(tx: any, orderId: string, ctx: OpCtx) {
+  const order = await tx.inboundOrder.findUnique({
+    where: { id: orderId },
+    include: { lines: { include: { product: true } } },
+  });
+  if (!order) throw notFound('入库单不存在');
+  if (order.status === 'CANCELLED') throw conflict('单据已作废，无需重复操作');
+
+  // 草稿直接作废，不涉及库存
+  if (order.status === 'DRAFT') {
+    return tx.inboundOrder.update({
+      where: { id: orderId },
+      data: { status: 'CANCELLED', cancelledAt: new Date(), operatorId: ctx.userId },
+    });
+  }
+
+  // ---------- 本单动了哪些机器：以流水为准（流水是唯一真相） ----------
+  // 旧实现按 SerialItem.inboundOrderNo 反查：机器归还入库后该字段会被新单覆盖，
+  // 老采购单撤销就会"漏掉"这台机器，作废单的流水净额不再为零。改成查本单的 IN 流水。
+  const forwardRows = await tx.stockLedger.findMany({
+    where: { bizNo: order.orderNo, direction: 'IN' },
+    select: { serialId: true },
+  });
+  const serialIds = [...new Set(forwardRows.map((r: any) => r.serialId).filter(Boolean) as string[])];
+  if (serialIds.length === 0) throw conflict('未找到该单入库的序列号，无法撤销');
+  const serials = await tx.serialItem.findMany({ where: { id: { in: serialIds } } });
+
+  // ---------- 通用防线：本单确认之后，这些机器还被别的"有效"单据动过吗？ ----------
+  // 旧逻辑靠"状态恰好没变"来判断，归还/退货类只能整体拒绝；
+  // 现在统一查流水，任何后续挂过非作废单据的机器都不允许撤销。
+  const laterRows = await tx.stockLedger.findMany({
+    where: {
+      serialId: { in: serialIds },
+      bizNo: { not: order.orderNo },
+      createdAt: { gte: order.confirmedAt ?? order.createdAt },
+    },
+    select: { serialId: true, bizNo: true },
+  });
+  const laterStatus = await docStatusMap(tx, laterRows.map((r: any) => r.bizNo));
+  for (const r of laterRows) {
+    if (laterStatus.get(r.bizNo) !== 'CANCELLED') {
+      const s = serials.find((x: any) => x.id === r.serialId);
+      throw conflict(
+        `序列号 ${s?.sn ?? r.serialId} 在本单之后还有有效业务（单据 ${r.bizNo}），不能撤销本单，请先作废后续单据`,
+      );
+    }
+  }
+
+  // 机器当前归属必须还挂着本单（防止本单之后有草稿在途、或数据被外部改过）
+  for (const s of serials) {
+    if (s.inboundOrderNo !== order.orderNo) {
+      throw conflict(`序列号 ${s.sn} 已续接到新的入库单（${s.inboundOrderNo ?? '无'}），不能撤销本单`);
+    }
+    if (order.type === 'PURCHASE' && (s.status !== 'IN_STOCK' || s.outboundOrderNo)) {
+      throw conflict(
+        `序列号 ${s.sn} 已发生后续业务（状态：${statusLabel(s.status)}），不能撤销本单，请先冲销后续单据`,
+      );
+    }
+    if (order.type !== 'PURCHASE' && s.status !== 'IN_STOCK') {
+      throw conflict(
+        `序列号 ${s.sn} 当前状态为「${statusLabel(s.status)}」，本单之后的账已续接下去，不能撤销本单`,
+      );
+    }
+  }
+
+  // ---------- 反向流水 + 回滚余额 ----------
+  const reverseRows: any[] = [];
+  const balanceDelta = new Map<string, number>();
+  for (const s of serials) {
+    // 冲哪笔记哪笔：用本单当初 IN 流水的口径（商品/仓库）反向，作废净额才严格归零
+    const src = await tx.stockLedger.findFirst({
+      where: { bizNo: order.orderNo, serialId: s.id, direction: 'IN' },
+      select: { productId: true, warehouseId: true },
+    });
+    const productId = src?.productId ?? s.productId;
+    const wh = src?.warehouseId ?? order.warehouseId;
+    reverseRows.push({
+      productId,
+      warehouseId: wh,
       locationId: s.locationId,
       qty: -1,
       direction: 'OUT',
@@ -269,35 +369,72 @@ export async function cancelInboundOrder(orderId: string, ctx: OpCtx) {
       bizNo: order.orderNo,
       serialId: s.id,
       operatorId: ctx.userId,
-      remark: '撤销入库确认',
-    }));
-    await tx.stockLedger.createMany({ data: reverseRows });
+      remark: order.type === 'PURCHASE' ? '撤销入库确认' : `撤销${INBOUND_TYPES[order.type]?.label ?? '入库'}`,
+    });
+    const key = `${productId}::${wh}`;
+    balanceDelta.set(key, (balanceDelta.get(key) ?? 0) + 1);
+  }
+  await tx.stockLedger.createMany({ data: reverseRows });
+  for (const [key, qty] of balanceDelta) {
+    const [productId, wh] = key.split('::');
+    await bumpBalance(tx, productId, wh, -qty);
+  }
 
-    // 回滚余额
-    const byProduct = new Map<string, { qty: number; wh: string }>();
+  // ---------- 机器归位 ----------
+  if (order.type === 'PURCHASE') {
+    // 采购撤销 = 档案作废（VOIDED），不再物理删除：
+    // SN 继续占用保证全局唯一，流水的 serialId 引用保留，重扫 /serial/:sn 仍是完整生命周期。
+    await tx.serialItem.updateMany({
+      where: { id: { in: serialIds } },
+      data: { status: 'VOIDED', warehouseId: null, locationId: null },
+    });
+  } else {
+    // 归还/退货撤销 = 回放流水，把机器恢复成"归还前"的状态（借出/已售/维修 + 原出库单号）
     for (const s of serials) {
-      const wh = s.warehouseId ?? order.warehouseId;
-      const key = `${s.productId}::${wh}`;
-      const cur = byProduct.get(key) ?? { qty: 0, wh };
-      cur.qty += 1;
-      byProduct.set(key, cur);
-    }
-    for (const [key, v] of byProduct) {
-      await bumpBalance(tx, key.split('::')[0], v.wh, -v.qty);
-    }
+      const rows = await tx.stockLedger.findMany({
+        where: { serialId: s.id },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      });
+      const history = await validLedgerRows(tx, rows, order.orderNo);
 
-    // 先解除流水的序列号引用（对应 schema 里的 onDelete: SetNull，这里显式兜底）
-    await tx.stockLedger.updateMany({
-      where: { bizNo: order.orderNo, serialId: { in: serials.map((s) => s.id) } },
-      data: { serialId: null },
-    });
-    await tx.serialItem.deleteMany({ where: { inboundOrderNo: order.orderNo } });
+      const priorOut = [...history].reverse().find((r: any) => r.direction === 'OUT' && r.bizType !== 'TRANSFER_OUT');
+      if (!priorOut) {
+        throw conflict(`序列号 ${s.sn} 无法确定归还前的状态（流水里没有有效的出库记录），请改用反向出库单冲销`);
+      }
+      const priorOrder = await tx.outboundOrder.findUnique({
+        where: { orderNo: priorOut.bizNo },
+        select: { type: true, warehouseId: true },
+      });
+      const priorStatus = OUTBOUND_TYPES[priorOrder?.type ?? 'SALE']?.serialStatus ?? 'SOLD';
 
-    return tx.inboundOrder.update({
-      where: { id: orderId },
-      data: { status: 'CANCELLED', cancelledAt: new Date(), operatorId: ctx.userId },
-    });
-  }, TX_OPTIONS);
+      // 归还前挂在哪个入库单：该出库之前的最后一笔有效入库流水
+      const priorIn = [...history]
+        .reverse()
+        .find((r: any) => r.direction === 'IN' && r.bizType !== 'TRANSFER_IN' && r.createdAt <= priorOut.createdAt);
+
+      const restoredLoc = priorOut.locationId
+        ? await tx.location.findUnique({ where: { id: priorOut.locationId }, select: { id: true } })
+        : null;
+
+      await tx.serialItem.update({
+        where: { id: s.id },
+        data: {
+          status: priorStatus,
+          warehouseId: priorOut.warehouseId ?? priorOrder?.warehouseId ?? null,
+          locationId: restoredLoc?.id ?? null,
+          inboundOrderNo: priorIn?.bizNo ?? null,
+          inboundAt: priorIn?.occurredAt ?? null,
+          outboundOrderNo: priorOut.bizNo,
+          outboundAt: priorOut.occurredAt ?? priorOut.createdAt,
+        },
+      });
+    }
+  }
+
+  return tx.inboundOrder.update({
+    where: { id: orderId },
+    data: { status: 'CANCELLED', cancelledAt: new Date(), operatorId: ctx.userId },
+  });
 }
 
 // ============================================================================
@@ -425,6 +562,9 @@ export async function confirmOutboundOrder(orderId: string, ctx: OpCtx) {
             serialId: s.id,
             operatorId: ctx.userId,
             remark: `${meta.label}（转入）`,
+            // 配对的出/入两腿必须记同一个业务时间：补录历史调拨时，
+            // 少了这行转入腿会默认落在"今天"，一出一进跨两天，流水重放就串了
+            occurredAt,
           });
         }
         totalQty += 1;
@@ -468,12 +608,25 @@ export async function cancelOutboundOrder(orderId: string, ctx: OpCtx) {
     const meta = OUTBOUND_TYPES[order.type];
     if (!meta) throw badRequest(`未知的出库类型：${order.type}`);
 
-    const serials = await tx.serialItem.findMany({ where: { outboundOrderNo: order.orderNo } });
-    if (serials.length === 0) throw conflict('未找到该单出库的序列号，无法撤销');
+    // 本单动了哪些机器：以流水为准。旧实现按 SerialItem.outboundOrderNo 反查，
+    // 一退货/归还该字段就被清空 —— 多台单里"已归还"的那台会漏出冲销范围，
+    // 作废单的流水净额不再为零（不变量 C 的洞）。
+    const forwardRows = await tx.stockLedger.findMany({
+      where: { bizNo: order.orderNo, direction: 'OUT' },
+      select: { serialId: true },
+    });
+    const serialIds = [...new Set(forwardRows.map((r: any) => r.serialId).filter(Boolean) as string[])];
+    if (serialIds.length === 0) throw conflict('未找到该单出库的序列号，无法撤销');
+    const serials = await tx.serialItem.findMany({ where: { id: { in: serialIds } } });
 
     // 安全校验：这些机器必须还停在本单造成的状态上，不能被别的单据动过
     const expectStatus = order.type === 'TRANSFER' ? 'IN_STOCK' : (meta.serialStatus ?? 'SOLD');
     for (const s of serials) {
+      if (s.outboundOrderNo !== order.orderNo) {
+        throw conflict(
+          `序列号 ${s.sn} 之后已续接新单据（${s.outboundOrderNo ?? '已归还入库'}），不能撤销本单，请先作废后续单据`,
+        );
+      }
       if (s.status !== expectStatus) {
         throw conflict(
           `序列号 ${s.sn} 状态已变更为「${statusLabel(s.status)}」，说明已发生后续业务，不能撤销本单`,
@@ -564,7 +717,10 @@ export async function cancelOutboundOrder(orderId: string, ctx: OpCtx) {
 }
 
 // ============================================================================
-//  对账：用流水重算余额，与余额表比对
+//  对账：两套口径互验
+//  A. 流水重算 == 余额表（账内自洽）
+//  G. 余额表 == 在库序列号计数（账实相符 —— 单件状态和数量口径不许分裂，
+//     历史上入库不校验 SN 归属、归还撤销缺防线，都只会分裂这套而不分裂那套）
 // ============================================================================
 
 export async function verifyBalances() {
@@ -613,6 +769,56 @@ export async function verifyBalances() {
       ledgerQty: qty,
       diff: -qty,
     });
+  }
+
+  // ---------- G. 余额表 vs 在库序列号计数（账实相符） ----------
+  // 用一条 SQL 把两边全量对齐比对：数量对不上，说明某个业务把「流水口径」
+  // 和「单件状态口径」拧开了（比如归还入库时机器挂的商品和明细行不一致）。
+  const serialRows: { productId: string; warehouseId: string; cnt: bigint }[] = await prisma.$queryRawUnsafe(
+    `SELECT productId, warehouseId, COUNT(*) AS cnt FROM SerialItem
+      WHERE status = 'IN_STOCK' AND warehouseId IS NOT NULL
+      GROUP BY productId, warehouseId`,
+  );
+  const balRows: { productId: string; warehouseId: string; qty: number }[] = await prisma.$queryRawUnsafe(
+    `SELECT productId, warehouseId, qty FROM StockBalance WHERE qty != 0`,
+  );
+  const serialMap = new Map<string, number>();
+  for (const r of serialRows) serialMap.set(`${r.productId}::${r.warehouseId}`, Number(r.cnt));
+  const balMap = new Map<string, number>();
+  for (const r of balRows) balMap.set(`${r.productId}::${r.warehouseId}`, r.qty);
+
+  for (const [key, serialCnt] of serialMap) {
+    const balQty = balMap.get(key) ?? 0;
+    if (balQty !== serialCnt) {
+      const [productId, warehouseId] = key.split('::');
+      const product = await prisma.product.findUnique({ where: { id: productId }, select: { sku: true, name: true } });
+      const warehouse = await prisma.warehouse.findUnique({ where: { id: warehouseId }, select: { name: true } });
+      issues.push({
+        type: 'SERIAL_MISMATCH',
+        sku: product?.sku ?? productId,
+        productName: product?.name ?? '',
+        warehouse: warehouse?.name ?? warehouseId,
+        balanceQty: balQty,
+        serialQty: serialCnt,
+        diff: balQty - serialCnt,
+      });
+    }
+  }
+  for (const [key, balQty] of balMap) {
+    if (!serialMap.has(key)) {
+      const [productId, warehouseId] = key.split('::');
+      const product = await prisma.product.findUnique({ where: { id: productId }, select: { sku: true, name: true } });
+      const warehouse = await prisma.warehouse.findUnique({ where: { id: warehouseId }, select: { name: true } });
+      issues.push({
+        type: 'SERIAL_MISMATCH',
+        sku: product?.sku ?? productId,
+        productName: product?.name ?? '',
+        warehouse: warehouse?.name ?? warehouseId,
+        balanceQty: balQty,
+        serialQty: 0,
+        diff: balQty,
+      });
+    }
   }
 
   return { ok: issues.length === 0, checked: balances.length, issues };

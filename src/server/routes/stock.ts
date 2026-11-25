@@ -10,6 +10,9 @@ import { verifyBalances } from '../services/stock.js';
 import { parseSnList } from '../services/stock.js';
 import { SERIAL_STATUS, OUT_ON_LOAN_STATUS } from '../../shared/constants.js';
 
+/** 下拉选项一次最多带多少个商品；超过就标记 productsTruncated，让前端提示改用搜索 */
+const PRODUCTS_OPTIONS_LIMIT = 5000;
+
 export default async function stockRoutes(app: FastifyInstance) {
   /** 按 商品 × 仓库 汇总的库存 */
   app.get('/summary', { preHandler: requirePermission('stock:read') }, async (req) => {
@@ -69,6 +72,9 @@ export default async function stockRoutes(app: FastifyInstance) {
       ];
     }
     if (q.status && q.status !== 'ALL') where.status = q.status;
+    // VOIDED（撤销采购入库留下的作废档案）默认不出现在库存明细里：
+    // 它既不在库也不在外，只是"这台 SN 存在过"的痕迹；要看历史用 /serial/:sn 生命周期。
+    else where.status = { not: 'VOIDED' };
     if (q.warehouseId) where.warehouseId = q.warehouseId;
     if (q.productId) where.productId = q.productId;
     if (q.locationId) where.locationId = q.locationId;
@@ -514,12 +520,20 @@ export async function optionRoutes(app: FastifyInstance) {
       prisma.product.findMany({
         where: { active: true },
         orderBy: { createdAt: 'desc' },
-        take: 3000,
+        take: PRODUCTS_OPTIONS_LIMIT + 1,
         select: { id: true, sku: true, name: true, brand: true, model: true, costCents: true, priceCents: true },
       }),
     ]);
 
-    return { warehouses, partners, products };
+    // 超过上限必须说出来，不能静默截断 —— 下拉框缺项比报错更难查
+    const productsTruncated = products.length > PRODUCTS_OPTIONS_LIMIT;
+    return {
+      warehouses,
+      partners,
+      products: productsTruncated ? products.slice(0, PRODUCTS_OPTIONS_LIMIT) : products,
+      productsTotal: await prisma.product.count({ where: { active: true } }),
+      productsTruncated,
+    };
   });
 
 }

@@ -4,7 +4,7 @@ import { prisma } from '../db.js';
 import { badRequest, conflict, notFound, nextOrderNo, pageParams, paged, parse } from '../lib/http.js';
 import { currentUser, requirePermission } from '../lib/auth.js';
 import { writeAudit } from '../lib/audit.js';
-import { cancelInboundOrder, confirmInboundOrder, parseSnList } from '../services/stock.js';
+import { cancelInboundOrder, confirmInboundOrder, parseSnList, TX_OPTIONS } from '../services/stock.js';
 import { findOrCreateProduct } from '../lib/sku.js';
 import { parsePastedRow } from '../../shared/pastedRow.js';
 import { INBOUND_TYPES, SERIAL_STATUS } from '../../shared/constants.js';
@@ -35,10 +35,10 @@ function normalizeLines(lines: z.infer<typeof lineSchema>[], type: string) {
   let totalQty = 0;
   let totalAmount = 0;
 
-  const rows = lines.map((line) => {
+  const rows = lines.map((line, idx) => {
     const sns = parseSnList(line.snList);
     if (meta?.requireSn && sns.length !== line.qty) {
-      throw badRequest(`第 ${lines.indexOf(line) + 1} 行：数量 ${line.qty} 与序列号个数 ${sns.length} 不一致`);
+      throw badRequest(`第 ${idx + 1} 行：数量 ${line.qty} 与序列号个数 ${sns.length} 不一致`);
     }
     for (const sn of sns) {
       if (seen.has(sn)) throw badRequest(`序列号 ${sn} 在单据中重复`);
@@ -226,9 +226,9 @@ export default async function inboundRoutes(app: FastifyInstance) {
     if (!location) throw badRequest('库位不存在');
     if (location.warehouseId !== body.warehouseId) throw badRequest('库位不属于所选仓库');
 
-    // 先查序列号，避免建了单才发现重复
+    // 先查序列号，避免建了单才发现重复；VOIDED 档案（采购单被撤销）允许重新采购建档
     const existed = await prisma.serialItem.findUnique({ where: { sn } });
-    if (existed) {
+    if (existed && existed.status !== 'VOIDED') {
       throw conflict(`序列号 ${sn} 已经在系统里（当前状态：${SERIAL_STATUS[existed.status]?.label ?? existed.status}）`);
     }
 
@@ -238,49 +238,40 @@ export default async function inboundRoutes(app: FastifyInstance) {
     // 入库人写进备注，单据列表和详情里都能直接看到
     const remarkText = [handler ? `入库人：${handler}` : '', remark].filter(Boolean).join('；');
 
-    let order: any = null;
-    try {
-      order = await prisma.$transaction(async (tx) => {
-        const orderNo = await nextOrderNo(tx as any, 'RK');
-        return tx.inboundOrder.create({
-          data: {
-            orderNo,
-            type: 'PURCHASE',
-            status: 'DRAFT',
-            warehouseId: body.warehouseId,
-            locationId: body.locationId,
-            bizDate,
-            remark: remarkText || null,
-            extra: JSON.stringify({ source: 'excel-paste', handler, raw: parsed.raw }),
-            operatorId: user.id,
-            totalQty: 1,
-            totalAmountCents: product.costCents,
-            lines: {
-              create: [
-                {
-                  productId: product.id,
-                  qty: 1,
-                  unitCostCents: product.costCents,
-                  snList: JSON.stringify([sn]),
-                  // 备注写到行上，确认入库时会带到这台机器的记录里
-                  remark: remarkText || null,
-                },
-              ],
-            },
+    // 建草稿 + 确认放进同一个事务：中途任何一步失败整体回滚，
+    // 不会留下"失败还要手动补救"的草稿垃圾（进程挂在半路也不怕）。
+    const order = await prisma.$transaction(async (tx) => {
+      const orderNo = await nextOrderNo(tx as any, 'RK');
+      const draft = await tx.inboundOrder.create({
+        data: {
+          orderNo,
+          type: 'PURCHASE',
+          status: 'DRAFT',
+          warehouseId: body.warehouseId,
+          locationId: body.locationId,
+          bizDate,
+          remark: remarkText || null,
+          extra: JSON.stringify({ source: 'excel-paste', handler, raw: parsed.raw }),
+          operatorId: user.id,
+          totalQty: 1,
+          totalAmountCents: product.costCents,
+          lines: {
+            create: [
+              {
+                productId: product.id,
+                qty: 1,
+                unitCostCents: product.costCents,
+                snList: JSON.stringify([sn]),
+                // 备注写到行上，确认入库时会带到这台机器的记录里
+                remark: remarkText || null,
+              },
+            ],
           },
-        });
+        },
       });
-
-      await confirmInboundOrder(order.id, { userId: user.id, username: user.username });
-    } catch (err) {
-      // 失败就撤销草稿；如果是这次自动建的型号，且没留下任何数据，一并删掉
-      if (order) await cancelInboundOrder(order.id, { userId: user.id, username: user.username }).catch(() => undefined);
-      if (created) {
-        const used = await prisma.serialItem.count({ where: { productId: product.id } });
-        if (used === 0) await prisma.product.delete({ where: { id: product.id } }).catch(() => undefined);
-      }
-      throw err;
-    }
+      await confirmInboundOrder(draft.id, { userId: user.id, username: user.username }, tx);
+      return draft;
+    }, TX_OPTIONS);
 
     await writeAudit(req, {
       action: 'INBOUND_QUICK',

@@ -184,6 +184,7 @@ export default async function loanRoutes(app: FastifyInstance) {
     });
 
     return {
+      orderId: draft.id,
       orderNo: draft.orderNo,
       sn: serial.sn,
       inboundType,
