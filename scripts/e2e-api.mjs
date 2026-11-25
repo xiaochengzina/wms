@@ -489,6 +489,45 @@ async function main() {
   // 恢复成默认的保留份数，别把演示环境改乱
   await call('/system/backup-settings', 'PUT', { enabled: true, intervalHours: 24, keep: 30 });
 
+  // ---------------------------------------------------------------- 历史记录筛选与导出
+  const countAll = (await call('/history?pageSize=1')).data?.total ?? 0;
+  const countValid = (await call('/history?status=VALID&pageSize=1')).data?.total ?? 0;
+  const countCancelled = (await call('/history?status=CANCELLED&pageSize=1')).data?.total ?? 0;
+
+  check('排除已作废的条数 ≤ 全部', countValid <= countAll, `${countValid} / ${countAll}`);
+  check(
+    '有效 + 已作废 = 全部',
+    countValid + countCancelled === countAll,
+    `${countValid} + ${countCancelled} = ${countValid + countCancelled}，全部 ${countAll}`,
+  );
+
+  const countIn = (await call('/history?direction=IN&status=VALID&pageSize=1')).data?.total ?? 0;
+  check('只看入库 + 排除作废 能过滤', countIn <= countValid, `${countIn} / ${countValid}`);
+
+  // 导出（二进制，不能走 call）
+  async function fetchFile(path) {
+    const res = await fetch(BASE + path, { headers: cookie ? { Cookie: cookie } : {} });
+    const buf = Buffer.from(await res.arrayBuffer());
+    return { status: res.status, type: res.headers.get('content-type') ?? '', rows: res.headers.get('x-total-rows'), buf };
+  }
+
+  const xlsx = await fetchFile('/history/export.xlsx?status=VALID');
+  check('导出 Excel 返回 200', xlsx.status === 200, String(xlsx.status));
+  check('Excel 的 MIME 正确', xlsx.type.includes('spreadsheetml.sheet'), xlsx.type);
+  check('Excel 文件是 zip（PK 头）', xlsx.buf[0] === 0x50 && xlsx.buf[1] === 0x4b, `${xlsx.buf[0]},${xlsx.buf[1]}`);
+  check('导出条数与筛选一致', Number(xlsx.rows) === countValid, `导出 ${xlsx.rows}，列表 ${countValid}`);
+  check('Excel 文件非空', xlsx.buf.length > 2000, `${xlsx.buf.length} 字节`);
+
+  const csv = await fetchFile('/history/export?status=CANCELLED');
+  const csvText = csv.buf.toString('utf8');
+  check('导出 CSV 返回 200', csv.status === 200, String(csv.status));
+  check('CSV 带 UTF-8 BOM', csvText.charCodeAt(0) === 0xfeff, String(csvText.charCodeAt(0)));
+  check('CSV 表头完整', csvText.includes('时间,方向,单号,类型,状态'), csvText.slice(1, 40));
+  check('CSV 条数与筛选一致', Number(csv.rows) === countCancelled, `导出 ${csv.rows}，列表 ${countCancelled}`);
+
+  const movesXlsx = await fetchFile('/history/moves/export.xlsx');
+  check('库位移动也能导出 Excel', movesXlsx.status === 200 && movesXlsx.buf[0] === 0x50, String(movesXlsx.status));
+
   // ---------------------------------------------------------------- 权限
   const noAuth = await fetch(`${BASE}/products`);
   check('未登录访问被拒绝', noAuth.status === 401);

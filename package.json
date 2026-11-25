@@ -48,6 +48,7 @@
     "react-dom": "^19.0.0",
     "react-router-dom": "^6.30.6",
     "selfsigned": "^5.5.0",
+    "write-excel-file": "^4.1.1",
     "zod": "^3.25.76"
   },
   "devDependencies": {
