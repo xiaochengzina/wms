@@ -236,6 +236,13 @@ async function main() {
   const qs = quickSerial.data?.items?.[0];
   check('序列号已建档且在库', qs?.status === 'IN_STOCK');
   check('序列号记录的业务日期', qs?.inboundAt?.slice(0, 10) === '2026-11-20', qs?.inboundAt);
+  // 备注必须落在机器本身上（原来只写到单据，库位查询里看不到）
+  check(
+    '备注写到序列号记录上',
+    typeof qs?.remark === 'string' && qs.remark.includes('来自Excel'),
+    JSON.stringify(qs?.remark),
+  );
+  check('备注里带入库人', typeof qs?.remark === 'string' && qs.remark.includes('张三'), JSON.stringify(qs?.remark));
 
   const quickAgain = await call('/inbound/quick', 'POST', { raw: rawRow, warehouseId, locationId });
   check('同一序列号不能重复粘贴入库', expectFail(quickAgain, '已经在系统里'), JSON.stringify(quickAgain.data));

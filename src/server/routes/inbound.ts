@@ -262,6 +262,8 @@ export default async function inboundRoutes(app: FastifyInstance) {
                   qty: 1,
                   unitCostCents: product.costCents,
                   snList: JSON.stringify([sn]),
+                  // 备注写到行上，确认入库时会带到这台机器的记录里
+                  remark: remarkText || null,
                 },
               ],
             },

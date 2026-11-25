@@ -166,6 +166,8 @@ export async function confirmInboundOrder(orderId: string, ctx: OpCtx) {
               outboundOrderNo: null,
               outboundAt: null,
               costCents: line.unitCostCents || existing.costCents,
+              // 备注跟着机器走（行备注优先，其次单据备注），别只留在单据上
+              remark: line.remark ?? order.remark ?? existing.remark,
             },
           });
           serialId = updated.id;
@@ -180,6 +182,8 @@ export async function confirmInboundOrder(orderId: string, ctx: OpCtx) {
               costCents: line.unitCostCents,
               inboundOrderNo: order.orderNo,
               inboundAt: occurredAt,
+              // 备注要落到每台机器上，否则库位查询/序列号里看不到（原来这里漏了）
+              remark: line.remark ?? order.remark ?? null,
             },
           });
           serialId = created.id;
