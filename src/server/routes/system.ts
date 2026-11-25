@@ -56,6 +56,31 @@ export default async function systemRoutes(app: FastifyInstance) {
     return result;
   });
 
+  /**
+   * 本机备份端点：只允许回环地址调用，无需登录（托盘程序用这条路）。
+   * 与 /shutdown 同样的设计 —— 复用运行中服务的数据库连接做一致性快照，
+   * 比另起一个 node 脚本更可靠（不额外开库、不受并发写锁影响）。
+   */
+  app.post('/backups/run-local', async (req, reply) => {
+    const ip = (req.ip ?? '').replace('::ffff:', '');
+    const loopback = ip === '127.0.0.1' || ip === '::1' || ip === 'localhost';
+    if (!loopback) {
+      return reply.code(403).send({ message: '本机备份端点仅允许本机调用' });
+    }
+    try {
+      const result = await createBackup('manual');
+      await writeAudit(req, {
+        action: 'BACKUP_RUN',
+        targetType: 'Backup',
+        targetId: result.name,
+        detail: { size: result.size, removed: result.removed, via: 'tray' },
+      });
+      return result;
+    } catch (err: any) {
+      return reply.code(500).send({ message: `备份失败：${err?.message ?? err}` });
+    }
+  });
+
   app.get('/backups/:name/download', { preHandler: requirePermission('setting:write') }, async (req, reply) => {
     const { name } = req.params as { name: string };
     let full: string;

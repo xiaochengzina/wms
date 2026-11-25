@@ -41,9 +41,7 @@ const INCLUDE = [
   'vite.config.ts',
   '.env.example',
   'README.md',
-  'start-hidden.vbs',
   'WMS-Tray.exe',
-  '停止服务.bat',
 ];
 
 const SKIP_INSIDE = new Set(['node_modules', '.git', 'data', 'backups', '.artifacts', 'release', '.env']);
@@ -194,10 +192,11 @@ ${'='.repeat(46)}
 【一、开始用（三步）】
   1. 把整个文件夹解压到比如 D:\\WMS
      （路径建议用英文，别放桌面或压缩包里直接双击）
-  2. 双击 start.bat
-  3. 窗口里会显示访问地址，浏览器打开：
-       本机访问   http://localhost
-       局域网访问 http://192.168.x.x
+  2. 双击 WMS-Tray.exe —— 任务栏右下角出现一个小图标，服务已在后台跑起来了。
+     **以后所有操作都在这个图标上完成，不需要任何命令行。**
+  3. 右键图标 →「打开系统」，或浏览器打开：
+        本机访问   http://localhost
+        局域网访问 http://192.168.x.x
      手机扫码头：https://192.168.x.x（首次提示证书不受信任，点「继续访问」）
 
   默认账号 admin / 123456，登录后请立刻在右上角改密码。
@@ -206,14 +205,23 @@ ${'='.repeat(46)}
   用管理员 PowerShell 运行：scripts\\open-firewall.ps1
   （放行 80 和 443 端口，只需做一次）
 
-【三、启动后没有窗口？】
-  双击 WMS-Tray.exe：任务栏右下角出现一个小图标，没有黑窗口。
-  （这个 exe 是"窗口子系统"程序，Windows 不会给它分配控制台，
-    所以从机制上就不可能出现黑框；用 vbs/powershell 方案则偶尔会闪一下。）
-  右键这个图标可以：打开系统 / 查看日志 / 重启服务 / 停止服务 /
-  立即备份数据 / 开机自动启动 / 退出。
-  双击图标直接打开系统；服务启停、备份完成都会有气泡提示。
-  出问题时右键「查看运行日志」，或看 logs\\server.log。
+【三、托盘图标右键菜单（这就是全部日常管理）】
+  打开系统（浏览器）      —— 或双击图标
+  查看运行日志            —— 服务输出都写到 logs\\server.log
+  打开备份目录
+  ────────────
+  启动服务                —— 服务停了时点这里
+  重启服务
+  停止服务                —— 会先让数据落盘再退出（优雅关闭）
+  立即备份数据
+  ────────────
+  ✓ 开机自动启动          —— 勾上后开机自动出现托盘图标
+  ────────────
+  退出（停止服务）
+
+  菜单项会随服务状态自动变灰/可点：在跑时"启动"变灰，停了时"停止/重启/备份"变灰。
+  启停、备份完成都有气泡提示。这个 exe 是"窗口子系统"程序，Windows 不给它分配控制台，
+  所以从机制上不会出现黑框。
 
 【四、开机自动启动】
   两种方式，效果一样（都会拉起托盘图标）：
@@ -230,10 +238,7 @@ ${'='.repeat(46)}
 
 【七、这个包里有什么】
   runtime\\node.exe        这就是 Node 运行时（88MB），系统里不用装
-  WMS-Tray.exe             双击它启动（右下角出现托盘图标，无窗口）
-  start-hidden.vbs         只启动后台服务，不带托盘图标
-  start.bat                看得见窗口的启动方式（排查问题用）
-  停止服务.bat              停止后台服务
+  WMS-Tray.exe             唯一入口：双击启动，右键管理一切
   node_modules\\           运行依赖（已删掉前端构建用的包）
   dist\\web\\               已经构建好的网页
   data\\wms.db              数据库（已建好表和管理员账号）
@@ -301,8 +306,11 @@ ${WITH_DEPS ? '    npm run setup' : '    npm install\n    npm run build\n    npm
 `;
 fs.writeFileSync(path.join(STAGE, '安装说明.txt'), readme, 'utf8');
 
-// 启动脚本：绿色版和源码版共用同一个（内部会自动找 runtime\node.exe）
-fs.copyFileSync(path.join(ROOT, 'start.bat'), path.join(STAGE, 'start.bat'));
+// 源码版/含依赖版：附 start.bat 供命令行启动（这类包本来就是给会用命令行的人）。
+// 绿色版：只留 WMS-Tray.exe 一个入口，不放任何启动脚本 —— 一切交给托盘。
+if (!GREEN) {
+  fs.copyFileSync(path.join(ROOT, 'start.bat'), path.join(STAGE, 'start.bat'));
+}
 
 // ---------------------------------------------------------------- 压缩
 console.log('  压缩中（绿色版比较慢，请稍等）…');
