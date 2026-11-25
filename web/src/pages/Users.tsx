@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import PageHeader from '../components/PageHeader';
 import {
   App as AntApp, Button, Card, Col, Form, Input, Modal, Row, Select, Space, Switch, Table, Tag, Typography,
 } from 'antd';
@@ -67,12 +68,14 @@ export default function Users() {
 
   return (
     <div>
-      <div style={{ marginBottom: 12 }}>
-        <Typography.Title level={4} style={{ margin: 0 }}>
-          账号管理
-        </Typography.Title>
-        <Typography.Text type="secondary">给仓管、销售分别建账号，权限会自动按角色收窄</Typography.Text>
-      </div>
+      <PageHeader
+        title="账号管理"
+        desc={
+          <span>
+            给仓管、销售分别建账号，权限会自动按角色收窄
+          </span>
+        }
+      />
 
       <Card
         size="small"

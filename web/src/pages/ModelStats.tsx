@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import PageHeader from '../components/PageHeader';
 import { Card, Col, Dropdown, Empty, Row, Segmented, Space, Statistic, Switch, Table, Tag, Typography, App as AntApp } from 'antd';
 import {
   BarChartOutlined,
@@ -181,14 +182,14 @@ export default function ModelStats() {
 
   return (
     <div>
-      <div style={{ marginBottom: 14 }}>
-        <Typography.Title level={4} style={{ margin: 0 }}>
-          在库机型统计
-        </Typography.Title>
-        <Typography.Text type="secondary">
-          按「型号 + CPU + 显卡」细分统计现在库里有哪几种配置、各多少台；可再按内存、硬盘拆细。此页只做统计，不提供操作。
-        </Typography.Text>
-      </div>
+      <PageHeader
+        title="在库机型统计"
+        desc={
+          <span>
+            按「型号 + CPU + 显卡」细分统计现在库里有哪几种配置、各多少台；可再按内存、硬盘拆细。此页只做统计，不提供操作。
+          </span>
+        }
+      />
 
       <Row gutter={[12, 12]} style={{ marginBottom: 14 }}>
         <Col xs={12} md={6}>

@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import PageHeader from '../components/PageHeader';
 import {
   App as AntApp, Button, Card, DatePicker, Dropdown, Input, Select, Space, Table, Tabs, Tag, Tooltip, Typography,
 } from 'antd';
@@ -471,14 +472,14 @@ function MoveTab() {
 export default function History() {
   return (
     <div>
-      <div style={{ marginBottom: 12 }}>
-        <Typography.Title level={4} style={{ margin: 0 }}>
-          历史记录
-        </Typography.Title>
-        <Typography.Text type="secondary">
-          每一次入出库和库位移动都在这里，可按单号、SN、型号、日期、状态查；筛选完点「导出」可以拿 Excel 打开
-        </Typography.Text>
-      </div>
+      <PageHeader
+        title="历史记录"
+        desc={
+          <span>
+            每一次入出库和库位移动都在这里，可按单号、SN、型号、日期、状态查；筛选完点「导出」可以拿 Excel 打开
+          </span>
+        }
+      />
       <Tabs
         items={[
           { key: 'flows', label: '出入库记录', children: <HistoryTab /> },

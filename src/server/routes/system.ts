@@ -14,11 +14,15 @@ import {
   saveBackupSettings,
 } from '../services/backup.js';
 import { getAutostartStatus, setAutostart } from '../services/autostart.js';
+import { readHealth } from '../services/maintenance.js';
+import { APP_VERSION } from '../version.js';
 
 /**
- * 系统设置：自动备份 + 开机自启。
+ * 系统设置：自动备份 + 开机自启 + 体检报告。
  * 都是运维动作，权限收紧到 setting:write（管理员/主管）。
  */
+const STARTED_AT = Date.now();
+
 export default async function systemRoutes(app: FastifyInstance) {
   // ---------------------------------------------------------------- 备份
 
@@ -80,6 +84,12 @@ export default async function systemRoutes(app: FastifyInstance) {
   // ---------------------------------------------------------------- 开机自启
 
   app.get('/autostart', { preHandler: requirePermission('setting:write') }, async () => getAutostartStatus());
+
+  /** 系统体检报告（例行维护的最近一次结果） */
+  app.get('/health-report', { preHandler: requirePermission('setting:write') }, async () => {
+    const health = await readHealth();
+    return { version: APP_VERSION, startedAt: new Date(STARTED_AT).toISOString(), uptimeMin: Math.round((Date.now() - STARTED_AT) / 60000), health };
+  });
 
   app.post('/autostart', { preHandler: requirePermission('setting:write') }, async (req) => {
     const body = parse(z.object({ enable: z.boolean() }), req.body);

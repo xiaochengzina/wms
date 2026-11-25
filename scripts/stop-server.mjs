@@ -75,7 +75,25 @@ if (!pid) {
   process.exit(0);
 }
 
-// ---------------------------------------------------------------- 3. 结束
+// ---------------------------------------------------------------- 1. 先尝试优雅关闭（本机端点，数据落盘）
+try {
+  const res = await fetch(`http://127.0.0.1:${readPort()}/api/system/shutdown`, { method: 'POST' });
+  if (res.ok) {
+    // 等它自己退出（最多 10 秒）
+    for (let i = 0; i < 40; i++) {
+      await new Promise((r) => setTimeout(r, 250));
+      if (!isAlive(pid)) {
+        fs.rmSync(PID_FILE, { force: true });
+        console.log(`已优雅停止服务（PID ${pid}），数据已落盘。`);
+        process.exit(0);
+      }
+    }
+  }
+} catch {
+  // 端点不可用（旧版本服务），走强杀
+}
+
+// ---------------------------------------------------------------- 2. 兜底：强制结束
 try {
   killTree(pid);
   fs.rmSync(PID_FILE, { force: true });

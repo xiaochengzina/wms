@@ -290,6 +290,7 @@ export default async function inboundRoutes(app: FastifyInstance) {
     });
 
     return {
+      orderId: order.id,
       orderNo: order.orderNo,
       sn,
       model,

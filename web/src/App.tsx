@@ -25,6 +25,7 @@ import { useAuth } from './auth';
 import { api } from './api';
 import { useIsMobile } from './hooks/useIsMobile';
 import { useVersion } from './version';
+import ErrorBoundary from './components/ErrorBoundary';
 import Login from './pages/Login';
 import Screen from './pages/Screen';
 import Inbound from './pages/Inbound';
@@ -249,7 +250,8 @@ function Shell() {
         </Header>
 
         <Content style={{ padding: isMobile ? 10 : 18, overflow: 'auto' }}>
-          <Routes>
+          <ErrorBoundary>
+            <Routes>
             <Route path="/" element={<Navigate to="/screen" replace />} />
             <Route path="/screen" element={<Screen />} />
             <Route path="/inbound" element={<Inbound />} />
@@ -267,6 +269,7 @@ function Shell() {
               element={<Result status="404" title="页面不存在" extra={<Button onClick={() => navigate('/screen')}>返回大屏</Button>} />}
             />
           </Routes>
+          </ErrorBoundary>
         </Content>
       </Layout>
 

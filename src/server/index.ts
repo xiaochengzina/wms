@@ -1,8 +1,9 @@
-import Fastify from 'fastify';
+import Fastify, { type FastifyInstance } from 'fastify';
 import cookie from '@fastify/cookie';
 import fastifyStatic from '@fastify/static';
 import fs from 'node:fs';
 import os from 'node:os';
+import path from 'node:path';
 import { config } from './env.js';
 import { AppError } from './lib/http.js';
 import { initDatabase, prisma } from './db.js';
@@ -19,12 +20,46 @@ import loanRoutes from './routes/loans.js';
 import stocktakeRoutes from './routes/stocktakes.js';
 import systemRoutes from './routes/system.js';
 import { startBackupScheduler } from './services/backup.js';
+import { startMaintenance } from './services/maintenance.js';
 import { ensureCertificate } from './services/https.js';
 import { syncAutostart } from './services/autostart.js';
 import { APP_VERSION } from './version.js';
 import userRoutes from './routes/users.js';
 import auditRoutes from './routes/audit.js';
 import dashboardRoutes from './routes/dashboard.js';
+
+export const startedApps: FastifyInstance[] = [];
+
+/**
+ * 优雅关闭：先做 WAL 检查点（把未落盘的数据合并回主库文件），
+ * 再关闭所有监听、断开数据库连接，最后退出。
+ * 这样即使紧接着断电/重启，数据库也处于干净状态。
+ */
+let shuttingDown = false;
+export async function shutdown(reason: string): Promise<void> {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`\n正在优雅停止（${reason}）…`);
+  try {
+    await prisma.$queryRawUnsafe('PRAGMA wal_checkpoint(TRUNCATE);');
+  } catch {
+    // 检查点失败不阻塞关闭
+  }
+  for (const app of startedApps) {
+    try {
+      await app.close();
+    } catch {
+      // 逐个关，失败也继续
+    }
+  }
+  try {
+    await prisma.$disconnect();
+  } catch {
+    // 断开失败也要退出
+  }
+  console.log('服务已停止，数据已落盘。');
+  process.exit(0);
+}
 
 export function buildApp(opts: { https?: { key: string; cert: string } } = {}) {
   const app = Fastify({
@@ -89,6 +124,18 @@ export function buildApp(opts: { https?: { key: string; cert: string } } = {}) {
 
   app.get('/api/health', async () => ({ ok: true, version: APP_VERSION, time: new Date().toISOString() }));
 
+  // 优雅关闭端点：只允许本机调用（停止服务.bat / 托盘程序走的这条路）。
+  // 不要求登录是因为停止脚本没有会话；限定回环地址后远程无法触发。
+  app.post('/api/system/shutdown', async (req, reply) => {
+    const ip = (req.ip ?? '').replace('::ffff:', '');
+    const loopback = ip === '127.0.0.1' || ip === '::1' || ip === 'localhost';
+    if (!loopback) {
+      return reply.code(403).send({ message: '关闭服务只允许在本机执行' });
+    }
+    reply.send({ ok: true, message: '服务正在停止' });
+    setTimeout(() => void shutdown('本机停止请求'), 300);
+  });
+
   app.setNotFoundHandler((req, reply) => {
     if (req.url.startsWith('/api/')) {
       return reply.code(404).send({ message: `接口不存在：${req.method} ${req.url}` });
@@ -108,6 +155,7 @@ export function buildApp(opts: { https?: { key: string; cert: string } } = {}) {
     app.register(fastifyStatic, { root: config.webDist, prefix: '/' });
   }
 
+  startedApps.push(app);
   return app;
 }
 
@@ -141,8 +189,48 @@ function boxLine(text: string): string {
   return `  ║${' '.repeat(left)}${text}${' '.repeat(pad - left)}║`;
 }
 
+/**
+ * 启动自检：确认数据库真的可写、磁盘还有空间。
+ * 正式系统必须"带着已知状态启动"，而不是等第一次写入时才炸。
+ */
+async function selfCheck(): Promise<string[]> {
+  const warnings: string[] = [];
+
+  // 1. 数据库可写（写一条再删掉）
+  const probe = `selfcheck.${Date.now()}`;
+  try {
+    await prisma.appSetting.upsert({
+      where: { key: probe },
+      create: { key: probe, value: '1' },
+      update: { value: '1' },
+    });
+    await prisma.appSetting.delete({ where: { key: probe } });
+  } catch (err: any) {
+    throw new Error(`数据库不可写（${config.dbFile}）：${err?.message ?? err}。请检查文件权限，或是否被其它程序占用。`);
+  }
+
+  // 2. 磁盘剩余空间（Node 20.12+ 提供 statfs）
+  try {
+    if (typeof (fs as any).statfsSync === 'function') {
+      const st: any = (fs as any).statfsSync(path.dirname(config.dbFile));
+      const freeGb = (st.bavail * st.bsize) / 1073741824;
+      if (freeGb < 1) warnings.push(`磁盘剩余仅 ${freeGb.toFixed(1)} GB，建议清理 backups/ 或换盘`);
+    }
+  } catch {
+    // 拿不到就不检查，不阻塞启动
+  }
+
+  return warnings;
+}
+
 async function main() {
   await initDatabase();
+
+  const warnings = await selfCheck().catch((err) => {
+    console.error(err?.message ?? err);
+    process.exit(1);
+  });
+
   const app = buildApp();
 
   try {
@@ -151,6 +239,11 @@ async function main() {
     app.log.error(err, '启动失败');
     process.exit(1);
   }
+
+  // Ctrl+C / 系统关机信号也走优雅关闭，数据不留一半
+  process.on('SIGINT', () => void shutdown('Ctrl+C'));
+  process.on('SIGTERM', () => void shutdown('系统信号'));
+  process.on('SIGBREAK', () => void shutdown('窗口关闭'));
 
   // 再起一个 HTTPS 实例：手机相机扫码必须是安全上下文（https），
   // 起不来也不影响 HTTP 正常用，只打个警告。
@@ -169,6 +262,9 @@ async function main() {
 
   // 服务起来之后再挂备份定时器（每分钟检查一次该不该备份）
   startBackupScheduler();
+
+  // 例行维护：会话清理 / WAL 检查点 / 自动对账（结果在系统设置页可见）
+  startMaintenance();
 
   // 开机启动项自愈：迁移旧文件名、修正指向已删除的启动器（幂等，没开启就什么都不做）
   syncAutostart();
@@ -200,7 +296,8 @@ async function main() {
     `  前端资源   ${hasWeb ? config.webDist : '未构建（开发模式请访问 http://localhost:5173）'}`,
     '',
     '  初始账号   admin / 123456（登录后请立即修改密码）',
-    '  关闭服务   在本窗口按 Ctrl+C，或直接关闭窗口',
+    '  关闭服务   托盘右键「停止服务」或 停止服务.bat（会优雅停止，数据落盘）',
+    ...(warnings.length ? ['', ...warnings.map((w) => `  ⚠️  ${w}`)] : []),
     '',
   ];
   console.log(lines.join('\n'));

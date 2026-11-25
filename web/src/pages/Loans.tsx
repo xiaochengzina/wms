@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import PageHeader from '../components/PageHeader';
 import {
   App as AntApp, Button, Card, Col, DatePicker, Empty, Input, Modal, Row, Select, Space, Statistic, Table, Tag, Typography,
 } from 'antd';
@@ -125,17 +126,15 @@ export default function Loans() {
 
   return (
     <div>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 14 }}>
-        <div>
-          <Typography.Title level={4} style={{ margin: 0 }}>
-            待还清单
-          </Typography.Title>
-          <Typography.Text type="secondary">借出和送修的机器都在这儿 —— 两类都算外借未还，归还或返库后自动回到库位</Typography.Text>
-        </div>
-        <Button icon={<ReloadOutlined />} loading={isFetching} onClick={() => refetch()}>
-          刷新
-        </Button>
-      </div>
+      <PageHeader
+        title="待还清单"
+        desc="借出和送修的机器都在这儿 —— 两类都算外借未还，归还或返库后自动回到库位"
+        extra={
+          <Button icon={<ReloadOutlined />} loading={isFetching} onClick={() => refetch()}>
+            刷新
+          </Button>
+        }
+      />
 
       <Row gutter={[16, 16]} style={{ marginBottom: 14 }}>
         <Col xs={12} md={6}>

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import PageHeader from '../components/PageHeader';
 import {
   Alert, App as AntApp, Button, Card, Col, Empty, InputNumber, Row, Select, Space, Switch, Table, Tag, Typography,
 } from 'antd';
@@ -39,6 +40,20 @@ interface AutostartStatus {
   detail: string;
 }
 
+interface HealthResp {
+  version: string;
+  startedAt: string;
+  uptimeMin: number;
+  health: null | {
+    at: string;
+    reason: string;
+    sessionsRemoved: number;
+    walCheckpoint: string;
+    verify: { ok: boolean; checked: number; issues: number };
+    ms: number;
+  };
+}
+
 const INTERVALS = [
   { value: 1, label: '每小时' },
   { value: 6, label: '每 6 小时' },
@@ -69,6 +84,12 @@ export default function Settings() {
   const autostart = useQuery({
     queryKey: ['system-autostart'],
     queryFn: () => api.get<AutostartStatus>('/system/autostart'),
+  });
+
+  const health = useQuery({
+    queryKey: ['system-health'],
+    queryFn: () => api.get<HealthResp>('/system/health-report'),
+    refetchInterval: 60_000,
   });
 
   useEffect(() => {
@@ -151,12 +172,14 @@ export default function Settings() {
 
   return (
     <div>
-      <div style={{ marginBottom: 14 }}>
-        <Typography.Title level={4} style={{ margin: 0 }}>
-          系统设置
-        </Typography.Title>
-        <Typography.Text type="secondary">自动备份和开机自动启动，改完立即生效，不用改配置文件</Typography.Text>
-      </div>
+      <PageHeader
+        title="系统设置"
+        desc={
+          <span>
+            自动备份和开机自动启动，改完立即生效，不用改配置文件
+          </span>
+        }
+      />
 
       <Row gutter={[16, 16]}>
         <Col xs={24} lg={15}>
@@ -300,6 +323,51 @@ export default function Settings() {
               </div>
               <Typography.Text type="secondary" style={{ fontSize: 12 }}>
                 遇到问题时把这个版本号一起发出来，方便定位。
+              </Typography.Text>
+            </Space>
+          </Card>
+
+          <Card size="small" title="系统体检" style={{ marginTop: 16 }} loading={health.isLoading}>
+            <Space direction="vertical" size={8} style={{ width: '100%' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span style={{ color: '#888' }}>账目一致性</span>
+                <span>
+                  {health.data?.health ? (
+                    health.data.health.verify.ok ? (
+                      <Tag color="success">对账通过</Tag>
+                    ) : (
+                      <Tag color="error">
+                        {health.data.health.verify.issues < 0 ? '对账失败' : `${health.data.health.verify.issues} 处差异`}
+                      </Tag>
+                    )
+                  ) : (
+                    <Tag>等待首次体检</Tag>
+                  )}
+                </span>
+              </div>
+              {health.data?.health && (
+                <>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: '#888' }}>上次体检</span>
+                    <span>{fmtDateTime(health.data.health.at)}</span>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: '#888' }}>清理过期会话</span>
+                    <span>{health.data.health.sessionsRemoved} 条</span>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: '#888' }}>WAL 检查点</span>
+                    <span>{health.data.health.walCheckpoint === 'ok' ? '正常' : health.data.health.walCheckpoint}</span>
+                  </div>
+                </>
+              )}
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span style={{ color: '#888' }}>已运行</span>
+                <span>{health.data ? `${Math.floor(health.data.uptimeMin / 60)} 小时 ${health.data.uptimeMin % 60} 分` : '-'}</span>
+              </div>
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                服务启动 1 分钟后自动体检一次，之后每 24 小时一次：清理过期会话、合并 WAL、用流水重算余额比对。
+                对账若发现差异不会自动改账，只报告 —— 请先到「立即备份」保护现场，再联系管理员。
               </Typography.Text>
             </Space>
           </Card>

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import PageHeader from '../components/PageHeader';
 import {
   App as AntApp, Button, Card, Col, Empty, Form, Input, Modal, Row, Select, Space, Statistic, Table, Tag, Tooltip, Typography,
 } from 'antd';
@@ -127,29 +128,29 @@ export default function Locations() {
 
   return (
     <div>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 14 }}>
-        <Space size={12} wrap>
-          <Typography.Title level={4} style={{ margin: 0 }}>
-            库位管理
-          </Typography.Title>
-          <Select
-            style={{ width: 180 }}
-            value={activeWarehouseId}
-            onChange={(v) => {
-              setWarehouseId(v);
-              setActiveId(undefined);
-              setSelected([]);
-            }}
-            options={(screen.data?.warehouses ?? []).map((w) => ({ value: w.id, label: `${w.name}（${w.qty} 台）` }))}
-          />
-          <Tag>{locations.length} 个库位 · {totalQty} 台在库</Tag>
-        </Space>
-        {can('warehouse:write') && (
-          <Button icon={<AppstoreAddOutlined />} onClick={() => setCreateOpen(true)}>
-            新建库位
-          </Button>
-        )}
-      </div>
+      <PageHeader
+        title="库位管理"
+        extra={
+          <>
+            <Select
+              style={{ width: 180 }}
+              value={activeWarehouseId}
+              onChange={(v) => {
+                setWarehouseId(v);
+                setActiveId(undefined);
+                setSelected([]);
+              }}
+              options={(screen.data?.warehouses ?? []).map((w) => ({ value: w.id, label: `${w.name}（${w.qty} 台）` }))}
+            />
+            <Tag>{locations.length} 个库位 · {totalQty} 台在库</Tag>
+            {can('warehouse:write') && (
+              <Button icon={<AppstoreAddOutlined />} onClick={() => setCreateOpen(true)}>
+                新建库位
+              </Button>
+            )}
+          </>
+        }
+      />
 
       <Row gutter={[16, 16]} style={{ marginBottom: 4 }}>
         <Col xs={12} md={6}>

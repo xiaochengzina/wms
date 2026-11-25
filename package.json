@@ -1,6 +1,6 @@
 {
   "name": "wms-laptop",
-  "version": "0.0.3",
+  "version": "0.1.0",
   "private": true,
   "description": "笔记本电脑仓库管理系统 (Warehouse Management System for Laptops)",
   "type": "module",
@@ -15,6 +15,9 @@
     "build": "vite build",
     "start": "tsx src/server/index.ts",
     "typecheck": "tsc --noEmit",
+    "test:parser": "tsx scripts/parser-check.ts",
+    "test:integrity": "node scripts/integrity-fuzz.mjs",
+    "check": "npm run typecheck && npm run test:parser && npm run test:integrity && npm run test:api",
     "test:api": "node scripts/e2e-api.mjs",
     "test:ui": "node scripts/ui-check.mjs",
     "test:mobile": "node scripts/mobile-check.mjs",

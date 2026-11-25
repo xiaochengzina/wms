@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import PageHeader from '../components/PageHeader';
 import {
   App as AntApp, Button, Card, Col, Drawer, Empty, Form, Input, Modal, Row, Select, Space, Statistic, Table, Tag, Typography,
 } from 'antd';
@@ -61,6 +62,7 @@ export default function Stocktake() {
   const [createForm] = Form.useForm();
   const [detailId, setDetailId] = useState<string | null>(null);
   const [snText, setSnText] = useState('');
+  const scanRef = useRef<any>(null);
   const [scanning, setScanning] = useState(false);
   const [filter, setFilter] = useState<'all' | 'missing' | 'extra' | 'scanned'>('all');
   const [scanOpen, setScanOpen] = useState(false);
@@ -111,6 +113,8 @@ export default function Stocktake() {
         message.success(`已登记 ${res.updated} 台`);
       }
       setSnText('');
+      // 连续盘点：焦点回到扫码框
+      setTimeout(() => scanRef.current?.focus(), 120);
       qc.invalidateQueries({ queryKey: ['stocktake', detailId] });
       qc.invalidateQueries({ queryKey: ['stocktakes'] });
     } catch (err: any) {
@@ -187,21 +191,17 @@ export default function Stocktake() {
 
   return (
     <div>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10, flexWrap: 'wrap', marginBottom: 14 }}>
-        <div>
-          <Typography.Title level={4} style={{ margin: 0 }}>
-            盘点
-          </Typography.Title>
-          <Typography.Text type="secondary">
-            按库位或整仓建一张盘点单，把实物扫进去，系统对比出应盘和实盘 —— 只做对比，不改库存
-          </Typography.Text>
-        </div>
-        {can('stock:adjust') && (
-          <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
-            新建盘点
-          </Button>
-        )}
-      </div>
+      <PageHeader
+        title="盘点"
+        desc="按库位或整仓建一张盘点单，把实物扫进去，系统对比出应盘和实盘 —— 只做对比，不改库存"
+        extra={
+          can('stock:adjust') && (
+            <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
+              新建盘点
+            </Button>
+          )
+        }
+      />
 
       <Card size="small">
         <Table<StocktakeRow>
@@ -365,6 +365,7 @@ export default function Stocktake() {
             {st.status === 'DRAFT' && can('stock:adjust') && (
               <Card size="small" style={{ marginBottom: 12 }} styles={{ body: { padding: 12 } }}>
                 <Input.TextArea
+                  ref={scanRef}
                   autoFocus
                   value={snText}
                   onChange={(e) => setSnText(e.target.value)}

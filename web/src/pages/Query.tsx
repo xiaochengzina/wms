@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import PageHeader from '../components/PageHeader';
 import {
   App as AntApp, Button, Card, Col, Empty, Form, Input, Row, Select, Space, Table, Tag, Tooltip, Typography,
 } from 'antd';
@@ -70,14 +71,14 @@ export default function Query() {
 
   return (
     <div>
-      <div style={{ marginBottom: 12 }}>
-        <Typography.Title level={4} style={{ margin: 0 }}>
-          库位查询
-        </Typography.Title>
-        <Typography.Text type="secondary">
-          按型号、配置或序列号查机器放在哪个库位；不填条件就是查看全部在库机器
-        </Typography.Text>
-      </div>
+      <PageHeader
+        title="库位查询"
+        desc={
+          <span>
+            按型号、配置或序列号查机器放在哪个库位；不填条件就是查看全部在库机器
+          </span>
+        }
+      />
 
       <Card size="small" style={{ marginBottom: 14 }}>
         <Form form={form} layout="vertical" onFinish={submit} initialValues={{ status: 'IN_STOCK' }}>

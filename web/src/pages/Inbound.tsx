@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert, App as AntApp, Button, Card, Col, DatePicker, Empty, Form, Input, InputNumber, Row, Space, Tag, Typography,
 } from 'antd';
@@ -42,6 +42,7 @@ const COLUMN_HINT = [
 export default function Inbound() {
   const { message } = AntApp.useApp();
   const [form] = Form.useForm();
+  const pasteRef = useRef<any>(null);
   const [rawText, setRawText] = useState('');
   const [parsed, setParsed] = useState<PastedRow | null>(null);
   const [warehouseId, setWarehouseId] = useState<string>();
@@ -154,6 +155,8 @@ export default function Inbound() {
       form.resetFields();
       screen.refetch();
       message.success(`已入库，请放到 ${res.location.code}`);
+      // 连续入库：焦点回到粘贴框，可以直接粘下一行
+      setTimeout(() => pasteRef.current?.focus(), 120);
     } catch (err: any) {
       message.error(err.message);
     } finally {
@@ -223,6 +226,7 @@ export default function Inbound() {
             }
           >
             <Input.TextArea
+              ref={pasteRef}
               autoFocus
               value={rawText}
               onChange={(e) => handleRaw(e.target.value)}

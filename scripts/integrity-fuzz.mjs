@@ -1,0 +1,297 @@
+/**
+ * 完整性模糊测试 —— 随机操作序列 + 账目不变量断言。
+ *
+ * 这是"正式系统"和"写着玩"的核心区别：不是测"正常路径能用"，
+ * 而是随机乱序地入库/出库/撤销/归还/移动，然后证明**账目在任何操作顺序下都自洽**。
+ *
+ * 断言的不变量：
+ *   A. 对账通过：流水重算 == 余额表（verifyBalances）
+ *   B. 状态与单号一致：在库 ⇒ 无出库单号；已售/借出/维修 ⇒ 出库单号指向已确认单
+ *   C. 作废单净效应为零：每张 CANCELLED 单的流水求和 == 0
+ *   D. 余额不为负
+ *   E. SN 全局唯一（DB 约束 + 复查）
+ *   F. 并发双击确认：同一单并发确认两次，恰好一次成功、一次被拒
+ *
+ * 全程用独立临时库和独立端口，不碰正式数据。
+ *
+ * 运行：node scripts/integrity-fuzz.mjs [操作次数，默认 300] [随机种子]
+ */
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
+import { PrismaClient } from '@prisma/client';
+
+const ROOT = process.cwd();
+const N_OPS = Number(process.argv[2]) || 300;
+const SEED = Number(process.argv[3]) || Math.floor(Math.random() * 1e9);
+const PORT = 8090 + Math.floor(Math.random() * 60);
+const BASE = `http://127.0.0.1:${PORT}`;
+
+// 可复现随机数（mulberry32）
+let seed = SEED >>> 0;
+function rnd() {
+  seed |= 0;
+  seed = (seed + 0x6d2b79f5) | 0;
+  let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+}
+const pick = (arr) => arr[Math.floor(rnd() * arr.length)];
+const chance = (p) => rnd() < p;
+
+console.log(`\n完整性模糊测试：${N_OPS} 次随机操作，种子 ${SEED}，端口 ${PORT}`);
+
+// ---------------------------------------------------------------- 临时环境
+const tmpDir = path.join(ROOT, '.artifacts', `fuzz-${Date.now()}`);
+fs.mkdirSync(tmpDir, { recursive: true });
+const dbFile = path.join(tmpDir, 'fuzz.db');
+const env = {
+  ...process.env,
+  WMS_DB_FILE: dbFile,
+  DATABASE_URL: `file:${dbFile.replace(/\\/g, '/')}`,
+  PORT: String(PORT),
+  HTTPS: '0',
+  LOG_LEVEL: 'error',
+};
+
+// 直接调用本地二进制（node + 包内脚本），避免 npx/.cmd 在 Node 20+ 的 spawn 限制
+const run = (args) =>
+  execFileSync(process.execPath, args, { cwd: ROOT, env, stdio: 'pipe', timeout: 120_000 });
+
+run([path.join('node_modules', 'prisma', 'build', 'index.js'), 'db', 'push', '--skip-generate']);
+run([path.join('node_modules', 'tsx', 'dist', 'cli.mjs'), 'prisma/seed.ts']);
+
+const server = spawn(process.execPath, ['--import', 'tsx', 'src/server/index.ts'], {
+  cwd: ROOT,
+  env,
+  stdio: 'ignore',
+  windowsHide: true,
+});
+
+let cookie = '';
+async function api(p, method = 'GET', body) {
+  const res = await fetch(BASE + p, {
+    method,
+    headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...(cookie ? { Cookie: cookie } : {}) },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  for (const c of res.headers.getSetCookie?.() ?? []) {
+    const kv = c.split(';')[0];
+    if (kv.startsWith('wms_sid=')) cookie = kv;
+  }
+  const data = await res.json().catch(() => null);
+  return { status: res.status, data };
+}
+
+const failures = [];
+function assert(name, cond, detail = '') {
+  if (!cond) failures.push(`${name}${detail ? `：${detail}` : ''}`);
+}
+
+let serverExited = false;
+server.on('exit', () => (serverExited = true));
+
+async function waitReady() {
+  for (let i = 0; i < 60; i++) {
+    if (serverExited) throw new Error('服务进程提前退出');
+    try {
+      const r = await fetch(`${BASE}/api/health`);
+      if (r.ok) return;
+    } catch {}
+    await new Promise((r) => setTimeout(r, 300));
+  }
+  throw new Error('服务 18 秒内没有就绪');
+}
+
+const cleanup = async () => {
+  try {
+    server.kill();
+  } catch {}
+  await new Promise((r) => setTimeout(r, 800));
+  try {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  } catch {}
+};
+
+try {
+  await waitReady();
+  const login = await api('/api/auth/login', 'POST', { username: 'admin', password: '123456' });
+  if (login.status !== 200) throw new Error('登录失败');
+
+  const wh = (await api('/api/warehouses')).data;
+  const whId = Array.isArray(wh) ? wh[0].id : wh.id;
+  const locs = (await api(`/api/warehouses/${whId}/locations`)).data;
+  const locations = Array.isArray(locs) ? locs : locs.items;
+
+  // 状态跟踪（服务端为准，本地只是加速选择）
+  const allSns = [];
+  const orders = []; // {id, kind:'in'|'out', status}
+
+  let nIn = 0;
+  let nOut = 0;
+  let nCancel = 0;
+  let nReturn = 0;
+  let nMove = 0;
+  let rejected = 0;
+
+  for (let i = 0; i < N_OPS; i++) {
+    if (serverExited) throw new Error(`第 ${i} 步时服务进程退出了（严重：不应崩溃）`);
+    const roll = rnd();
+
+    if (roll < 0.35 || allSns.length < 10) {
+      // 入库
+      const sn = `FZ${String(i).padStart(6, '0')}`;
+      const models = ['机型A', '机型B', '机型C'];
+      const r = await api('/api/inbound/quick', 'POST', {
+        raw: '',
+        model: pick(models),
+        cpu: chance(0.5) ? 'i5-1234U' : 'R7-5800U',
+        gpu: chance(0.5) ? '' : 'MX550',
+        ram: pick(['8G', '16G']),
+        disk: pick(['256G', '512G', '512G+1T']),
+        costYuan: 1000 + Math.floor(rnd() * 9000),
+        sn,
+        handler: 'fuzz',
+        warehouseId: whId,
+        locationId: pick(locations).id,
+      });
+      if (r.status === 200) {
+        allSns.push(sn);
+        orders.push({ id: r.data?.orderId ?? null, kind: 'in', status: 'CONFIRMED' });
+        nIn++;
+      } else rejected++;
+    } else if (roll < 0.6) {
+      // 出库（草稿 + 确认）
+      const inStock = await api('/api/stock/serials?status=IN_STOCK&pageSize=20');
+      const items = inStock.data?.items ?? [];
+      if (!items.length) continue;
+      const s = pick(items);
+      const type = pick(['SALE', 'LOAN', 'REPAIR']);
+      const c = await api('/api/outbound', 'POST', {
+        type,
+        warehouseId: whId,
+        lines: [{ productId: s.productId, qty: 1, unitPriceCents: 0, snList: [s.sn] }],
+      });
+      if (c.status !== 200) {
+        rejected++;
+        continue;
+      }
+      const f = await api(`/api/outbound/${c.data.id}/confirm`, 'POST');
+      if (f.status === 200) {
+        orders.push({ id: c.data.id, kind: 'out', status: 'CONFIRMED' });
+        nOut++;
+      } else rejected++;
+    } else if (roll < 0.72) {
+      // 撤销一张已确认单（服务端可能因后续业务拒绝 —— 属正常）
+      const live = orders.filter((o) => o.status === 'CONFIRMED' && o.id);
+      if (!live.length) continue;
+      const o = pick(live);
+      const r = await api(`/api/${o.kind === 'in' ? 'inbound' : 'outbound'}/${o.id}/cancel`, 'POST');
+      if (r.status === 200) {
+        o.status = 'CANCELLED';
+        nCancel++;
+      } else if (r.status === 409) rejected++;
+    } else if (roll < 0.85) {
+      // 借出归还 / 维修返库
+      const loans = await api('/api/loans');
+      const items = loans.data?.items ?? [];
+      if (!items.length) continue;
+      const l = pick(items);
+      const r = await api(`/api/loans/${l.id}/return`, 'POST', { locationId: pick(locations).id });
+      if (r.status === 200) nReturn++;
+      else rejected++;
+    } else {
+      // 移动库位
+      const inStock = await api('/api/stock/serials?status=IN_STOCK&pageSize=20');
+      const items = inStock.data?.items ?? [];
+      if (!items.length) continue;
+      const r = await api('/api/stock/move-location', 'POST', {
+        serialIds: [pick(items).id],
+        locationId: pick(locations).id,
+      });
+      if (r.status === 200) nMove++;
+      else rejected++;
+    }
+  }
+
+  // ---------------------------------------------------------------- F. 并发双击确认
+  {
+    const inStock = await api('/api/stock/serials?status=IN_STOCK&pageSize=5');
+    const s = inStock.data?.items?.[0];
+    if (s) {
+      const c = await api('/api/outbound', 'POST', {
+        type: 'SALE',
+        warehouseId: whId,
+        lines: [{ productId: s.productId, qty: 1, unitPriceCents: 0, snList: [s.sn] }],
+      });
+      if (c.status === 200) {
+        const results = await Promise.all([
+          api(`/api/outbound/${c.data.id}/confirm`, 'POST'),
+          api(`/api/outbound/${c.data.id}/confirm`, 'POST'),
+          api(`/api/outbound/${c.data.id}/confirm`, 'POST'),
+        ]);
+        const okCount = results.filter((r) => r.status === 200).length;
+        assert('F 并发确认：恰好一次成功', okCount === 1, `成功 ${okCount} 次`);
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------- A–E. 直接查库断言
+  const prisma = new PrismaClient({ datasources: { db: { url: `file:${dbFile.replace(/\\/g, '/')}` } } });
+
+  const verify = await api('/api/stock/verify');
+  assert('A 对账通过', verify.data?.ok === true, JSON.stringify(verify.data?.issues ?? []).slice(0, 200));
+
+  const serials = await prisma.serialItem.findMany({
+    select: { sn: true, status: true, outboundOrderNo: true, inboundOrderNo: true },
+  });
+  const outOrders = await prisma.outboundOrder.findMany({ select: { orderNo: true, status: true } });
+  const outStatus = new Map(outOrders.map((o) => [o.orderNo, o.status]));
+
+  const badIn = serials.filter((s) => s.status === 'IN_STOCK' && s.outboundOrderNo);
+  assert('B1 在库机器不应挂出库单号', badIn.length === 0, `${badIn.length} 台，例 ${badIn[0]?.sn}`);
+
+  const badOut = serials.filter(
+    (s) => ['SOLD', 'LOANED', 'REPAIR'].includes(s.status) && (!s.outboundOrderNo || outStatus.get(s.outboundOrderNo) !== 'CONFIRMED'),
+  );
+  assert('B2 在外机器应挂有效出库单', badOut.length === 0, `${badOut.length} 台，例 ${badOut[0]?.sn}`);
+
+  const cancelled = await prisma.$queryRawUnsafe(
+    `SELECT bizNo, SUM(qty) AS net FROM StockLedger
+     WHERE bizNo IN (SELECT orderNo FROM InboundOrder WHERE status='CANCELLED'
+                    UNION SELECT orderNo FROM OutboundOrder WHERE status='CANCELLED')
+     GROUP BY bizNo HAVING net != 0`,
+  );
+  assert('C 作废单净效应为零', cancelled.length === 0, JSON.stringify(cancelled).slice(0, 200));
+
+  const neg = await prisma.stockBalance.findMany({ where: { qty: { lt: 0 } }, take: 3 });
+  assert('D 余额不为负', neg.length === 0, JSON.stringify(neg).slice(0, 200));
+
+  const dup = await prisma.$queryRawUnsafe(
+    `SELECT sn, COUNT(*) AS c FROM SerialItem GROUP BY sn HAVING c > 1 LIMIT 3`,
+  );
+  assert('E SN 无重复', dup.length === 0, JSON.stringify(dup).slice(0, 200));
+
+  await prisma.$disconnect();
+
+  console.log(
+    `  操作统计：入库 ${nIn} / 出库 ${nOut} / 撤销 ${nCancel} / 归还返库 ${nReturn} / 移库 ${nMove} / 被拒 ${rejected}`,
+  );
+} catch (err) {
+  failures.push(`执行异常：${err?.message ?? err}`);
+} finally {
+  await cleanup();
+}
+
+console.log('');
+if (failures.length) {
+  console.log(`✗ 不变量被破坏 ${failures.length} 项：`);
+  for (const f of failures) console.log('  - ' + f);
+  console.log(`\n（种子 ${SEED} 可复现：node scripts/integrity-fuzz.mjs ${N_OPS} ${SEED}）`);
+  process.exit(1);
+} else {
+  console.log(`✓ 全部不变量成立（A 对账 / B 状态一致 / C 作废归零 / D 余额非负 / E SN 唯一 / F 并发双击）`);
+  process.exit(0);
+}
