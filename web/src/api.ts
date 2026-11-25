@@ -62,6 +62,39 @@ export const api = {
   del: <T>(path: string) => request<T>('DELETE', path),
 };
 
+/**
+ * 下载后端生成的文件（Excel / CSV）。
+ *
+ * 用 fetch 而不是 window.open 的原因：fetch 会带上登录 Cookie，
+ * 而且能拿到后端返回的错误信息，不会只弹个空白页。
+ * 返回后端放在 X-Total-Rows 里的条数（没有就是 null）。
+ */
+export async function downloadFile(url: string, filename: string): Promise<number | null> {
+  const res = await fetch(url, { credentials: 'include' });
+  if (!res.ok) {
+    let msg = `导出失败（${res.status}）`;
+    try {
+      const body = await res.json();
+      if (body?.message) msg = body.message;
+    } catch {
+      // 不是 JSON 就用默认提示
+    }
+    throw new Error(msg);
+  }
+
+  const total = Number(res.headers.get('X-Total-Rows')) || null;
+  const blob = await res.blob();
+  const objectUrl = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = objectUrl;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(objectUrl);
+  return total;
+}
+
 export const fmtDate = (v?: string | null) => {
   if (!v) return '-';
   const d = new Date(v);

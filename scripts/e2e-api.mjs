@@ -576,6 +576,26 @@ async function main() {
   const movesXlsx = await fetchFile('/history/moves/export.xlsx');
   check('库位移动也能导出 Excel', movesXlsx.status === 200 && movesXlsx.buf[0] === 0x50, String(movesXlsx.status));
 
+  // ---------------------------------------------------------------- 在库机型统计导出
+  const statsGroups = (await call('/stock/model-stats')).data?.groups ?? 0;
+
+  const modelsXlsx = await fetchFile('/stock/model-stats/export.xlsx');
+  check('机型统计可导出 Excel', modelsXlsx.status === 200, String(modelsXlsx.status));
+  check('机型统计 Excel 是 zip', modelsXlsx.buf[0] === 0x50 && modelsXlsx.buf[1] === 0x4b, `${modelsXlsx.buf[0]},${modelsXlsx.buf[1]}`);
+  check(
+    '导出行数 = 配置数 + 合计行',
+    Number(modelsXlsx.rows) === statsGroups + 1,
+    `导出 ${modelsXlsx.rows}，配置 ${statsGroups}`,
+  );
+
+  const modelsCsv = (await fetchFile('/stock/model-stats/export?sort=asc')).buf.toString('utf8');
+  check('机型统计可导出 CSV', modelsCsv.charCodeAt(0) === 0xfeff, String(modelsCsv.charCodeAt(0)));
+  check('CSV 表头正确', modelsCsv.includes('型号,品牌,CPU,显卡,在库数量'), modelsCsv.slice(1, 30));
+  check('CSV 带合计行', modelsCsv.includes('合计'), '');
+
+  const modelsDetail = (await fetchFile('/stock/model-stats/export.xlsx?byRam=1&byDisk=1')).buf;
+  check('细分后导出文件更大（多了内存/硬盘列）', modelsDetail.length > modelsXlsx.buf.length, `${modelsDetail.length} / ${modelsXlsx.buf.length}`);
+
   // ---------------------------------------------------------------- 权限
   const noAuth = await fetch(`${BASE}/products`);
   check('未登录访问被拒绝', noAuth.status === 401);

@@ -5,7 +5,7 @@ import {
 import { DownloadOutlined, StopOutlined } from '@ant-design/icons';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import dayjs from 'dayjs';
-import { api, fmtDateTime, yuan } from '../api';
+import { api, downloadFile, fmtDateTime, yuan } from '../api';
 import { useAuth } from '../auth';
 import { INBOUND_TYPES, ORDER_STATUS, OUTBOUND_TYPES } from '@shared/constants';
 import type { Paged } from '../types';
@@ -55,33 +55,6 @@ const TYPE_OPTIONS = [
   ...Object.entries(OUTBOUND_TYPES).map(([value, v]) => ({ value, label: `出库·${v.label}` })),
 ];
 
-/** 触发浏览器下载（用 fetch 是为了带上登录 Cookie，并能显示错误） */
-async function downloadCsv(url: string, filename: string): Promise<number | null> {
-  const res = await fetch(url, { credentials: 'include' });
-  if (!res.ok) {
-    let msg = `导出失败（${res.status}）`;
-    try {
-      const body = await res.json();
-      if (body?.message) msg = body.message;
-    } catch {
-      // 不是 JSON 就用默认提示
-    }
-    throw new Error(msg);
-  }
-
-  const total = Number(res.headers.get('X-Total-Rows')) || null;
-  const blob = await res.blob();
-  const objectUrl = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = objectUrl;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(objectUrl);
-  return total;
-}
-
 function HistoryTab() {
   const { can } = useAuth();
   const { message, modal } = AntApp.useApp();
@@ -122,7 +95,7 @@ function HistoryTab() {
       if (range?.[1]) params.set('to', range[1]);
 
       const path = kind === 'xlsx' ? '/api/history/export.xlsx' : '/api/history/export';
-      const n = await downloadCsv(
+      const n = await downloadFile(
         `${path}?${params.toString()}`,
         `出入库记录-${dayjs().format('YYYYMMDD-HHmm')}.${kind}`,
       );
@@ -387,7 +360,7 @@ function MoveTab() {
       if (range?.[0]) params.set('from', range[0]);
       if (range?.[1]) params.set('to', range[1]);
       const path = kind === 'xlsx' ? '/api/history/moves/export.xlsx' : '/api/history/moves/export';
-      await downloadCsv(`${path}?${params.toString()}`, `库位移动记录-${dayjs().format('YYYYMMDD-HHmm')}.${kind}`);
+      await downloadFile(`${path}?${params.toString()}`, `库位移动记录-${dayjs().format('YYYYMMDD-HHmm')}.${kind}`);
       message.success('已导出');
     } catch (err: any) {
       message.error(err?.message ?? '导出失败');

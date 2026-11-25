@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { computeModelStats } from '../services/stats.js';
+import { sheetToCsv, sheetToXlsx, sendSheet, type Sheet } from '../lib/sheet.js';
 import { prisma } from '../db.js';
 import { badRequest, conflict, notFound, pageParams, paged, parse } from '../lib/http.js';
 import { requirePermission } from '../lib/auth.js';
@@ -455,6 +456,82 @@ export default async function stockRoutes(app: FastifyInstance) {
       sort: q.sort === 'asc' ? 'asc' : 'desc',
     };
   });
+
+  /** 在库机型统计导出（Excel / CSV），筛选条件与列表完全一致 */
+  for (const [pathname, ext] of [
+    ['/model-stats/export.xlsx', 'xlsx'],
+    ['/model-stats/export', 'csv'],
+  ] as const) {
+    app.get(pathname, { preHandler: requirePermission('stock:read') }, async (req, reply) => {
+      const q = req.query as Record<string, string>;
+      const byRam = q.byRam === '1' || q.byRam === 'true';
+      const byDisk = q.byDisk === '1' || q.byDisk === 'true';
+      const sheet = await buildModelSheet({ warehouseId: q.warehouseId, byRam, byDisk, sort: q.sort });
+
+      if (ext === 'xlsx') {
+        const buffer = await sheetToXlsx(sheet);
+        sendSheet(reply, sheet, 'xlsx');
+        return reply.send(buffer);
+      }
+      sendSheet(reply, sheet, 'csv');
+      return reply.send(sheetToCsv(sheet));
+    });
+  }
+}
+
+/**
+ * 把在库机型统计拼成一张可导出的表。
+ *
+ * 与页面显示保持一致：内存/硬盘列只有在勾选了对应细分时才出现；
+ * 末尾补一行「合计」，方便直接拿去汇报。
+ */
+async function buildModelSheet(opts: {
+  warehouseId?: string;
+  byRam: boolean;
+  byDisk: boolean;
+  sort?: string;
+}): Promise<Sheet> {
+  const stats = await computeModelStats({ warehouseId: opts.warehouseId, byRam: opts.byRam, byDisk: opts.byDisk });
+  const items = [...stats.items].sort((a, b) =>
+    opts.sort === 'asc' ? a.qty - b.qty || a.name.localeCompare(b.name) : b.qty - a.qty || a.name.localeCompare(b.name),
+  );
+
+  const header = ['型号', '品牌', 'CPU', '显卡'];
+  const widths = [32, 12, 16, 16];
+  if (opts.byRam) {
+    header.push('内存');
+    widths.push(10);
+  }
+  if (opts.byDisk) {
+    header.push('硬盘');
+    widths.push(14);
+  }
+  header.push('在库数量', '占比(%)', '在库成本(元)');
+  widths.push(10, 10, 14);
+
+  const rows: (string | number)[][] = items.map((i) => {
+    const row: (string | number)[] = [i.name, i.brand || '', i.cpu || '—', i.gpu || '核显'];
+    if (opts.byRam) row.push(i.ram || '');
+    if (opts.byDisk) row.push(i.disk || '');
+    row.push(
+      i.qty,
+      stats.totalQty ? Number(((i.qty / stats.totalQty) * 100).toFixed(1)) : 0,
+      Number((i.costCents / 100).toFixed(2)),
+    );
+    return row;
+  });
+
+  // 合计行：前面留空，最后三列填合计数
+  const emptyLead = header.length - 3;
+  rows.push([
+    '合计',
+    ...Array(Math.max(0, emptyLead - 1)).fill(''),
+    stats.totalQty,
+    100,
+    Number((stats.totalCostCents / 100).toFixed(2)),
+  ]);
+
+  return { name: '在库机型统计', header, widths, rows };
 }
 
 /** 供前端下拉框使用的基础数据 */

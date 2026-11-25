@@ -1,8 +1,15 @@
 import { useMemo, useState } from 'react';
-import { Card, Col, Empty, Row, Segmented, Space, Statistic, Switch, Table, Tag, Tooltip, Typography } from 'antd';
-import { BarChartOutlined, LaptopOutlined, MoneyCollectOutlined, AppstoreOutlined } from '@ant-design/icons';
+import { Card, Col, Dropdown, Empty, Row, Segmented, Space, Statistic, Switch, Table, Tag, Typography, App as AntApp } from 'antd';
+import {
+  BarChartOutlined,
+  DownloadOutlined,
+  LaptopOutlined,
+  MoneyCollectOutlined,
+  AppstoreOutlined,
+} from '@ant-design/icons';
 import { useQuery } from '@tanstack/react-query';
-import { api, yuan } from '../api';
+import dayjs from 'dayjs';
+import { api, downloadFile, yuan } from '../api';
 import { useIsMobile } from '../hooks/useIsMobile';
 
 interface ModelGroup {
@@ -38,7 +45,9 @@ export default function ModelStats() {
   const [byRam, setByRam] = useState(false);
   const [byDisk, setByDisk] = useState(false);
   const [sort, setSort] = useState<'desc' | 'asc'>('desc');
+  const [exporting, setExporting] = useState(false);
   const isMobile = useIsMobile();
+  const { message } = AntApp.useApp();
 
   const { data, isLoading } = useQuery({
     queryKey: ['model-stats', byRam, byDisk, sort],
@@ -53,6 +62,28 @@ export default function ModelStats() {
   const items = data?.items ?? [];
   const total = data?.totalQty ?? 0;
   const maxQty = items.reduce((m, i) => Math.max(m, i.qty), 0);
+
+  /** 导出当前筛选条件下的统计（细分维度、排序都带过去） */
+  const exportFile = async (kind: 'xlsx' | 'csv') => {
+    setExporting(true);
+    try {
+      const params = new URLSearchParams();
+      if (byRam) params.set('byRam', '1');
+      if (byDisk) params.set('byDisk', '1');
+      params.set('sort', sort);
+
+      const path = kind === 'xlsx' ? '/api/stock/model-stats/export.xlsx' : '/api/stock/model-stats/export';
+      const n = await downloadFile(
+        `${path}?${params.toString()}`,
+        `在库机型统计-${dayjs().format('YYYYMMDD-HHmm')}.${kind}`,
+      );
+      message.success(n != null ? `已导出 ${n} 行` : '已导出');
+    } catch (err: any) {
+      message.error(err?.message ?? '导出失败');
+    } finally {
+      setExporting(false);
+    }
+  };
 
   const columns = useMemo(() => {
     const cols: any[] = [
@@ -223,15 +254,32 @@ export default function ModelStats() {
           </Space>
         }
         extra={
-          <Segmented
-            size="small"
-            value={sort}
-            onChange={(v) => setSort(v as 'desc' | 'asc')}
-            options={[
-              { value: 'desc', label: '多 → 少' },
-              { value: 'asc', label: '少 → 多' },
-            ]}
-          />
+          <Space wrap>
+            <Segmented
+              size="small"
+              value={sort}
+              onChange={(v) => setSort(v as 'desc' | 'asc')}
+              options={[
+                { value: 'desc', label: '多 → 少' },
+                { value: 'asc', label: '少 → 多' },
+              ]}
+            />
+            <Dropdown.Button
+              size="small"
+              icon={<DownloadOutlined />}
+              loading={exporting}
+              onClick={() => exportFile('xlsx')}
+              menu={{
+                items: [
+                  { key: 'xlsx', label: '导出 Excel（.xlsx）' },
+                  { key: 'csv', label: '导出 CSV' },
+                ],
+                onClick: ({ key }) => exportFile(key as 'xlsx' | 'csv'),
+              }}
+            >
+              导出
+            </Dropdown.Button>
+          </Space>
         }
       >
         <Table<ModelGroup>

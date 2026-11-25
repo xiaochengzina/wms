@@ -5,7 +5,7 @@ import { requirePermission } from '../lib/auth.js';
 import { parseSnList } from '../services/stock.js';
 import { INBOUND_TYPES, OUTBOUND_TYPES, ORDER_STATUS, SERIAL_STATUS } from '../../shared/constants.js';
 import { z } from 'zod';
-import writeXlsxFile from 'write-excel-file/node';
+import { sheetToCsv, sheetToXlsx, sendSheet, type Sheet } from '../lib/sheet.js';
 
 /**
  * 历史记录。
@@ -140,15 +140,6 @@ async function fetchHistory(f: HistoryFilter, opts: { take: number; skip?: numbe
 
 // ---------------------------------------------------------------- 导出：表格数据结构
 
-/** 一张表：表头 + 数据行 + 列宽，CSV 和 Excel 共用同一份数据 */
-interface Sheet {
-  header: string[];
-  rows: (string | number)[][];
-  /** 每列宽度（Excel 用，单位约等于字符数） */
-  widths: number[];
-  name: string;
-}
-
 function pad(n: number): string {
   return String(n).padStart(2, '0');
 }
@@ -208,55 +199,6 @@ function buildMoveSheet(items: ReturnType<typeof mapMove>[]): Sheet {
   };
 }
 
-// ---------------------------------------------------------------- 导出：CSV / XLSX
-
-/** CSV 单元格转义：含逗号、引号、换行的都要用引号包起来 */
-function csvCell(v: unknown): string {
-  let s = v == null ? '' : String(v);
-  // 防 CSV 注入：以 = + - @ 开头的单元格前面加个单引号，Excel 就不会当公式执行
-  if (typeof v === 'string' && /^[=+\-@]/.test(s)) s = `'${s}`;
-  if (/[",\r\n]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
-  return s;
-}
-
-function sheetToCsv(sheet: Sheet): string {
-  const lines = [sheet.header, ...sheet.rows].map((r) => r.map(csvCell).join(','));
-  // BOM 让 Excel 正确识别 UTF-8（否则中文乱码）
-  return '\uFEFF' + lines.join('\r\n') + '\r\n';
-}
-
-/** 生成真正的 .xlsx（表头加粗灰底、冻结首行、列宽按内容预设、数字保持数字） */
-async function sheetToXlsx(sheet: Sheet): Promise<Buffer> {
-  const data: any[][] = [
-    sheet.header.map((h) => ({ value: h, fontWeight: 'bold', backgroundColor: '#F2F2F2' })),
-    ...sheet.rows,
-  ];
-  const file = writeXlsxFile(data, {
-    columns: sheet.widths.map((w) => ({ width: w })),
-    stickyRowsCount: 1,
-  });
-  return file.toBuffer();
-}
-
-/** 生成时间戳文件名用的字符串 */
-function stamp(): string {
-  const d = new Date();
-  return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}`;
-}
-
-function sendFile(reply: any, body: string | Buffer, ext: 'csv' | 'xlsx', name: string, rows: number) {
-  const mime =
-    ext === 'xlsx'
-      ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-      : 'text/csv; charset=utf-8';
-  const ascii = `export-${stamp()}.${ext}`;
-  reply
-    .type(mime)
-    .header('Content-Disposition', `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name)}`)
-    .header('X-Total-Rows', String(rows));
-  return reply.send(body);
-}
-
 export default async function historyRoutes(app: FastifyInstance) {
   app.get('/', { preHandler: requirePermission('stock:read') }, async (req) => {
     const q = req.query as Record<string, string>;
@@ -280,7 +222,8 @@ export default async function historyRoutes(app: FastifyInstance) {
 
     const sheet = buildHistorySheet(merged);
     const buffer = await sheetToXlsx(sheet);
-    return sendFile(reply, buffer, 'xlsx', `${sheet.name}-${stamp()}.xlsx`, sheet.rows.length);
+    sendSheet(reply, sheet, 'xlsx');
+    return reply.send(buffer);
   });
 
   /** 同一份数据导出 CSV（给脚本、或想用别的软件打开的场合） */
@@ -290,7 +233,8 @@ export default async function historyRoutes(app: FastifyInstance) {
     const { merged } = await fetchHistory(f, { take: EXPORT_LIMIT });
 
     const sheet = buildHistorySheet(merged);
-    return sendFile(reply, sheetToCsv(sheet), 'csv', `${sheet.name}-${stamp()}.csv`, sheet.rows.length);
+    sendSheet(reply, sheet, 'csv');
+    return reply.send(sheetToCsv(sheet));
   });
 
   /** 库位移动记录（来自审计日志） */
@@ -321,14 +265,16 @@ export default async function historyRoutes(app: FastifyInstance) {
     const items = await findMoves(req.query as Record<string, string>);
     const sheet = buildMoveSheet(items.map(mapMove));
     const buffer = await sheetToXlsx(sheet);
-    return sendFile(reply, buffer, 'xlsx', `${sheet.name}-${stamp()}.xlsx`, sheet.rows.length);
+    sendSheet(reply, sheet, 'xlsx');
+    return reply.send(buffer);
   });
 
   /** 库位移动记录导出（CSV） */
   app.get('/moves/export', { preHandler: requirePermission('stock:read') }, async (req, reply) => {
     const items = await findMoves(req.query as Record<string, string>);
     const sheet = buildMoveSheet(items.map(mapMove));
-    return sendFile(reply, sheetToCsv(sheet), 'csv', `${sheet.name}-${stamp()}.csv`, sheet.rows.length);
+    sendSheet(reply, sheet, 'csv');
+    return reply.send(sheetToCsv(sheet));
   });
 
   /** 状态与类型字典，给前端筛选下拉用 */
