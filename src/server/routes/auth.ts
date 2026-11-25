@@ -43,10 +43,9 @@ export default async function authRoutes(app: FastifyInstance) {
       entry.count += 1;
       entry.until = Date.now() + LOCK_MS;
       loginFailures.set(ip, entry);
-      await writeAudit(
-        { ...req, user: undefined } as any,
-        { action: 'LOGIN_FAILED', detail: { username: body.username } },
-      );
+      // 直接传 req：失败路径上 req.user 本来就是 undefined（requireLogin 没跑），
+      // 别用 { ...req } 去"清除" —— 展开会丢掉 req.ip 这类原型 getter，审计 IP 会变 null
+      await writeAudit(req, { action: 'LOGIN_FAILED', detail: { username: body.username } });
       throw unauthorized('用户名或密码错误');
     }
 

@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import dgram from 'node:dgram';
 import { config } from './env.js';
-import { AppError } from './lib/http.js';
+import { AppError, isLocalRequest } from './lib/http.js';
 import { initDatabase, prisma } from './db.js';
 
 import authRoutes from './routes/auth.js';
@@ -66,20 +66,40 @@ export function buildApp(opts: { https?: { key: string; cert: string } } = {}) {
   const app = Fastify({
     logger: { level: process.env.LOG_LEVEL ?? 'info' },
     bodyLimit: 20 * 1024 * 1024,
-    trustProxy: true,
+    // 不设 trustProxy：本服务前面没有反向代理。开了它 req.ip 会被
+    // X-Forwarded-For 任意伪造 —— 而局域网守卫依赖 req.ip，不能建立在可伪造的头上面。
     ...(opts.https ? { https: opts.https } : {}),
   });
 
   app.register(cookie);
 
-  // 兜底：有些客户端（curl、PowerShell、脚本）POST 时不带 Content-Type 或用了非常规类型，
-  // Fastify 默认会回 415。这里统一按字符串收下来，能解析成 JSON 就解析，不能就当空对象。
-  app.addContentTypeParser('*', { parseAs: 'string' }, (_req, body, done) => {
+  // JSON 请求体：解析失败必须明确报 400（中文），不能让 Fastify 默认的
+  // "Body is not valid JSON but content-type is set to 'application/json'" 漏出来。
+  app.addContentTypeParser('application/json', { parseAs: 'string' }, (_req, body, done) => {
     const text = String(body ?? '').trim();
     if (!text) return done(null, {});
     try {
       done(null, JSON.parse(text));
     } catch {
+      done(new AppError('请求体不是合法 JSON', 400, 'BAD_REQUEST'), undefined);
+    }
+  });
+
+  // 兜底：有些客户端（curl、PowerShell、脚本）POST 时不带 Content-Type 或用了非常规类型，
+  // Fastify 默认会回 415。这里统一按字符串收下来：能解析成 JSON 就用；
+  // 不带类型声明的"裸文本"宽容当空对象（保持老脚本可用），
+  // 但 Content-Type 明明说自己是 JSON 却解析失败的，必须直接报 400 ——
+  // 静默吞成 {} 会让客户端 bug 表现为莫名其妙的"请选择仓库"，最难排查。
+  app.addContentTypeParser('*', { parseAs: 'string' }, (req, body, done) => {
+    const text = String(body ?? '').trim();
+    if (!text) return done(null, {});
+    try {
+      done(null, JSON.parse(text));
+    } catch {
+      const ct = String(req.headers['content-type'] ?? '').toLowerCase();
+      if (ct.includes('json')) {
+        return done(new AppError('请求体不是合法 JSON', 400, 'BAD_REQUEST'), undefined);
+      }
       done(null, {});
     }
   });
@@ -133,9 +153,7 @@ export function buildApp(opts: { https?: { key: string; cert: string } } = {}) {
   // 优雅关闭端点：只允许本机调用（托盘程序走的这条路）。
   // 不要求登录是因为停止脚本没有会话；限定回环地址后远程无法触发。
   app.post('/api/system/shutdown', async (req, reply) => {
-    const ip = (req.ip ?? '').replace('::ffff:', '');
-    const loopback = ip === '127.0.0.1' || ip === '::1' || ip === 'localhost';
-    if (!loopback) {
+    if (!isLocalRequest(req)) {
       return reply.code(403).send({ message: '关闭服务只允许在本机执行' });
     }
     reply.send({ ok: true, message: '服务正在停止' });

@@ -1,4 +1,18 @@
+import type { FastifyRequest } from 'fastify';
 import type { z, ZodTypeAny } from 'zod';
+
+/**
+ * 是否本机（回环）发起的请求。
+ *
+ * 只看 TCP 连接的真实源地址，**不看 req.ip** —— req.ip 会被
+ * X-Forwarded-For 之类的头改写（Fastify 开了 trustProxy 时尤其如此），
+ * 而这几个守卫端点前面根本没有反向代理：远程伪造一个头就能"冒充本机"，
+ * 直接关停服务 / 触发备份 / 改启动项。绕过代理层，从 socket 上取。
+ */
+export function isLocalRequest(req: FastifyRequest): boolean {
+  const raw = (req.raw.socket.remoteAddress ?? '').replace('::ffff:', '').replace(/^\[|\]$/g, '');
+  return raw === '127.0.0.1' || raw === '::1' || raw === 'localhost';
+}
 
 /** 业务异常：会被统一错误处理器翻译成对应 HTTP 状态码与中文提示 */
 export class AppError extends Error {
