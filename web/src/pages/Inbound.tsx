@@ -195,7 +195,8 @@ export default function Inbound() {
                       重新打印标签
                     </Button>
                     <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                      标签纸 {LABEL.widthMm}×{LABEL.heightMm}mm 热敏
+                      标签纸 {LABEL.widthMm}×{LABEL.heightMm}mm 热敏（打印时纸张选
+                      {LABEL.widthMm}×{LABEL.heightMm}mm，方向会自动横向；显示纵向说明纸张还没选对）
                     </Typography.Text>
                   </Space>
                 </div>
