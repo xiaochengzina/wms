@@ -6,6 +6,7 @@ import { currentUser, requirePermission } from '../lib/auth.js';
 import { writeAudit } from '../lib/audit.js';
 import { cancelOutboundOrder, confirmOutboundOrder, parseSnList } from '../services/stock.js';
 import { OUTBOUND_TYPE_KEYS, OUTBOUND_TYPES, outboundRequiresPartner, outboundRequiresTargetWarehouse } from '../../shared/constants.js';
+import { findDraftHold, lineSns, serialCreates } from '../services/orderSerials.js';
 
 const lineSchema = z.object({
   productId: z.string().min(1, '请选择商品'),
@@ -47,7 +48,8 @@ function normalizeLines(lines: z.infer<typeof lineSchema>[], type: string) {
       productId: line.productId,
       qty: line.qty,
       unitPriceCents: line.unitPriceCents,
-      snList: sns.length ? JSON.stringify(sns) : null,
+      // 序列号进子表（草稿期间在 heldSn 上占位），不再存 JSON 字符串
+      serials: { create: serialCreates(sns, true) },
       remark: line.remark ?? null,
     };
   });
@@ -55,7 +57,7 @@ function normalizeLines(lines: z.infer<typeof lineSchema>[], type: string) {
   return { rows, totalQty, totalAmount };
 }
 
-async function validateRefs(body: z.infer<typeof orderSchema>) {
+async function validateRefs(body: z.infer<typeof orderSchema>, excludeOrderId?: string) {
   const warehouse = await prisma.warehouse.findUnique({ where: { id: body.warehouseId } });
   if (!warehouse) throw badRequest('仓库不存在');
 
@@ -86,6 +88,12 @@ async function validateRefs(body: z.infer<typeof orderSchema>) {
   // 提前校验序列号：能在草稿阶段就发现扫错的号，不用等到确认
   const allSns = [...new Set(body.lines.flatMap((l) => parseSnList(l.snList)))];
   if (allSns.length === 0) return;
+
+  // 跨单据占位：一台机器不能同时被两张出库草稿选中（同一批机器分两次点确认会重复扣减，
+  // 以前要到确认时才被"这台不在库"拦下）。数据库的唯一索引是并发下的最终防线，
+  // 这里先查一次是为了报出"被哪张单占着"。
+  const held = await findDraftHold('OUT', allSns, excludeOrderId);
+  if (held) throw conflict(`序列号 ${held.sn} 已在出库单「${held.orderNo}」的草稿里，请先撤销或完成那张单`);
 
   const serials = await prisma.serialItem.findMany({
     where: { sn: { in: allSns } },
@@ -154,7 +162,7 @@ export default async function outboundRoutes(app: FastifyInstance) {
         partner: true,
         warehouse: true,
         operator: { select: { id: true, displayName: true, username: true } },
-        lines: { include: { product: true }, orderBy: { id: 'asc' } },
+        lines: { include: { product: true, serials: true }, orderBy: { id: 'asc' } },
       },
     });
     if (!order) throw notFound('出库单不存在');
@@ -162,7 +170,8 @@ export default async function outboundRoutes(app: FastifyInstance) {
       ...order,
       extra: undefined,
       targetWarehouseId: order.extra ? (JSON.parse(order.extra).targetWarehouseId ?? null) : null,
-      lines: order.lines.map((l) => ({ ...l, sns: parseSnList(l.snList) })),
+      // 响应形状不变：lines[].sns 仍是字符串数组，只是来源从 JSON 列换成子表
+      lines: order.lines.map((l) => ({ ...l, serials: undefined, sns: lineSns(l) })),
     };
   });
 
@@ -217,7 +226,8 @@ export default async function outboundRoutes(app: FastifyInstance) {
     if (!existing) throw notFound('出库单不存在');
     if (existing.status !== 'DRAFT') throw conflict('只有草稿状态的单据可以修改');
 
-    await validateRefs(body);
+    // 改草稿时不能把自己那张单当成"别人占位"
+    await validateRefs(body, id);
     const { rows, totalQty, totalAmount } = normalizeLines(body.lines, body.type);
     const extra = body.targetWarehouseId ? JSON.stringify({ targetWarehouseId: body.targetWarehouseId }) : null;
 

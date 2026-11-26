@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { prisma } from '../db.js';
 import { pageParams, paged, parse, toDate } from '../lib/http.js';
 import { requirePermission } from '../lib/auth.js';
-import { parseSnList } from '../services/stock.js';
+import { lineSns } from '../services/orderSerials.js';
 import { INBOUND_TYPES, OUTBOUND_TYPES, ORDER_STATUS, SERIAL_STATUS } from '../../shared/constants.js';
 import { handlerFromRemark, orderHandler } from '../../shared/remark.js';
 import { specLine } from '../../shared/spec.js';
@@ -82,7 +82,8 @@ function buildWhere(f: HistoryFilter) {
     common.OR = [
       { orderNo: { contains: keyword } },
       { remark: { contains: keyword } },
-      { lines: { some: { snList: { contains: keyword.toUpperCase() } } } },
+      // 走子表的关系查询（sn 上有索引），不再对 JSON 字符串做 contains 全表扫
+      { lines: { some: { serials: { some: { sn: { contains: keyword.toUpperCase() } } } } } },
       { lines: { some: { product: { name: { contains: keyword } } } } },
     ];
   }
@@ -92,7 +93,7 @@ function buildWhere(f: HistoryFilter) {
 
 /** 把入库单/出库单统一成界面要的形状 */
 function normalize(o: any, direction: 'IN' | 'OUT') {
-  const sns = (o.lines ?? []).flatMap((l: any) => parseSnList(l.snList));
+  const sns = (o.lines ?? []).flatMap((l: any) => lineSns(l));
   const names = Array.from(new Set((o.lines ?? []).map((l: any) => l.product?.name).filter(Boolean)));
   return {
     id: o.id,
@@ -129,7 +130,7 @@ const include = {
   warehouse: { select: { id: true, name: true } },
   operator: { select: { displayName: true } },
   partner: { select: { name: true } },
-  lines: { include: { product: { select: { name: true, sku: true, cpu: true, gpu: true, ram: true, disk: true } } } },
+  lines: { include: { product: { select: { name: true, sku: true, cpu: true, gpu: true, ram: true, disk: true } }, serials: true } },
 } as const;
 
 /** 拉取符合条件的记录（已合并、已按时间倒序） */

@@ -9,6 +9,7 @@ import { findOrCreateProduct } from '../lib/sku.js';
 import { parsePastedRow } from '../../shared/pastedRow.js';
 import { INBOUND_TYPE_KEYS, INBOUND_TYPES, SERIAL_STATUS } from '../../shared/constants.js';
 import { handlerFromRemark, orderHandler } from '../../shared/remark.js';
+import { findDraftHold, lineSns, serialCreates } from '../services/orderSerials.js';
 
 const lineSchema = z.object({
   productId: z.string().min(1, '请选择商品'),
@@ -54,7 +55,8 @@ function normalizeLines(lines: z.infer<typeof lineSchema>[], type: string) {
       productId: line.productId,
       qty: line.qty,
       unitCostCents: line.unitCostCents,
-      snList: sns.length ? JSON.stringify(sns) : null,
+      // 序列号进子表（草稿期间在 heldSn 上占位），不再存 JSON 字符串
+      serials: { create: serialCreates(sns, true) },
       remark: line.remark ?? null,
     };
   });
@@ -62,7 +64,7 @@ function normalizeLines(lines: z.infer<typeof lineSchema>[], type: string) {
   return { rows, totalQty, totalAmount };
 }
 
-async function validateRefs(body: z.infer<typeof orderSchema>) {
+async function validateRefs(body: z.infer<typeof orderSchema>, excludeOrderId?: string) {
   const warehouse = await prisma.warehouse.findUnique({ where: { id: body.warehouseId } });
   if (!warehouse) throw badRequest('仓库不存在');
 
@@ -84,6 +86,12 @@ async function validateRefs(body: z.infer<typeof orderSchema>) {
     if (dupCheck.has(sn)) throw badRequest(`序列号 ${sn} 在单据中重复`);
     dupCheck.add(sn);
   }
+
+  // 跨单据占位：一台机器不能同时被两张入库草稿占着。
+  // 数据库的 InboundSerial_heldSn_key 是唯一防线（并发下靠它），这里先查一次是为了
+  // 能说清"被哪张单占着"——只报"已存在"的话，仓管得自己翻草稿列表去找。
+  const held = await findDraftHold('IN', sns, excludeOrderId);
+  if (held) throw conflict(`序列号 ${held.sn} 已被入库单「${held.orderNo}」的草稿占用，请先撤销那张单`);
 }
 
 const quickSchema = z.object({
@@ -153,7 +161,7 @@ export default async function inboundRoutes(app: FastifyInstance) {
         partner: true,
         warehouse: true,
         operator: { select: { id: true, displayName: true, username: true } },
-        lines: { include: { product: true }, orderBy: { id: 'asc' } },
+        lines: { include: { product: true, serials: true }, orderBy: { id: 'asc' } },
       },
     });
     if (!order) throw notFound('入库单不存在');
@@ -161,7 +169,8 @@ export default async function inboundRoutes(app: FastifyInstance) {
       ...order,
       handler: orderHandler(order),
       remark: handlerFromRemark(order.remark).remark,
-      lines: order.lines.map((l) => ({ ...l, sns: parseSnList(l.snList) })),
+      // 响应形状不变：仍然是 lines[].sns 字符串数组，只是来源从 JSON 列换成子表
+      lines: order.lines.map((l) => ({ ...l, serials: undefined, sns: lineSns(l) })),
     };
   });
 
@@ -269,7 +278,9 @@ export default async function inboundRoutes(app: FastifyInstance) {
                 productId: product.id,
                 qty: 1,
                 unitCostCents: product.costCents,
-                snList: JSON.stringify([sn]),
+                // 建单即占位：如果这个 SN 已被别的草稿占着，唯一索引会让整个事务回滚，
+                // 不会出现"建了草稿、确认时才报错、机器却已经贴了标签"的情况
+                serials: { create: [{ sn, heldSn: sn }] },
                 // 备注写到行上，确认入库时会带到这台机器的记录里
                 remark: remarkText || null,
               },
@@ -365,7 +376,9 @@ export default async function inboundRoutes(app: FastifyInstance) {
                   productId: serial.productId,
                   qty: 1,
                   unitCostCents: costCents,
-                  snList: JSON.stringify([sn]),
+                  // 建单即占位：如果这个 SN 已被别的草稿占着，唯一索引会让整个事务回滚，
+                // 不会出现"建了草稿、确认时才报错、机器却已经贴了标签"的情况
+                serials: { create: [{ sn, heldSn: sn }] },
                   remark: body.remark || null,
                 },
               ],
@@ -410,7 +423,8 @@ export default async function inboundRoutes(app: FastifyInstance) {
     if (!existing) throw notFound('入库单不存在');
     if (existing.status !== 'DRAFT') throw conflict('只有草稿状态的单据可以修改');
 
-    await validateRefs(body);
+    // 改草稿时不能把自己那张单当成"别人占位"
+    await validateRefs(body, id);
     const { rows, totalQty, totalAmount } = normalizeLines(body.lines, body.type);
 
     const order = await prisma.$transaction(async (tx) => {

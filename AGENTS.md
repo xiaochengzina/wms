@@ -46,6 +46,13 @@ npm run db:migrate     # 已经包含 generate，见下
 **加列/删列以外的东西更要写迁移**：`db push` 是"把库算成和 schema 一致"，它可能选择
 建新表再搬数据这种你没预料的做法；迁移是"执行你写好的 SQL"，可 review、可回看、可带数据回填。
 
+**跑 `db:migrate` 之前先把服务停掉**（Windows）。`db:migrate` 是 `migrate deploy && prisma generate`
+两步，而运行中的进程占着 `query_engine-windows.dll.node`，第二步会报
+`EPERM: operation not permitted, rename ...query_engine-windows.dll.node` ——
+**前半段已经成功**，于是数据库是新 schema、Client 还是旧 schema，
+每个接口 500，正是上面 2026-11-26 那个雷的另一种引信。
+停服务：`curl -X POST http://127.0.0.1/api/system/shutdown`（或 `npm run stop`）。
+
 老库第一次用迁移前，先 `npm run db:baseline`（只补迁移历史，不动业务数据）。
 
 ### 特例：循环里动态注册的端点
@@ -89,7 +96,7 @@ npm run db:migrate     # 已经包含 generate，见下
 ## 四、自检命令
 
 ```bash
-npm run check          # 类型检查 + 解析 41 项 + 完整性模糊测试 + 接口回归 192 项 + queryKey 约定 5 项 + 文档漂移（约 20 秒）
+npm run check          # 类型检查 + 解析 41 项 + 完整性模糊测试 + 接口回归 202 项 + queryKey 约定 5 项 + 文档漂移（约 20 秒）
 npm run test:browser   # 7 条界面自检：桌面全流程 / 手机端 14 页 / 标签 3 条 / 相机 / 二维码（约 2 分 10 秒）
 npm run test:ui        # 单独跑某一条：桌面端全流程 + 截图
 npm run test:mobile    # 390×844 逐页查横向溢出（覆盖全部 14 页）

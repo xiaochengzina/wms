@@ -76,7 +76,7 @@ export interface InboundLine {
   qty: number;
   unitCostCents: number;
   unitPriceCents?: number;
-  snList?: string | null;
+  /** 响应里是这台机器所在行的序列号清单（来自子表 InboundSerial/OutboundSerial） */
   sns?: string[];
   remark?: string | null;
   product?: Product;

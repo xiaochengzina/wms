@@ -125,6 +125,51 @@ async function main() {
   };
   check('草稿状态不影响库存', qtyOf(summary) === 0);
 
+  // ---------------------------------------------------------------- 草稿占位（InboundSerial.heldSn 唯一索引）
+  // 这是 snList 从 JSON 字符串列搬进子表后要买到的东西：同一台机器不能同时被两张草稿占着，
+  // 而且占位什么时候放开必须精确 —— 释放少了机器永远进不了新草稿，释放多了等于没防。
+  const SN_HOLD = `E2EHD${Date.now().toString(36).toUpperCase()}`;
+  const holdA = await call('/inbound', 'POST', {
+    warehouseId,
+    locationId,
+    lines: [{ productId, qty: 1, unitCostCents: 1000, snList: [SN_HOLD] }],
+  });
+  check('建占位草稿 A', holdA.status === 200 && holdA.data?.id, JSON.stringify(holdA.data?.message ?? holdA.status));
+  const holdB = await call('/inbound', 'POST', {
+    warehouseId,
+    locationId,
+    lines: [{ productId, qty: 1, unitCostCents: 1000, snList: [SN_HOLD] }],
+  });
+  check('同一序列号不能被两张入库草稿同时占用', expectFail(holdB, '已被入库单'), JSON.stringify(holdB.data?.message ?? holdB.status));
+  check(
+    '占位冲突要点名是哪张单（否则仓管得自己翻草稿列表）',
+    String(holdB.data?.message ?? '').includes(holdA.data?.orderNo ?? '###不存在###'),
+    JSON.stringify(holdB.data?.message),
+  );
+  // 改草稿时不能把自己当成"别人占位"
+  const holdAself = await call(`/inbound/${holdA.data?.id}`, 'PUT', {
+    warehouseId,
+    locationId,
+    lines: [{ productId, qty: 1, unitCostCents: 1000, snList: [SN_HOLD] }],
+  });
+  check('草稿改自己明细不被占位拦住', holdAself.status === 200, JSON.stringify(holdAself.data?.message ?? holdAself.status));
+  await call(`/inbound/${holdA.data?.id}/cancel`, 'POST');
+  const holdC = await call('/inbound', 'POST', {
+    warehouseId,
+    locationId,
+    lines: [{ productId, qty: 1, unitCostCents: 1000, snList: [SN_HOLD] }],
+  });
+  check('撤销草稿后占位被释放（同一个号可以重新建单）', holdC.status === 200, JSON.stringify(holdC.data?.message ?? holdC.status));
+  await call(`/inbound/${holdC.data?.id}/cancel`, 'POST');
+
+  const holdDetail = await call(`/inbound/${inboundId}`);
+  check(
+    '明细响应仍返回 lines[].sns 数组（存储换成子表但形状不变）',
+    Array.isArray(holdDetail.data?.lines?.[0]?.sns) && holdDetail.data.lines[0].sns.includes(SN1),
+    JSON.stringify(holdDetail.data?.lines?.[0]?.sns),
+  );
+  check('明细不再带 snList 字段', holdDetail.data?.lines?.[0]?.snList === undefined, String(holdDetail.data?.lines?.[0]?.snList));
+
   const confirmIn = await call(`/inbound/${inboundId}/confirm`, 'POST');
   check('确认入库单', confirmIn.status === 200 && confirmIn.data?.status === 'CONFIRMED', confirmIn.data?.message);
 
@@ -786,6 +831,35 @@ async function main() {
   // 历史类型带方向前缀：只查一张表
   const outOther = await call('/history?type=OUT:OTHER');
   check('type=OUT:OTHER 不会把入库的「其它」一起带出来', outOther.status === 200 && (outOther.data?.items ?? []).every((x) => x.direction === 'OUT'), JSON.stringify((outOther.data?.items ?? []).map((x) => x.direction)));
+
+  // 按 SN 搜历史：以前是对 JSON 字符串做 contains，现在走子表关系查询 —— 行为必须一致
+  const bySnHist = await call(`/history?q=${SN_HOLD}`);
+  check(
+    '按序列号仍能搜到历史记录（子表关系查询替代了 JSON contains）',
+    (bySnHist.data?.items ?? []).some((x) => (x.sns ?? []).includes(SN_HOLD)),
+    JSON.stringify({ total: bySnHist.data?.total, sns: (bySnHist.data?.items ?? []).map((x) => x.sns?.length) }),
+  );
+
+  // 出库侧的占位：同一台机器不能同时出现在两张出库草稿里
+  const freeStock = await call('/stock/serials?status=IN_STOCK&pageSize=50');
+  const holdOutSn = (freeStock.data?.items ?? []).map((x) => x.sn).find((sn) => sn && !sn.startsWith('E2EBK'));
+  if (holdOutSn) {
+    const holder = (freeStock.data?.items ?? []).find((x) => x.sn === holdOutSn);
+    const mk = () => call('/outbound', 'POST', {
+      type: 'OTHER',
+      warehouseId: holder?.warehouse?.id ?? warehouseId,
+      lines: [{ productId: holder?.productId ?? productId, qty: 1, unitPriceCents: 0, snList: [holdOutSn] }],
+    });
+    const oA = await mk();
+    const oB = await mk();
+    check('同一台机器不能进两张出库草稿', oA.status === 200 && expectFail(oB, '已在出库单'), JSON.stringify({ a: oA.status, b: oB.data?.message ?? oB.status }));
+    await call(`/outbound/${oA.data?.id}/cancel`, 'POST');
+    const oC = await mk();
+    check('撤销出库草稿后该机器可重新入选', oC.status === 200, JSON.stringify(oC.data?.message ?? oC.status));
+    await call(`/outbound/${oC.data?.id}/cancel`, 'POST');
+  } else {
+    check('同一台机器不能进两张出库草稿', false, '在库机器不够，占位用例没跑起来');
+  }
 
   // 盘点扫码上限
   const manySns = await call(`/stocktakes/${stId}/scan`, 'POST', { sns: Array.from({ length: 2001 }, (_, i) => `OVER${i}`) });

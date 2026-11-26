@@ -337,8 +337,8 @@ model InboundLine {
   qty           Int
   unitCostCents Int @default(0)
 
-  /// JSON 字符串数组，该行的序列号清单；采购入库必须有
-  snList String?
+  /// 该行的序列号清单（一行一个号，取代原来的 snList JSON 字符串列）
+  serials InboundSerial[]
 
   remark String?
 
@@ -347,6 +347,31 @@ model InboundLine {
 
   @@index([orderId])
   @@index([productId])
+}
+
+/// 入库单某一行的一个序列号。
+///
+/// 为什么不是 `InboundLine.snList` 那种 JSON 字符串列：字符串列查不了（"这台机器被哪些单子占着"
+/// 只能 `contains` 全表扫）、`JSON.parse` 散在十几处、而且两张草稿可以写同一个 SN，
+/// 到确认时才拦 —— 人已经扫过一遍了。
+///
+/// `heldSn` 是草稿占位的关键：**草稿期间等于 sn，确认或作废后改成 null**。
+/// SQLite 的唯一索引不约束 NULL（多个 NULL 视为互不相等），所以 `@@unique([heldSn])`
+/// 正好表达"同一台机器最多被一张未确认的单据占着"，由数据库保证，不靠应用先查后写。
+model InboundSerial {
+  id     String @id @default(cuid())
+  lineId String
+  sn     String
+  /// 见模型说明：DRAFT 期间 = sn（唯一），CONFIRMED / CANCELLED 后置为 null
+  heldSn String?
+
+  line     InboundLine @relation(fields: [lineId], references: [id], onDelete: Cascade)
+  createdAt DateTime    @default(now())
+
+  @@unique([lineId, sn])
+  @@unique([heldSn])
+  @@index([sn])
+  @@index([lineId])
 }
 
 // ---------------------------------------------------------------- 出库单
@@ -400,8 +425,8 @@ model OutboundLine {
   qty            Int
   unitPriceCents Int @default(0)
 
-  /// JSON 字符串数组，出库必须精确到序列号
-  snList String?
+  /// 该行的序列号清单（见 InboundSerial 的设计说明）
+  serials OutboundSerial[]
 
   remark String?
 
@@ -410,6 +435,23 @@ model OutboundLine {
 
   @@index([orderId])
   @@index([productId])
+}
+
+/// 出库单某一行的一个序列号。设计理由与占位机制同 InboundSerial。
+model OutboundSerial {
+  id     String @id @default(cuid())
+  lineId String
+  sn     String
+  /// DRAFT 期间 = sn（唯一），CONFIRMED / CANCELLED 后置为 null
+  heldSn String?
+
+  line      OutboundLine  @relation(fields: [lineId], references: [id], onDelete: Cascade)
+  createdAt DateTime      @default(now())
+
+  @@unique([lineId, sn])
+  @@unique([heldSn])
+  @@index([sn])
+  @@index([lineId])
 }
 
 // ---------------------------------------------------------------- 审计与配置

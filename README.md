@@ -520,7 +520,7 @@ npm run release -- --green         # 绿色版，约 80MB：零安装，解压�
 ```bash
 npm run check
 # = 类型检查 + Excel解析41项 + 完整性模糊测试（8 条不变量）
-#   + 接口回归192项 + queryKey约定5项 + 文档漂移自检         （约 20 秒）
+#   + 接口回归202项 + queryKey约定5项 + 文档漂移自检         （约 20 秒）
 
 npm run test:browser   # 上面那五条之外的 7 条界面自检一次跑完   （约 2 分 10 秒）
 ```
@@ -633,6 +633,9 @@ npx tsx -e "import{PrismaClient}from'@prisma/client';import{hashPassword}from'./
    系统会回放流水把机器恢复回归还前的状态（借出/已售/维修 + 原出库单号）。
 5. **一台机器只有一个归属**：任何出入库都会校验 SN 当前挂的商品和单据明细行一致；
    同一「型号+CPU+显卡+内存+硬盘」配置只允许建一个型号（specKey 唯一约束，历史裂号用 `npm run db:backfill-spec` 合并）。
+   这一条现在**从建草稿那一刻就成立**：明细行的序列号存在 `InboundSerial` / `OutboundSerial` 表里，
+   草稿期间占位（唯一索引），同一台机器进不了第二张未确认的单据；确认或作废后自动释放。
+   以前是两张草稿都能填同一个号、到确认时才报错——那时标签可能已经贴错了。
 6. **文档与代码同一次提交**：改了 `src/server/**` 或 `src/shared/**`，`docs\接口清单.md` 必须一起改，
    结构/口径变了要改 `docs\架构.md`。这条有机械校验（`npm run test:docs`，已并入 `npm run check`），
    不靠自觉。完整规定见 `AGENTS.md`。

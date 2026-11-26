@@ -164,7 +164,7 @@ export default async function loanRoutes(app: FastifyInstance) {
                 productId: serial.productId,
                 qty: 1,
                 unitCostCents: serial.costCents,
-                snList: JSON.stringify([serial.sn]),
+                serials: { create: [{ sn: serial.sn, heldSn: serial.sn }] },
               },
             ],
           },

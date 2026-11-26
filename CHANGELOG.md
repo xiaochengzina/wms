@@ -469,6 +469,42 @@
   也有 null（还没选中库位时的明细查询）。收窄成 `string|number` 只会逼人绕回字面量数组，
   正是这个文件要消灭的写法。
 
+### 架构调整第六批：明细行的序列号从 JSON 字符串列搬进真正的表
+
+清单最后一项，也是范围最大的一项。`InboundLine.snList` / `OutboundLine.snList` 是
+"序列号清单塞进一个字符串列"，三宗罪都是实测踩过的：
+**查不了**（"这台机器被哪些单子占着"只能对字符串做 `contains` 全表扫）、
+**`JSON.parse` 散在十几处**（任何一处漏了 try/catch 就是一个 500）、
+以及**两张草稿可以写同一个 SN，到确认时才拦** —— 而那时标签可能已经贴错了。
+
+- 新增 `InboundSerial` / `OutboundSerial`（迁移 `20261127120000_order_serial_table`）：**一行一个号**，
+  FK 到明细行 + `onDelete: Cascade`。用**两张**而不是一张 `OrderSerial`，是因为明细行本来就分属
+  两张父表；只有一张表的话 `lineId` 只能是裸标量，改明细时就得手工清子表 —— 漏一次就留下
+  一个永远释放不掉的占位。FK + 级联把这类错误变成不可能。
+- **草稿占位靠 `heldSn` 上的唯一索引**：草稿期间 `heldSn = sn`，确认或作废后置为 null。
+  SQLite 的唯一索引不约束 NULL，所以一个索引正好表达"同一台机器最多被一张未确认的单据占着"，
+  由数据库保证，不是靠应用"先查后写"。先查仍然保留 —— 是为了能在错误信息里点名"被哪张单占着"，
+  只报"已存在"的话仓管得自己翻草稿列表。
+- **接口形状基本没变**：请求仍然收 `snList`（数组或粘贴文本），响应仍然给 `lines[].sns: string[]`，
+  只是 `snList` 字段从响应里去掉了。`/history` 按 SN 搜索改成走关系查询（有索引），行为一致。
+- 迁移带回填：用 `json_each` 展开旧 JSON 列，`upper(trim())` 与 `parseSnList` 的归一化保持一致。
+  同一个 SN 被多张草稿占着时（旧写法允许，正是要修的缺陷）只有**最早那张**保留占位、
+  其余的照常建行但 `heldSn=null` —— 否则建不起唯一索引、迁移直接失败。坏 JSON 值丢弃而不是让迁移崩。
+  取舍写进迁移文件，和 `LocationMove` 回填同一套原则：**宁可少标几个占位，也不造出错行**。
+  在正式库的一致性快照上演练过，再应用到正式库：两边都是 133 + 110 = 243 行、
+  0 处"占位落在非草稿单上"、`snList` 列确认已删。
+- 新增 `src/server/services/orderSerials.ts` 收住全部读写入口（`serialCreates` / `lineSns` /
+  `findDraftHold` / `releaseHolds`）。它**故意不接受原始输入**（解析函数在 `stock.ts`，
+  而 `stock.ts` 要用它，引过来就是循环 import）。
+- 回归 192 → 202 项：两张入库草稿抢同一台机器被拒、错误信息点名占用方、改自己草稿不被拦、
+  撤销后占位释放、出库侧同样三条、明细响应仍带 `sns` 且不再带 `snList`、按 SN 仍能搜到历史。
+  **占位这条新防线做了变异测试**：把 `serialCreates` 的 `heldSn` 改成恒 null，
+  三条断言立刻红（`{"a":200,"b":200}`），改回来即绿 —— 证明它们不是"恒真"的摆设。
+- 新踩到的 Windows 坑（已写进 `AGENTS.md`）：服务在跑的时候 `prisma generate` 会
+  `EPERM: operation not permitted, rename query_engine-windows.dll.node`，因为它占着那个 DLL。
+  表现是 `db:migrate` 前半段成功、后半段报 Error —— **数据库已经迁移、Client 却仍是旧 schema**，
+  正是 AGENTS 里那条"500 全线但只报覆盖 0 次"的同一个雷。改结构前必须先把服务停掉。
+
 ### 已知缺口（本轮之后仍然存在的）
 
 到这里，四路审查列出的问题只剩这些：

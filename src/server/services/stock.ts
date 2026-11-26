@@ -8,6 +8,7 @@ import {
   RETURN_INBOUND_STATUS,
   SERIAL_STATUS,
 } from '../../shared/constants.js';
+import { lineSns, releaseHolds } from './orderSerials.js';
 
 /** 交互式事务配置：序列号逐件处理可能较慢，放宽超时 */
 export const TX_OPTIONS = { timeout: 30_000, maxWait: 15_000 };
@@ -114,7 +115,7 @@ export async function confirmInboundOrder(orderId: string, ctx: OpCtx, executor?
 async function confirmInboundTx(tx: any, orderId: string, ctx: OpCtx) {
   const order = await tx.inboundOrder.findUnique({
     where: { id: orderId },
-    include: { lines: { include: { product: true } } },
+    include: { lines: { include: { product: true, serials: true } } },
   });
   if (!order) throw notFound('入库单不存在');
   if (order.status !== 'DRAFT') {
@@ -141,7 +142,7 @@ async function confirmInboundTx(tx: any, orderId: string, ctx: OpCtx) {
 
   for (const line of order.lines) {
     if (line.qty <= 0) throw badRequest(`商品「${line.product.name}」的数量必须大于 0`);
-    const sns = parseSnList(line.snList);
+    const sns = lineSns(line);
 
     if (meta.requireSn && sns.length !== line.qty) {
       throw badRequest(
@@ -263,6 +264,9 @@ async function confirmInboundTx(tx: any, orderId: string, ctx: OpCtx) {
     await tx.stockLedger.createMany({ data: ledgerRows });
   }
 
+  // 确认之后占位必须消失：账已落到流水上，再占着会让同一台机器进不了下一张草稿
+  await releaseHolds(tx, 'IN', order.id);
+
   return tx.inboundOrder.update({
     where: { id: order.id },
     data: {
@@ -304,7 +308,7 @@ async function validLedgerRows(tx: any, rows: any[], excludeOrderNo: string) {
 async function cancelInboundTx(tx: any, orderId: string, ctx: OpCtx) {
   const order = await tx.inboundOrder.findUnique({
     where: { id: orderId },
-    include: { lines: { include: { product: true } } },
+    include: { lines: { include: { product: true, serials: true } } },
   });
   if (!order) throw notFound('入库单不存在');
   if (order.status === 'CANCELLED') throw conflict('单据已作废，无需重复操作');
@@ -318,6 +322,10 @@ async function cancelInboundTx(tx: any, orderId: string, ctx: OpCtx) {
     data: { status: 'CANCELLED', cancelledAt: new Date(), operatorId: ctx.userId },
   });
   if (claim.count !== 1) throw conflict('单据已作废，无需重复操作');
+
+  // 草稿被撤销时必须释放 heldSn 占位，否则那台机器永远进不了新草稿；
+  // 已确认的单在确认时就释放过了，这里再跑一次是空操作。
+  await releaseHolds(tx, 'IN', orderId);
 
   // 草稿直接作废，不涉及库存
   if (order.status === 'DRAFT') {
@@ -480,7 +488,7 @@ export async function confirmOutboundOrder(orderId: string, ctx: OpCtx, executor
   const body = async (tx: any): Promise<any> => {
     const order = await tx.outboundOrder.findUnique({
       where: { id: orderId },
-      include: { lines: { include: { product: true } } },
+      include: { lines: { include: { product: true, serials: true } } },
     });
     if (!order) throw notFound('出库单不存在');
     if (order.status !== 'DRAFT') {
@@ -518,7 +526,7 @@ export async function confirmOutboundOrder(orderId: string, ctx: OpCtx, executor
 
     for (const line of order.lines) {
       if (line.qty <= 0) throw badRequest(`商品「${line.product.name}」的数量必须大于 0`);
-      const sns = parseSnList(line.snList);
+      const sns = lineSns(line);
 
       if (meta.requireSn && sns.length !== line.qty) {
         throw badRequest(
@@ -624,6 +632,9 @@ export async function confirmOutboundOrder(orderId: string, ctx: OpCtx, executor
 
     if (ledgerRows.length > 0) await tx.stockLedger.createMany({ data: ledgerRows });
 
+    // 确认之后占位必须消失（理由同入库侧：账已落到流水上）
+    await releaseHolds(tx, 'OUT', order.id);
+
     return tx.outboundOrder.update({
       where: { id: order.id },
       data: {
@@ -658,6 +669,9 @@ export async function cancelOutboundOrder(orderId: string, ctx: OpCtx) {
       data: { status: 'CANCELLED', cancelledAt: new Date(), operatorId: ctx.userId },
     });
     if (claim.count !== 1) throw conflict('单据已作废，无需重复操作');
+
+    // 释放 heldSn 占位（理由同入库撤销那段）
+    await releaseHolds(tx, 'OUT', orderId);
 
     if (order.status === 'DRAFT') {
       return tx.outboundOrder.update({
