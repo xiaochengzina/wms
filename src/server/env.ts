@@ -9,10 +9,15 @@ export const ROOT_DIR = path.resolve(here, '../..');
 export const DATA_DIR = path.join(ROOT_DIR, 'data');
 
 // 加载 .env。Node 20.12+ 内置 process.loadEnvFile，无需 dotenv 依赖。
+// 注意：loadEnvFile 会无条件覆盖已有环境变量，所以先记下外部注入的值再恢复回来——
+// 否则 `DATABASE_URL=… node scripts/xxx` 这种指到别处库的用法会被 .env 悄悄顶回生产库。
 const envFile = path.join(ROOT_DIR, '.env');
 if (fs.existsSync(envFile)) {
   try {
+    const injected: Record<string, string> = {};
+    for (const [k, v] of Object.entries(process.env)) if (v !== undefined) injected[k] = v;
     process.loadEnvFile(envFile);
+    for (const [k, v] of Object.entries(injected)) process.env[k] = v;
   } catch {
     // 忽略：环境变量可能已由外部注入
   }
