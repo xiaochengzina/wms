@@ -366,7 +366,12 @@ ${WITH_DEPS ? '    npm run setup' : '    npm install\n    npm run build\n    npm
   1. 先备份（系统设置里点「立即备份」）
   2. 停掉服务，保留 data\\ 和 backups\\ 两个目录
   3. 用新版本的其它文件覆盖（别覆盖 data 和 backups）
-  4. npm install（如果依赖有变化）→ npm run build → 启动
+  4. npm install（如果依赖有变化）→ npm run build
+  5. **更新数据库结构**：npm run db:migrate
+     - 第一次用迁移的老库先跑一次 npm run db:baseline（只补迁移历史，不动业务数据）
+     - 绿色包没有命令行环境：双击「更新数据库结构.bat」（只加新列；改名/改类型会拒绝并说明原因）
+     - 漏了这一步的典型症状：启动时提示"数据库结构落后于代码"，或第一次写入报 no such column
+  6. 启动服务
 
 【七、端口改了】
   改 .env 里的 PORT（默认 80）。改完记得防火墙也要放行对应端口。

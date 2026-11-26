@@ -239,15 +239,67 @@
 - 表格里 `size="small"` 链接按钮的触摸目标：antd 的 small 控件高度本来就是 24px，
   满足 WCAG 2.5.8 的最小尺寸；再放大只会破坏密集表格的行高与横向布局。
 
+### 第四批：托盘、迁移历史、对账索引，并把"明确不修的"写成决定
+
+**托盘程序（`scripts/WMS-Tray.cs`，已重编，PE 子系统仍是窗口型 = 不弹黑框）**
+
+- 状态检测移出 UI 线程。`System.Windows.Forms.Timer` 的 Tick 本来跑在界面线程，而 `UpdateStatus()`
+  在里面同步做 TCP 连接（最坏 400ms）+ 向服务问地址（最坏 2s）—— 服务卡死时右键菜单会跟着"未响应"，
+  而那恰好是你最需要用它重启服务的时刻。现在探测走后台线程、结果用主线程上下文回投更新菜单，
+  并加了重入保护（上一次没回来就跳过这次，不排队堆积）。
+- 单实例互斥不再静默 `return`：第二个实例弹一句"托盘已经在运行"。以前双击没反应，
+  分不清"已经有一个在跑（正常）"和"托盘崩了/被安全软件拦了（异常）"。
+- `StartServer()` 从 bool 改成四态（已运行 / 已启动 / 正在启动 / 失败）。
+  冷启动要建数据库连接、跑自检、可能还要生成证书，1~3 秒很正常；
+  以前"进程活着但还没监听"直接返回 false，运维看到"启动失败"会去翻日志甚至再点一次，
+  反而把正在好的状态搅乱。
+- 启动服务前轮转 `logs\server.log`（>16MB 归档，留 5 份）。这件事只能由托盘做：
+  日志文件句柄在托盘手里（子进程 stdout 由它重定向），服务去改名/删除会撞 Windows 文件占用。
+- `build-tray.mjs` 加两道改进：编译前探一次 exe 是否被占用，是就说人话
+  （以前只甩一句 CS0016 加一长串堆栈，看不出"要先退出托盘"）；
+  编译不再为了 csc 认 UTF-8 而往**源码**里写 BOM（改成编译临时副本）。
+
+**迁移历史（`prisma/migrations/`）**
+
+- 补上基线：`20261126000000_init/migration.sql` 是从空库到当前 schema 的完整 DDL（416 行）+ `migration_lock.toml`。
+- 新增 `npm run db:baseline`（`scripts/baseline-migrations.ts`）：给一直用 `db push`、
+  没有 `_prisma_migrations` 表的老库补迁移历史 —— 只建历史表 + 插一行"已应用"，**不动业务数据**。
+  不做这一步，老库上 `migrate deploy` 会去重跑建表语句撞 `table already exists`。
+- 新增 `npm run db:migrate`。两条路径都在副本库上实测过：老库基线化后 `migrate status`
+  报 "Database schema is up to date!"（checksum 对得上、不报漂移）；空库 `deploy` 建出 19 张表。
+- 保留 `db:push` 与 `db:sync`：绿色包剪掉了 Prisma CLI 与 schema engine，跑不了 `migrate deploy`，
+  那种部署仍靠「更新数据库结构.bat」双击补加法列。`schema-check.ts` 顶部那段"为什么不用 migrate"
+  已经改掉 —— 它现在描述的是三条路各管什么，而不是"为什么不上迁移"。
+
+**对账性能**
+
+- `StockLedger` 补 `(productId, warehouseId)` 复合索引，并删掉被它最左前缀覆盖的 `@@index([productId])`。
+  `verifyBalances` 每 24 小时按这两个字段全量 groupBy 重算，以前是 `SCAN + 临时 b-tree`，
+  现在实测执行计划是 `SCAN StockLedger USING INDEX StockLedger_productId_warehouseId_idx`。
+  流水只追加不清理，这条不补，将来是体检自己变成故障源。
+
+**明确不处理（写成决定，不是遗漏）**
+
+`AGENTS.md` 新增第六节，把三件事连同理由和**复核触发条件**钉下来：首登强制改密（按决定不做）、
+`key.pem` 权限收紧（自签本来就不被信任 + Windows 上 `fs.chmod` 只映射到只读位）、
+防爆破计数器持久化（持久化会让每次失败都多一次数据库写）。
+目的是防止以后有人"顺手修一下"，也防止同一个问题被反复报成 bug。
+
+**核实后确认无需处理**：`docs/images/*.png` 里的客户名与序列号都来自 `prisma/seed.ts` 演示数据，
+已逐张核对并把结论写进 AGENTS.md。
+
 ### 已知缺口（本轮之后仍然存在的）
 
-防爆破计数器在内存（重启清零）且只按来源 IP、无首登强制改密（**按决定不修**：局域网内部服务）、
-仍然没有 `prisma/migrations`（改名/改类型/删列这类变更仍需手工，加法已由 `db:sync` 兜住）、
-`key.pem` 权限仍是系统默认（Windows 上 `fs.chmod` 只映射到只读位，真要收紧得上 icacls）、
-`logs/server.log` 只提醒不轮转（文件被托盘进程持有）、
-托盘状态检测在 UI 线程同步轮询（服务卡顿时菜单短暂无响应，改 C# 需重编 exe，本轮未动）、
-`verifyBalances` 仍是全表 groupBy（十万级流水后每 24 小时一次会有感）。
-详见 `docs/接口清单.md` 第十二节。
+到这里，四路审查列出的问题只剩这些：
+
+- **明确决定不处理**（理由与复核条件写在 `AGENTS.md` 第六节）：首登强制改密、
+  `key.pem` 权限收紧、防爆破计数器持久化（现在仍只在内存、重启清零、只按来源 IP）。
+- **绿色包的结构性限制**：Prisma CLI 与 schema engine 被 `GREEN_PRUNE` 剪掉，所以那种部署
+  跑不了 `migrate deploy`，只能靠「更新数据库结构.bat」补加法列；改名/改类型/删列需要人工。
+- **外部启动的服务托盘不接管**：托盘只管理自己拉起的子进程，此时「停止服务」只能依赖优雅关闭端点
+  （代码里已注明，不是新引入的）。
+- 迁移基线是本轮新加的，**还没有在真实的老部署上演练过一次升级**（副本库上验证过状态与 checksum）；
+  第一次用它发版时，建议先在备份库上走一遍 `db:baseline` → `db:migrate` → 启动自检。
 
 > 更正一条我自己在上一轮写错的结论：我说过"没有登录限速"，那是**核实错了文件**
 > （grep 的是 `lib/auth.ts`，限速在 `routes/auth.ts`）。实际早就有：同 IP 连续失败 10 次锁 5 分钟。
