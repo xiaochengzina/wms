@@ -142,13 +142,11 @@ body {
   font-variant-numeric: tabular-nums;
 }
 .wms-sn {
-  /* 序列号/单据号用等线：Courier New 太细像打字机，等线干净利落，且「0」中间没有墨点
-     （Consolas / Cascadia Mono / JetBrains Mono 的零都带点，实测字形中心墨点 48~49，不能用）。
-     配合 tabular-nums 让数字位宽一致，SN 列上下仍然对齐。 */
-  font-family: 'DengXian', '等线', 'Segoe UI', 'Microsoft YaHei', sans-serif;
+  /* 与正文同一字体族、同一字号，只保留数字等宽。
+     先前给序列号单配等宽字体（Consolas 系，零中间带墨点）再换等线，
+     和左边的型号/配置列摆在一起明显是"另一种字"——统一回正文字体。
+     tabular-nums 足够让 SN 列上下对齐，Segoe UI / 雅黑的「0」本来就没有点。 */
   font-variant-numeric: tabular-nums;
-  font-size: 13px;
-  letter-spacing: 0.2px;
 }
 
 /* ---------- 顶栏 ---------- */

@@ -19,7 +19,7 @@ export function OrderStatusTag({ status }: { status?: string | null }) {
   return <Tag color={meta?.color}>{meta?.label ?? status}</Tag>;
 }
 
-/** 序列号：等线 + tabular-nums（数字位宽一致，零不带墨点，扫码场景一眼可辨） */
+/** 序列号：与正文同一字体族，只加 500 字重让 SN 在整行里跳出来（单据号等仍用 .wms-sn 的常规字重） */
 export function SnText({ value }: { value?: string | null }) {
   if (!value) return <EmptyCell />;
   return (
@@ -61,7 +61,7 @@ export function StatCard({
   loading?: boolean;
 }) {
   return (
-    <Card className="wms-card" styles={{ body: { padding: 20 } }}>
+    <Card className="wms-card" style={{ height: '100%' }} styles={{ body: { padding: 20 } }}>
       <Typography.Text type="secondary" style={{ fontSize: 13 }}>
         {title}
       </Typography.Text>

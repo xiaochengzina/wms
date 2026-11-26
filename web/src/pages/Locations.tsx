@@ -529,33 +529,8 @@ export default function Locations() {
       </Row>
 
       <Row gutter={[16, 16]} align="stretch">
-        <Col xs={24} lg={12}>
-          <Card
-            className="wms-card"
-            title="库位分布"
-            style={{ height: '100%' }}
-            extra={
-              <Flex align="center" gap={12} wrap style={{ rowGap: 6, justifyContent: 'flex-end' }}>
-                <Flex align="center" gap={5}>
-                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                    少
-                  </Typography.Text>
-                  {HEAT_LEGEND.map((c) => (
-                    <span
-                      key={c.bg}
-                      style={{ width: 16, height: 11, borderRadius: 3, background: c.bg, border: `1px solid ${c.border}` }}
-                    />
-                  ))}
-                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                    多
-                  </Typography.Text>
-                </Flex>
-                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                  点库位查看机器
-                </Typography.Text>
-              </Flex>
-            }
-          >
+        <Col xs={24} lg={6}>
+          <Card className="wms-card" title="库位分布" style={{ height: '100%' }}>
             {locations.length === 0 ? (
               <Empty description={screen.isLoading ? '加载中…' : '这个仓库还没有库位'}>
                 {can('warehouse:write') && !screen.isLoading && (
@@ -593,6 +568,25 @@ export default function Locations() {
                     </div>
                   );
                 })}
+                <Flex align="center" gap={8} wrap style={{ width: '100%', marginTop: 4 }}>
+                  <Flex align="center" gap={4}>
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                      少
+                    </Typography.Text>
+                    {HEAT_LEGEND.map((c) => (
+                      <span
+                        key={c.bg}
+                        style={{ width: 16, height: 11, borderRadius: 3, background: c.bg, border: `1px solid ${c.border}` }}
+                      />
+                    ))}
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                      多
+                    </Typography.Text>
+                  </Flex>
+                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                    点库位查看机器
+                  </Typography.Text>
+                </Flex>
                 {maxLoc && minLoc && locations.length > 1 && (
                   <Flex
                     vertical
@@ -614,7 +608,7 @@ export default function Locations() {
           </Card>
         </Col>
 
-        <Col xs={24} lg={12}>
+        <Col xs={24} lg={18}>
           <Card
             className="wms-card"
             title={active ? `库位 ${active.code}` : '库位明细'}
