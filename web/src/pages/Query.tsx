@@ -197,6 +197,7 @@ export default function Query() {
               { title: '状态', dataIndex: 'status', width: 90, align: 'center', render: (v) => <SerialStatusTag status={v} /> },
               { title: '入库日期', dataIndex: 'inboundAt', width: 110, render: (v) => <span className="wms-num">{fmtDate(v)}</span> },
               { title: '入库价', dataIndex: 'costCents', width: 110, align: 'right', render: (v) => <Money cents={v} /> },
+              { title: '入库人', dataIndex: 'handler', width: 100, render: (v) => v || <EmptyCell /> },
               {
                 title: '备注',
                 dataIndex: 'remark',

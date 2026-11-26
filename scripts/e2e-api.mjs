@@ -362,7 +362,13 @@ async function main() {
     typeof qs?.remark === 'string' && qs.remark.includes('来自Excel'),
     JSON.stringify(qs?.remark),
   );
-  check('备注里带入库人', typeof qs?.remark === 'string' && qs.remark.includes('张三'), JSON.stringify(qs?.remark));
+  // 入库人是独立字段（单据 extra.handler），不再拼进备注：界面要分两列显示
+  check('入库人单独返回', qs?.handler === '张三', JSON.stringify(qs?.handler));
+  check(
+    '备注不再拼入库人前缀',
+    typeof qs?.remark === 'string' && !qs.remark.includes('入库人'),
+    JSON.stringify(qs?.remark),
+  );
 
   const quickAgain = await call('/inbound/quick', 'POST', { raw: rawRow, warehouseId, locationId });
   check('同一序列号不能重复粘贴入库', expectFail(quickAgain, '已经在系统里'), JSON.stringify(quickAgain.data));

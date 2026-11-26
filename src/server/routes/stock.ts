@@ -9,6 +9,7 @@ import { writeAudit } from '../lib/audit.js';
 import { verifyBalances } from '../services/stock.js';
 import { parseSnList } from '../services/stock.js';
 import { SERIAL_STATUS, OUT_ON_LOAN_STATUS } from '../../shared/constants.js';
+import { handlerFromRemark, orderHandler } from '../../shared/remark.js';
 
 /** 下拉选项一次最多带多少个商品；超过就标记 productsTruncated，让前端提示改用搜索 */
 const PRODUCTS_OPTIONS_LIMIT = 5000;
@@ -150,7 +151,23 @@ export default async function stockRoutes(app: FastifyInstance) {
       prisma.serialItem.count({ where }),
     ]);
 
-    return paged(items, total, page, pageSize);
+    // 入库人：权威值在入库单 extra.handler；机器档案备注历史上被拼过「入库人：xxx」前缀，
+    // 这里一并剥掉，让界面能把入库人和真备注分成两列。
+    const orderNos = Array.from(new Set(items.map((i) => i.inboundOrderNo).filter(Boolean))) as string[];
+    const orders = orderNos.length
+      ? await prisma.inboundOrder.findMany({
+          where: { orderNo: { in: orderNos } },
+          select: { orderNo: true, extra: true, remark: true },
+        })
+      : [];
+    const orderByNo = new Map(orders.map((o) => [o.orderNo, o]));
+    const rows = items.map((i) => {
+      const stripped = handlerFromRemark(i.remark);
+      const order = i.inboundOrderNo ? orderByNo.get(i.inboundOrderNo) : undefined;
+      return { ...i, handler: (order ? orderHandler(order) : null) ?? stripped.handler, remark: stripped.remark };
+    });
+
+    return paged(rows, total, page, pageSize);
   });
 
   /** 单个序列号的完整生命周期 —— 售后追溯的核心接口 */

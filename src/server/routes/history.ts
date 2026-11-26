@@ -4,6 +4,7 @@ import { pageParams, paged, parse } from '../lib/http.js';
 import { requirePermission } from '../lib/auth.js';
 import { parseSnList } from '../services/stock.js';
 import { INBOUND_TYPES, OUTBOUND_TYPES, ORDER_STATUS, SERIAL_STATUS } from '../../shared/constants.js';
+import { handlerFromRemark, orderHandler } from '../../shared/remark.js';
 import { z } from 'zod';
 import { sheetToCsv, sheetToXlsx, sendSheet, type Sheet } from '../lib/sheet.js';
 
@@ -94,7 +95,9 @@ function normalize(o: any, direction: 'IN' | 'OUT') {
     partner: o.partner?.name ?? '',
     productNames: names,
     sns,
-    remark: o.remark ?? '',
+    /** 入库人：新单取 extra.handler，老单从备注前缀兜底；备注列只留人写真备注 */
+    handler: direction === 'IN' ? orderHandler(o) : null,
+    remark: handlerFromRemark(o.remark).remark ?? '',
   };
 }
 
@@ -168,9 +171,10 @@ function buildHistorySheet(merged: ReturnType<typeof normalize>[]): Sheet {
       '仓库',
       '操作人',
       '往来单位',
+      '入库人',
       '备注',
     ],
-    widths: [12, 18, 8, 18, 12, 10, 30, 26, 8, 12, 10, 10, 20, 24],
+    widths: [12, 18, 8, 18, 12, 10, 30, 26, 8, 12, 10, 10, 20, 12, 24],
     rows: merged.map((r) => [
       // 业务日期 = 单据上的入库/出库日期（补录的历史单以它为准）
       timeText(r.bizDate).slice(0, 10),
@@ -187,6 +191,7 @@ function buildHistorySheet(merged: ReturnType<typeof normalize>[]): Sheet {
       r.warehouse,
       r.operator,
       r.partner,
+      r.handler ?? '',
       r.remark,
     ]),
   };

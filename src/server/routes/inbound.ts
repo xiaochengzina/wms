@@ -8,6 +8,7 @@ import { cancelInboundOrder, confirmInboundOrder, parseSnList, TX_OPTIONS } from
 import { findOrCreateProduct } from '../lib/sku.js';
 import { parsePastedRow } from '../../shared/pastedRow.js';
 import { INBOUND_TYPES, SERIAL_STATUS } from '../../shared/constants.js';
+import { handlerFromRemark, orderHandler } from '../../shared/remark.js';
 
 const lineSchema = z.object({
   productId: z.string().min(1, '请选择商品'),
@@ -155,6 +156,8 @@ export default async function inboundRoutes(app: FastifyInstance) {
     if (!order) throw notFound('入库单不存在');
     return {
       ...order,
+      handler: orderHandler(order),
+      remark: handlerFromRemark(order.remark).remark,
       lines: order.lines.map((l) => ({ ...l, sns: parseSnList(l.snList) })),
     };
   });
@@ -235,8 +238,9 @@ export default async function inboundRoutes(app: FastifyInstance) {
     const costCents = costYuan != null && costYuan >= 0 ? Math.round(costYuan * 100) : null;
     const { product, created } = await findOrCreateProduct({ model, cpu, gpu, ram, disk, costCents });
 
-    // 入库人写进备注，单据列表和详情里都能直接看到
-    const remarkText = [handler ? `入库人：${handler}` : '', remark].filter(Boolean).join('；');
+    // 入库人只存 extra.handler（见下方 extra），不再拼进备注：
+    // 备注是给人写的，拼进前缀后前端就得拆字符串才能分列显示。
+    const remarkText = remark?.trim() || null;
 
     // 建草稿 + 确认放进同一个事务：中途任何一步失败整体回滚，
     // 不会留下"失败还要手动补救"的草稿垃圾（进程挂在半路也不怕）。

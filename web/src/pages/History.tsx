@@ -37,6 +37,8 @@ interface FlowRow {
   partner: string;
   productNames: string[];
   sns: string[];
+  /** 入库人：单据 extra.handler（Excel 第 8 列），与「操作人 = 系统账号」是两回事 */
+  handler: string | null;
   remark: string;
 }
 
@@ -158,6 +160,7 @@ function OrderDrawer({ row, onClose }: { row: FlowRow; onClose: () => void }) {
               { key: 'ref', label: '参考单号', children: data.refNo || <EmptyCell /> },
               { key: 'qty', label: '总数量', children: <span className="wms-num">{data.totalQty} 台</span> },
               { key: 'amt', label: '总金额', children: <Money cents={data.totalAmountCents} /> },
+              { key: 'handler', label: '入库人', children: data.handler || <EmptyCell /> },
               { key: 'remark', label: '备注', span: 2, children: data.remark || <EmptyCell /> },
             ]}
           />
@@ -523,6 +526,7 @@ function FlowTab() {
               },
               { title: '仓库', dataIndex: 'warehouse', width: 90, render: (v: string) => v || <EmptyCell /> },
               { title: '操作人', dataIndex: 'operator', width: 90 },
+              { title: '入库人', dataIndex: 'handler', width: 90, render: (v: string | null) => v || <EmptyCell /> },
               {
                 title: '备注',
                 dataIndex: 'remark',

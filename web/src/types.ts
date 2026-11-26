@@ -96,6 +96,8 @@ export interface Order {
   dueDate?: string | null;
   refNo?: string | null;
   remark?: string | null;
+  /** 入库人：单据 extra.handler，老数据回落到备注前缀解析（接口已归一） */
+  handler?: string | null;
   totalQty: number;
   totalAmountCents: number;
   confirmedAt?: string | null;
@@ -128,6 +130,8 @@ export interface SerialItem {
   location?: { id: string; code: string; name: string } | null;
   costCents: number;
   inboundOrderNo?: string | null;
+  /** 入库人：来自入库单 extra.handler，老数据回落到备注前缀解析（接口已归一） */
+  handler?: string | null;
   inboundAt?: string | null;
   outboundOrderNo?: string | null;
   outboundAt?: string | null;
