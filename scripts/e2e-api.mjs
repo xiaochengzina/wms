@@ -622,6 +622,26 @@ async function main() {
   check('机型统计可读', Array.isArray(stats?.items), String(stats?.items?.length));
   const screenNow = (await call('/stock/screen')).data;
   check('统计台数与大屏在库数一致', stats?.totalQty === screenNow?.totals?.qty, `${stats?.totalQty} / ${screenNow?.totals?.qty}`);
+
+  // 大屏折线图数据源：近 7 个自然日出入库趋势
+  const trend = screenNow?.trend;
+  check('趋势返回 7 天', Array.isArray(trend) && trend.length === 7, `实际 ${trend?.length}`);
+  check(
+    '趋势日期逐日连续、最后一天是今天',
+    (trend ?? []).every((t, i, arr) => (i === 0 || new Date(t.day) - new Date(arr[i - 1].day) === 86_400_000)) &&
+      trend?.[6]?.day === new Date().toLocaleDateString('sv-SE'),
+    (trend ?? []).map((t) => t.day).join(','),
+  );
+  check(
+    '趋势各项均为非负净额与单据数',
+    (trend ?? []).every((t) => [t.inQty, t.outQty, t.inOrders, t.outOrders].every((v) => Number.isInteger(v) && v >= 0)),
+    JSON.stringify(trend?.[6] ?? null),
+  );
+  check(
+    '近 7 日入库净额含本次测试入库',
+    (trend ?? []).reduce((s, t) => s + t.inQty, 0) >= 1,
+    `7 日累计入库 ${(trend ?? []).reduce((s, t) => s + t.inQty, 0)} 台`,
+  );
   check('统计里每个分组都有数量', (stats?.items ?? []).every((i) => i.qty > 0), '');
   check(
     '默认按数量从多到少',
