@@ -438,6 +438,42 @@ model Sequence {
   value Int    @default(0)
 }
 
+// ---------------------------------------------------------------- 库位移动
+//
+// 一条 = 一台机器的一次移动（原子事实），不是一条"批量操作"。
+// 一次点「移动」挪 5 台会写 5 行，共享同一个 batch；界面按 batch 折叠成一行显示。
+//
+// 为什么单独建表而不是读 AuditLog：以前 /history/moves 是从审计日志的 detail JSON 里
+// 解析出来的 —— 那是把"谁干了什么"的追溯载体当成业务数据的存储。
+// 一旦有人调小审计保留期，库位移动历史会**静默消失且不报错**（这个坑真的踩过）。
+//
+// fromCode / toCode / operatorName 是**故意的冗余快照**：库位会被删、账号会停用，
+// 但历史必须还能读出来当时叫什么。别改成 relation 去 join 实时名字。
+
+model LocationMove {
+  id    String   @id @default(cuid())
+  /// 同一次移动操作共享的批次号（界面按它折叠）
+  batch String
+  at    DateTime @default(now())
+
+  sn        String
+  productId String
+
+  warehouseId String
+  fromLocationId String?
+  fromCode       String
+  toLocationId   String
+  toCode         String
+
+  operatorId   String?
+  operatorName String
+
+  @@index([at])
+  @@index([batch])
+  @@index([sn])
+  @@index([warehouseId, at])
+}
+
 // ---------------------------------------------------------------- 盘点
 //  盘点只做"应盘 / 实盘"的对比，不产生库存调整（不写流水、不改余额）。
 //  建单时把范围内的在库机器快照成 expected=true 的明细，

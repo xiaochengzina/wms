@@ -508,6 +508,35 @@ async function main() {
   const moves = await call('/history/moves?pageSize=5');
   check('库位移动有记录', moves.status === 200 && moves.data?.total >= 2, String(moves.data?.total));
 
+  // LocationMove 是"一台一行 + batch 折叠"，这两半都得验：
+  // 只查"有没有记录"发现不了"批量移动被拆成 N 行显示"或"折叠丢了台数"。
+  const three = await call(`/stock/serials?status=IN_STOCK&warehouseId=${warehouseId}&pageSize=3`);
+  const threeIds = (three.data?.items ?? []).map((x) => x.id);
+  const locs3 = await call(`/warehouses/${warehouseId}/locations`);
+  // 目标库位必须避开这三台当前所在的库位，否则会被"已经在目标库位里了"正当拒绝
+  const occupied = new Set((three.data?.items ?? []).map((x) => x.location?.id));
+  const target3 = (locs3.data ?? []).find((l) => l.active && !occupied.has(l.id));
+
+  if (threeIds.length >= 3 && target3) {
+    const batchMove = await call('/stock/move-location', 'POST', { serialIds: threeIds.slice(0, 3), locationId: target3.id });
+    check('一次移动 3 台成功', batchMove.status === 200 && batchMove.data?.moved === 3, JSON.stringify(batchMove.data));
+
+    const afterBatch = await call('/history/moves?pageSize=1');
+    const top = afterBatch.data?.items?.[0];
+    check(
+      '一次操作在历史里折叠成一行、台数与 SN 都对',
+      !!top && top.count === 3 && top.sns?.length === 3,
+      JSON.stringify({ count: top?.count, sns: top?.sns?.length }),
+    );
+    check(
+      '折叠行的库位与操作人是快照值',
+      !!top && top.to === target3.code && !!top.operator && !!top.warehouse,
+      JSON.stringify({ to: top?.to, operator: top?.operator, warehouse: top?.warehouse }),
+    );
+  } else {
+    check('批量折叠用例的前置条件（在库≥3 且有备用库位）', false, `在库 ${threeIds.length} 台，备用库位 ${target3 ? '有' : '无'}`);
+  }
+
   // ---------------------------------------------------------------- 待还清单
   const loans = await call('/loans');
   check('待还清单可查询', loans.status === 200 && Array.isArray(loans.data?.items), String(loans.status));

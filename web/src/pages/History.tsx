@@ -47,7 +47,7 @@ interface FlowRow {
   remark: string;
 }
 
-/** 库位移动记录行（/history/moves，来自审计日志的 MOVE_LOCATION） */
+/** 库位移动记录行（/history/moves）：后端读 LocationMove 业务表，按 batch 折叠成"一次操作" */
 interface MoveRow {
   id: string;
   at: string;

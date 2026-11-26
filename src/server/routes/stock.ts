@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { computeModelStats } from '../services/stats.js';
 import { sheetToCsv, sheetToXlsx, sendSheet, type Sheet } from '../lib/sheet.js';
@@ -351,6 +352,24 @@ export default async function stockRoutes(app: FastifyInstance) {
           // 条件没全命中说明中途状态变了；抛错让上面已写的部分一起回滚
           throw conflict('部分机器的状态或仓库在这期间发生了变化，请刷新后重试');
         }
+
+        // 业务事实单独落表，一台一行。审计日志那边照写（"谁在什么时候动了"的追溯），
+        // 但界面的「库位移动记录」读这张表 —— 审计日志的保留期不该能带走业务数据。
+        const batch = randomUUID();
+        await tx.locationMove.createMany({
+          data: serials.map((s: any) => ({
+            batch,
+            sn: s.sn,
+            productId: s.productId,
+            warehouseId: target.warehouseId,
+            fromLocationId: s.locationId,
+            fromCode: s.location?.code ?? '未归位',
+            toLocationId: target.id,
+            toCode: target.code,
+            operatorId: req.user?.id ?? null,
+            operatorName: req.user?.displayName ?? '未知',
+          })),
+        });
         return { count: res.count, serials };
       },
       TX_OPTIONS,
