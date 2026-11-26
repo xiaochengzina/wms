@@ -111,9 +111,13 @@ if (DRY) {
 }
 
 // ---------------------------------------------------------------- 登录 + 准备
-const login = await call('/api/auth/login', 'POST', { username: 'admin', password: '123456' });
+// 凭据从环境读，不写死 admin/123456：默认口令早晚会改，写死就等于这个脚本只能用一天
+const login = await call('/api/auth/login', 'POST', {
+  username: process.env.WMS_USER ?? 'admin',
+  password: process.env.WMS_PASS ?? '123456',
+});
 if (login.status !== 200) {
-  console.error('登录失败：', JSON.stringify(login.data));
+  console.error('登录失败：', JSON.stringify(login.data), '（可用 WMS_USER / WMS_PASS 指定账号）');
   process.exit(1);
 }
 
@@ -181,7 +185,22 @@ async function worker(id) {
     };
 
     try {
-      const res = await call('/api/inbound/quick', 'POST', body);
+      // SQLite 写并发高时会偶发超时（README 说"失败的重跑一次即可续上"）。
+      // 但让人盯着几千行里的三五条红字去重跑，不如先自己退避重试三次 ——
+      // 只重试 5xx 与网络错误；4xx 是数据本身的问题，重试一百次也是错。
+      let res = null;
+      for (let attempt = 0; attempt < 4; attempt++) {
+        try {
+          res = await call('/api/inbound/quick', 'POST', body);
+          if (res.status < 500) break;
+        } catch (err) {
+          res = { status: 0, data: { message: err.message } };
+        }
+        if (res.status >= 500 || res.status === 0) {
+          if (attempt === 3) break;
+          await new Promise((r) => setTimeout(r, 200 * (attempt + 1)));
+        }
+      }
       if (res.status === 200) {
         ok += 1;
       } else {

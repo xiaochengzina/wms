@@ -11,6 +11,7 @@
  * 运行：npm run build:tray
  */
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -42,10 +43,13 @@ if (!fs.existsSync(src)) {
   process.exit(1);
 }
 
-// csc 按 UTF-8 读源码需要 BOM，否则中文字面量会乱码 —— 这里统一补齐
+// csc 按 UTF-8 读源码需要 BOM，否则中文字面量会乱码。
+// 但**不要为了编译去改仓库里的源文件**：原来这里把 BOM 写回 scripts/WMS-Tray.cs，
+// 于是"跑一次构建"会产出一个源码改动 —— 谁提交谁背锅，diff 里还看不出为什么多了个 BOM。
+// 现在编译一份带 BOM 的临时副本，源码文件保持不动。
 const text = fs.readFileSync(src, 'utf8');
-const withBom = text.startsWith('\uFEFF') ? text : '\uFEFF' + text;
-if (!text.startsWith('\uFEFF')) fs.writeFileSync(src, withBom, 'utf8');
+const compileSrc = text.startsWith('\uFEFF') ? src : path.join(os.tmpdir(), `WMS-Tray-${Date.now()}.cs`);
+if (compileSrc !== src) fs.writeFileSync(compileSrc, '﻿' + text, 'utf8');
 
 console.log(`编译中…（${path.basename(csc)}）`);
 execFileSync(
@@ -57,10 +61,12 @@ execFileSync(
     `/out:${out}`,
     '/r:System.Windows.Forms.dll',
     '/r:System.Drawing.dll',
-    src,
+    compileSrc,
   ],
   { stdio: 'inherit', cwd: ROOT },
 );
+
+if (compileSrc !== src) fs.rmSync(compileSrc, { force: true });
 
 // 校验确实是窗口子系统（2），不是控制台（3）
 const buf = fs.readFileSync(out);

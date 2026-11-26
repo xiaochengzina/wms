@@ -33,8 +33,22 @@ const prisma = new PrismaClient();
 try {
   await prisma.$executeRawUnsafe(`VACUUM INTO '${target.replace(/\\/g, '/')}'`);
 
+  // 与服务端 backup.ts 同样：写完立刻验快照。只 stat 一下大小就报"备份成功"，
+  // 等于把备份的价值留到出事那天去验证。
+  const check = new PrismaClient({ datasources: { db: { url: `file:${target.replace(/\\/g, '/')}` } } });
+  try {
+    const rows = await check.$queryRawUnsafe('PRAGMA quick_check;');
+    const verdict = String(Object.values(rows[0] ?? {})[0] ?? '');
+    if (verdict !== 'ok') {
+      fs.rmSync(target, { force: true });
+      throw new Error(`快照自检未通过，已删除这份备份：${verdict.slice(0, 300)}`);
+    }
+  } finally {
+    await check.$disconnect().catch(() => undefined);
+  }
+
   const size = (fs.statSync(target).size / 1024).toFixed(0);
-  console.log(`备份完成：${target}（${size} KB）`);
+  console.log(`备份完成（快照已 quick_check 通过）：${target}（${size} KB）`);
 
   // 只保留最近 30 份。筛选口径与服务端 backup.ts 的 FILE_PATTERN 一致：
   // 只轮转系统自己生成的 wms-YYYYMMDD-HHMMSS.db。原来用 startsWith('wms-')，

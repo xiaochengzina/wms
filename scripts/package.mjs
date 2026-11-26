@@ -41,6 +41,10 @@ const INCLUDE = [
   'vite.config.ts',
   '.env.example',
   'README.md',
+  // 协作规定与设计约定要跟着包走：接手部署的人（或 AI 助手）先看这三份才知道边界
+  'AGENTS.md',
+  'DESIGN.md',
+  'CHANGELOG.md',
   'WMS-Tray.exe',
 ];
 
@@ -203,6 +207,35 @@ if (GREEN) {
       'copy /y "data\\wms-template.db" "data\\wms.db" >nul',
       'del /q "data\\wms.db-wal" "data\\wms.db-shm" 2>nul',
       'echo 已重置。原数据库另存为 data\\wms.db.bak',
+      'pause',
+      '',
+    ].join('\r\n'),
+    'utf8',
+  );
+
+  // 结构同步：绿色包把 Prisma CLI 剪掉了，`db push` 在这种部署里根本跑不了，
+  // 而"发版后旧库少一列"恰恰是它最容易撞上的问题。给用户一个双击就能做的加法。
+  fs.writeFileSync(
+    path.join(STAGE, '更新数据库结构.bat'),
+    [
+      '@echo off',
+      'chcp 65001 >nul',
+      'cd /d "%~dp0"',
+      'echo 这一步把数据库结构补齐到当前程序版本（只加列，不修改也不删除任何数据）。',
+      'echo 只在启动时看到"数据库结构落后于代码"的提示时才需要运行。',
+      'echo.',
+      'set /p ok=确定要继续吗？输入 y 回车：',
+      'if /i not "%ok%"=="y" ( echo 已取消。& pause & exit /b 0 )',
+      'echo 正在停止服务…',
+      'curl -s -m 3 -X POST http://127.0.0.1/api/system/shutdown >nul 2>&1',
+      'ping -n 6 127.0.0.1 >nul',
+      'if exist "runtime\\node.exe" (',
+      '  "runtime\\node.exe" node_modules\\tsx\\dist\\cli.mjs scripts\\sync-schema.mjs --yes',
+      ') else (',
+      '  node node_modules\\tsx\\dist\\cli.mjs scripts\\sync-schema.mjs --yes',
+      ')',
+      'echo.',
+      'echo 完成后重新双击 WMS-Tray.exe 启动。',
       'pause',
       '',
     ].join('\r\n'),

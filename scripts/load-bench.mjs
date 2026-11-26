@@ -1,10 +1,13 @@
 /**
  * 规模压测：模拟 10,000 台机器 + 频繁出入库下的关键接口耗时。
  *
- * 用法：先起一个指向压测库的服务（PORT=8085），再跑本脚本。
+ * 用法：先起一个指向压测库的服务，再跑本脚本。
+ *   WMS_DB_FILE=… PORT=8085 HTTPS=0 npm start &   # 或者任意端口
  *   node scripts/load-bench.mjs [baseUrl]
  */
-const BASE = process.argv[2] ?? 'http://127.0.0.1:8085';
+// 端口跟着服务走：原来写死 8085，改了 PORT 的人压测时打到的是另一个（或不存在的）实例
+const port = process.env.PORT ?? 80;
+const BASE = process.argv[2] ?? `http://127.0.0.1:${port}`;
 
 let cookie = '';
 async function raw(path, method = 'GET', body) {

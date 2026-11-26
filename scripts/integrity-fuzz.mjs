@@ -127,6 +127,13 @@ try {
   const locs = (await api(`/api/warehouses/${whId}/locations`)).data;
   const locations = Array.isArray(locs) ? locs : locs.items;
 
+  // 出库/借出/送修从 v0.1.2 起服务端强制挂客户。这里以前既没建客户也没传 partnerId，
+  // 于是出库分支 100% 被拒（统计里那个"出库 0"就是这么来的），归还分支也就永远走不到 ——
+  // 自检悄悄停止测试了半个系统，而"八条不变量全过"看起来依然是一片绿。
+  const cust = await api('/api/partners', 'POST', { type: 'CUSTOMER', name: '模糊测试客户' });
+  if (cust.status !== 200) throw new Error(`建客户失败：${JSON.stringify(cust.data)}`);
+  const partnerId = cust.data.id;
+
   // 状态跟踪（服务端为准，本地只是加速选择）
   const allSns = [];
   const orders = []; // {id, kind:'in'|'out', status}
@@ -174,6 +181,7 @@ try {
       const c = await api('/api/outbound', 'POST', {
         type,
         warehouseId: whId,
+        partnerId,
         lines: [{ productId: s.productId, qty: 1, unitPriceCents: 0, snList: [s.sn] }],
       });
       if (c.status !== 200) {
@@ -256,8 +264,13 @@ try {
       const c = await api('/api/outbound', 'POST', {
         type: 'SALE',
         warehouseId: whId,
+        partnerId,
         lines: [{ productId: s.productId, qty: 1, unitPriceCents: 0, snList: [s.sn] }],
       });
+      if (c.status !== 200) {
+        // 建单失败绝不能静默跳过：那等于 F 这条不变量今天没测，而报告仍然是一片绿
+        assert('F 前置：并发测试用的出库单必须建得起来', false, JSON.stringify(c.data));
+      }
       if (c.status === 200) {
         const results = await Promise.all([
           api(`/api/outbound/${c.data.id}/confirm`, 'POST'),
@@ -331,6 +344,13 @@ try {
   console.log(
     `  操作统计：入库 ${nIn} / 出库 ${nOut} / 撤销 ${nCancel} / 归还返库 ${nReturn} / 移库 ${nMove} / 被拒 ${rejected}`,
   );
+
+  // 覆盖面断言：随机序列必须真的动过每条路径，否则"八条不变量全过"是没有意义的。
+  // 以前出库分支因为没传 partnerId 被服务端 100% 拒掉，统计行明明白白写着"出库 0"，
+  // 却没有任何一条断言会发现这件事 —— 报告照样绿。数字要打印，更要被检查。
+  assert('覆盖：出库确认至少发生 20 次', nOut >= 20, `实际 ${nOut} 次（出库路径没被跑到，B/C/F 等于没测）`);
+  assert('覆盖：归还/返库至少发生 3 次', nReturn >= 3, `实际 ${nReturn} 次（收回类入库没被跑到）`);
+  assert('覆盖：撤销至少发生 10 次', nCancel >= 10, `实际 ${nCancel} 次`);
 } catch (err) {
   failures.push(`执行异常：${err?.message ?? err}`);
 } finally {

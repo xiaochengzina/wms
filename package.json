@@ -8,7 +8,8 @@
     "node": ">=20.12"
   },
   "scripts": {
-    "setup": "prisma generate && prisma db push && tsx prisma/seed.ts && node scripts/backfill-product-spec.mjs",
+    "setup": "npm run prisma -- generate && npm run db:push && tsx prisma/seed.ts && node scripts/backfill-product-spec.mjs",
+    "prisma": "node --import tsx scripts/prisma-cli.mjs",
     "db:backfill-spec": "node scripts/backfill-product-spec.mjs",
     "dev": "concurrently -n api,web -c cyan,magenta \"npm:dev:api\" \"npm:dev:web\"",
     "dev:api": "tsx watch src/server/index.ts",
@@ -31,8 +32,9 @@
     "test:label-shot": "node scripts/label-shot.mjs",
     "release": "npm run build && node scripts/package.mjs",
     "build:tray": "node scripts/build-tray.mjs",
-    "db:push": "prisma db push",
-    "db:studio": "prisma studio",
+    "db:push": "npm run prisma -- db push",
+    "db:sync": "node --import tsx scripts/sync-schema.mjs",
+    "db:studio": "npm run prisma -- studio",
     "db:seed": "tsx prisma/seed.ts",
     "db:seed:demo": "tsx prisma/seed.ts --demo",
     "db:clear": "tsx prisma/clear.ts",

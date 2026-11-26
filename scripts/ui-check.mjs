@@ -190,11 +190,12 @@ if (!READONLY) await step('outbound-submit', async () => {
 
   const types = (await page.locator('.ant-radio-wrapper').allInnerTexts()).map((t) => t.trim());
   console.log(`     出库原因: ${types.join(' / ')}`);
-  if (types.length !== 3) errors.push(`[outbound] 出库原因应为 3 项，实际 ${types.length}: ${types.join('/')}`);
-  if (!types.some((t) => t.includes('出库'))) errors.push('[outbound] 缺少「出库」选项');
-  if (!types.some((t) => t.includes('借出'))) errors.push('[outbound] 缺少「借出」选项');
-  if (!types.some((t) => t.includes('送修'))) errors.push('[outbound] 缺少「送修」选项');
-  if (types.some((t) => t.includes('报废'))) errors.push('[outbound] 出库原因里不应该再有「报废」');
+  // 界面放开的六种：日常三种 + 调拨/报废/其它（后三种是盘亏、跨仓、退货差异的落地路径，
+  // 以前只有接口没有入口，而盘点页和库位页的提示文字一直在让人走这些路径）
+  for (const need of ['出库', '借出', '送修', '调拨', '报废', '其它']) {
+    if (!types.some((t) => t.includes(need))) errors.push(`[outbound] 出库原因里缺少「${need}」`);
+  }
+  if (types.length !== 6) errors.push(`[outbound] 出库原因应为 6 项，实际 ${types.length}: ${types.join('/')}`);
 
   await page.locator('textarea').first().fill(`${SN_A}\n${SN_B}`);
   await page.getByText(SN_A).first().waitFor({ timeout: 10000 });

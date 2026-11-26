@@ -10,6 +10,8 @@ import { cleanupDbUrl } from './lib/db-url.mjs';
 const BASE = process.env.WMS_URL ?? 'http://127.0.0.1/api';
 const SN1 = `E2E${Date.now().toString(36).toUpperCase()}A`;
 const SN2 = `E2E${Date.now().toString(36).toUpperCase()}B`;
+/** 专给「退货入库」回归用的机器：入库 → 销售出库 → 退货入库，全程独立不干扰别的用例 */
+const SN_RETURN = `E2ERT${Date.now().toString(36).toUpperCase()}`;
 
 let cookie = '';
 let pass = 0;
@@ -640,6 +642,70 @@ async function main() {
   const verifyAfterSt = await call('/stock/verify');
   check('盘点不改库存（对账仍一致）', verifyAfterSt.data?.ok === true);
 
+  // ---------------------------------------------------------------- 本轮修复的回归
+  // 这些断言守的是"修过就不能再退回去"的行为，不是新功能演示。
+  const badFrom = await call('/history?from=abc');
+  check('坏日期参数报 400 而不是 500', badFrom.status === 400 && String(badFrom.data?.message ?? '').includes('不是合法日期'), JSON.stringify(badFrom.data));
+
+  const badTo = await call('/stock/ledger?to=zzz');
+  check('流水接口的坏截止日期同样 400', badTo.status === 400 && String(badTo.data?.message ?? '').includes('不是合法日期'), JSON.stringify(badTo.data));
+
+  const deepPage = await call('/history?page=999999&pageSize=500');
+  check('翻页深度有上界（不再整表载入）', deepPage.status === 400 && String(deepPage.data?.message ?? '').includes('翻页'), JSON.stringify(deepPage.data));
+
+  const transferIn = await call('/inbound', 'POST', {
+    type: 'TRANSFER', warehouseId, lines: [{ productId: 'x', qty: 1, snList: ['ZZ-NOPE'] }],
+  });
+  check('「调拨入库」不再接受建单（它没有确认路径）', expectFail(transferIn, 'type'), JSON.stringify(transferIn.data));
+
+  // 本机端点：浏览器跨站必须挡住，本机进程（无这些头）必须放行
+  const evilLocal = await fetch(`${BASE}/system/backups/run-local`, {
+    method: 'POST', headers: { Origin: 'http://evil.example', 'Content-Type': 'application/json' }, body: '{}',
+  });
+  check('本机端点挡住浏览器跨站请求（Origin 非同源）', evilLocal.status === 403, String(evilLocal.status));
+  const laxLocal = await fetch(`${BASE}/system/backups/run-local`, {
+    method: 'POST', headers: { 'Sec-Fetch-Site': 'cross-site', 'Content-Type': 'application/json' }, body: '{}',
+  });
+  check('本机端点挡住 Sec-Fetch-Site: cross-site', laxLocal.status === 403, String(laxLocal.status));
+
+  // 出库 confirm=true：一次调用即建单并落库存
+  const rtIn = await call('/inbound/quick', 'POST', {
+    raw: '', model: '回归退货机型', cpu: 'i9-13900H', gpu: '', ram: '32G', disk: '1T',
+    costYuan: 12345, sn: SN_RETURN, handler: '回归', warehouseId, locationId,
+  });
+  check('回归用机器已入库', rtIn.status === 200, JSON.stringify(rtIn.data));
+  const rtProductId = rtIn.data?.product?.id ?? null;
+
+  const rtOut = await call('/outbound', 'POST', {
+    type: 'SALE', warehouseId, partnerId: customerId, confirm: true,
+    lines: [{ productId: rtIn.data?.product?.id, qty: 1, unitPriceCents: 1, snList: [SN_RETURN] }],
+  });
+  check('出库 confirm=true 一次调用即已确认', rtOut.status === 200 && rtOut.data?.status === 'CONFIRMED', JSON.stringify(rtOut.data?.status));
+  const rtAfterOut = await call(`/stock/serials?sn=${SN_RETURN}`);
+  check('confirm=true 之后库存流水已落（机器变已售）', rtAfterOut.data?.items?.[0]?.status === 'SOLD', String(rtAfterOut.data?.items?.[0]?.status));
+
+  // 退货入库：已售出的机器要能收回库（以前界面上根本没有这条路）
+  const rtBack = await call('/inbound/return', 'POST', { sn: SN_RETURN, warehouseId, locationId, handler: '回归' });
+  check('已售机器可通过「退货入库」收回库', rtBack.status === 200, JSON.stringify(rtBack.data));
+  const rtInStock = await call(`/stock/serials?sn=${SN_RETURN}`);
+  check('退货入库后状态回到在库并占上库位', rtInStock.data?.items?.[0]?.status === 'IN_STOCK' && !!rtInStock.data?.items?.[0]?.location, JSON.stringify(rtInStock.data?.items?.[0]?.status));
+
+  const rtWrong = await call('/inbound/return', 'POST', { sn: SN_RETURN, warehouseId, locationId });
+  // 在库机器再办退货，先撞上"已在库，不需要再次入库"这道更早的守卫（不是状态机细分那条），
+  // 两条都是正确的拒绝，这里按实际文案断言
+  check('在库机器不能再办退货入库', expectFail(rtWrong, '已在库'), JSON.stringify(rtWrong.data));
+
+  const rtDupSn = await call('/inbound/return', 'POST', { sn: `${SN_RETURN} ${SN_RETURN}X`, warehouseId, locationId });
+  check('退货入库一次只接受一个序列号', expectFail(rtDupSn, '只处理一台'), JSON.stringify(rtDupSn.data));
+
+  // 历史类型带方向前缀：只查一张表
+  const outOther = await call('/history?type=OUT:OTHER');
+  check('type=OUT:OTHER 不会把入库的「其它」一起带出来', outOther.status === 200 && (outOther.data?.items ?? []).every((x) => x.direction === 'OUT'), JSON.stringify((outOther.data?.items ?? []).map((x) => x.direction)));
+
+  // 盘点扫码上限
+  const manySns = await call(`/stocktakes/${stId}/scan`, 'POST', { sns: Array.from({ length: 2001 }, (_, i) => `OVER${i}`) });
+  check('盘点扫码有单次上限（不再逐条循环写库）', expectFail(manySns, '2000'), JSON.stringify(manySns.data));
+
   // ---------------------------------------------------------------- 系统设置（备份 / 开机自启）
   const sysBackups = await call('/system/backups');
   check('备份设置可读取', sysBackups.status === 200 && typeof sysBackups.data?.settings?.enabled === 'boolean', String(sysBackups.status));
@@ -857,7 +923,7 @@ async function main() {
 
   // 清理测试商品与盘点单
   return {
-    productIds: [productId, quickProductId, p2?.data?.id].filter(Boolean),
+    productIds: [productId, quickProductId, p2?.data?.id, rtProductId].filter(Boolean),
     stocktakeIds: createdStocktakes,
     partnerIds: [customerId, offCust?.data?.id].filter(Boolean),
   };

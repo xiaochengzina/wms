@@ -23,5 +23,5 @@
       "@/*": ["web/src/*"]
     }
   },
-  "include": ["src", "web/src", "prisma", "vite.config.ts"]
+  "include": ["src", "web/src", "prisma", "scripts", "vite.config.ts"]
 }
