@@ -593,7 +593,17 @@ async function main() {
 
   // ---------------------------------------------------------------- 盘点
   const createdStocktakes = [];
-  const stCreate = await call('/stocktakes', 'POST', { warehouseId, locationId, remark: '接口回归测试' });
+  // 下面要"扫掉除最后一台以外的全部"，所以必须挑一个在库 ≥2 台的库位。
+  // 原来直接用 locs[0]：本段之前的出入库与移位会让第一个库位只剩 1 台，
+  // slice(0, 0) 就成了空列表，接口按规则报 400「没有识别到序列号」，
+  // 而 JSON.stringify(undefined) 让断言的附加信息退化成空串 —— 一个看不懂的假失败。
+  const screenForSt = await call('/stock/screen');
+  const stLoc = (screenForSt.data?.locations ?? [])
+    .filter((l) => l.warehouseId === warehouseId && l.qty >= 2)
+    .sort((a, b) => b.qty - a.qty)[0];
+  const stCreate = await call('/stocktakes', 'POST', stLoc
+    ? { warehouseId, locationId: stLoc.id, remark: '接口回归测试' }
+    : { warehouseId, remark: '接口回归测试' });
   check('新建盘点单', stCreate.status === 200 && !!stCreate.data?.id, JSON.stringify(stCreate.data));
   const stId = stCreate.data.id;
   createdStocktakes.push(stId);

@@ -43,6 +43,14 @@ page.on('pageerror', (err) => errors.push(`[pageerror] ${err.message}`));
 page.on('requestfailed', (req) => {
   if (req.url().includes('/api/')) errors.push(`[requestfailed] ${req.method()} ${req.url()} ${req.failure()?.errorText}`);
 });
+// 接口返回 4xx/5xx 时，浏览器控制台只留一句 "Failed to load resource"，不带 URL，
+// 光看那句报错根本定位不到是哪个请求 —— 这里把方法、地址、状态码记全。
+page.on('response', (res) => {
+  const u = res.url();
+  if (res.status() >= 400 && u.includes('/api/')) {
+    errors.push(`[http ${res.status()}] ${res.request().method()} ${u}`);
+  }
+});
 
 async function shot(name) {
   await page.screenshot({ path: path.join(OUT, `${name}.png`), fullPage: false });
@@ -192,7 +200,24 @@ if (!READONLY) await step('outbound-submit', async () => {
   await page.waitForTimeout(900);
   await shot('08-outbound-resolved');
 
-  await page.getByRole('button', { name: '确认出库' }).click();
+  // v0.1.2 起「出库 / 借出 / 送修」都必须挂客户：没选客户时提交按钮就该是禁用的，
+  // 这一步既是在满足前置条件，也是在守住这条规则。
+  const submit = page.getByRole('button', { name: '确认出库' });
+  if (await submit.isEnabled()) errors.push('[outbound] 未选客户时「确认出库」应当禁用');
+
+  const custSel = page.locator('.ant-select', { has: page.getByText('选择客户') }).first();
+  if (!(await custSel.count())) errors.push('[outbound] 找不到客户下拉，可能一个客户档案都没有');
+  await custSel.click();
+  const custOpt = page
+    .locator('.ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option')
+    .first();
+  await custOpt.waitFor({ timeout: 8000 });
+  console.log(`     挂客户 ${await custOpt.innerText()}`);
+  await custOpt.click();
+  await page.waitForTimeout(500);
+  if (!(await submit.isEnabled())) errors.push('[outbound] 选了客户之后「确认出库」仍不可点');
+
+  await submit.click();
   // 新版规范：提交前 modal.confirm 二次确认
   await page.locator('.ant-modal-confirm .ant-btn-primary').click();
   await page.getByText(/完成，共 \d+ 台/).first().waitFor({ timeout: 15000 });
