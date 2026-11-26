@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
+import type { ReactNode } from 'react';
 import {
-  App as AntApp, Button, Card, Col, DatePicker, Descriptions, Drawer, Dropdown, Empty, Flex, Form,
+  App as AntApp, Button, Card, Col, DatePicker, Drawer, Dropdown, Empty, Flex, Form,
   Input, Row, Select, Space, Table, Tabs, Tag, Tooltip, Typography,
 } from 'antd';
 import { DownOutlined, DownloadOutlined, ReloadOutlined, SearchOutlined, StopOutlined } from '@ant-design/icons';
@@ -11,8 +12,9 @@ import type { ApiError } from '../api';
 import { specLine } from '@shared/spec';
 import { useAuth } from '../auth';
 import { INBOUND_TYPES, OUTBOUND_TYPES, PAGINATION } from '@shared/constants';
-import type { InboundLine, Order, Paged } from '../types';
+import type { Order, Paged } from '../types';
 import PageContainer from '../ui/PageContainer';
+import { useIsMobile } from '../hooks/useIsMobile';
 import { EmptyCell, Money, OrderStatusTag, SnText } from '../ui/Bits';
 
 /** 后端导出接口的条数上限（超过只给最近的一部分） */
@@ -120,8 +122,89 @@ function rangeQuery(range: MoveForm['range']) {
 
 // ------------------------------------------------------------------ 单据详情抽屉
 
+/** 详情就是一张四列表：单据信息占 6 行，每条明细再占 3 行 */
+type DocRow = {
+  key: string;
+  kind: 'kv' | 'section';
+  k1?: ReactNode;
+  v1?: ReactNode;
+  k2?: ReactNode;
+  v2?: ReactNode;
+  text?: string;
+};
+
+function docRows(o: Order, typeLabel: string): DocRow[] {
+  const kv = (key: string, k1: ReactNode, v1: ReactNode, k2: ReactNode, v2: ReactNode): DocRow => ({ key, kind: 'kv', k1, v1, k2, v2 });
+  const rows: DocRow[] = [
+    kv('type', '类型', typeLabel, '状态', <OrderStatusTag status={o.status} />),
+    kv(
+      'date',
+      '业务日期',
+      <span className="wms-num">{fmtDate(o.bizDate)}</span>,
+      '确认时间',
+      o.confirmedAt ? <span className="wms-num">{fmtDateTime(o.confirmedAt)}</span> : <EmptyCell />,
+    ),
+    kv('place', '仓库', o.warehouse?.name ?? <EmptyCell />, '操作人', o.operator?.displayName ?? <EmptyCell />),
+    kv('party', '往来单位', o.partner?.name || <EmptyCell />, '参考单号', o.refNo || <EmptyCell />),
+    kv('sum', '总数量', <span className="wms-num">{o.totalQty} 台</span>, '总金额', <Money cents={o.totalAmountCents} />),
+    kv('who', '入库人', o.handler || <EmptyCell />, '备注', o.remark || <EmptyCell />),
+  ];
+
+  const lines = o.lines ?? [];
+  lines.forEach((l, i) => {
+    if (lines.length > 1) rows.push({ key: `sec${i}`, kind: 'section', text: `明细 ${i + 1} / ${lines.length}` });
+    rows.push(
+      kv(
+        `m${i}`,
+        '型号',
+        <span>
+          {l.product?.name ?? <EmptyCell />}
+          {l.product?.sku && (
+            <Typography.Text type="secondary" style={{ fontSize: 12, marginLeft: 6 }}>
+              {l.product.sku}
+            </Typography.Text>
+          )}
+        </span>,
+        '配置',
+        <Typography.Text ellipsis={{ tooltip: specLine(l.product) }}>{specLine(l.product) || <EmptyCell />}</Typography.Text>,
+      ),
+      kv(
+        `p${i}`,
+        '数量',
+        <span className="wms-num">{l.qty} 台</span>,
+        '单价',
+        <Money cents={l.unitPriceCents ?? l.unitCostCents} />,
+      ),
+      kv(
+        `s${i}`,
+        '序列号',
+        l.sns?.length ? (
+          <Tooltip title={l.sns.join('、')}>
+            <span className="wms-sn">
+              {l.sns.slice(0, 3).join('、')}
+              {l.sns.length > 3 && <Typography.Text type="secondary"> 等 {l.sns.length} 台</Typography.Text>}
+            </span>
+          </Tooltip>
+        ) : (
+          <EmptyCell />
+        ),
+        '备注',
+        l.remark ? (
+          <Tooltip title={l.remark}>
+            <span>{l.remark}</span>
+          </Tooltip>
+        ) : (
+          <EmptyCell />
+        ),
+      ),
+    );
+  });
+  return rows;
+}
+
 function OrderDrawer({ row, onClose }: { row: FlowRow; onClose: () => void }) {
   const isIn = row.direction === 'IN';
+  const isMobile = useIsMobile();
 
   const { data, isLoading } = useQuery({
     queryKey: ['history-order', row.direction, row.id],
@@ -135,7 +218,7 @@ function OrderDrawer({ row, onClose }: { row: FlowRow; onClose: () => void }) {
       open
       onClose={onClose}
       destroyOnHidden
-      width={760}
+      width={isMobile ? '100%' : 880}
       title={
         <Flex align="center" gap={10} wrap>
           <span>单据详情</span>
@@ -146,86 +229,46 @@ function OrderDrawer({ row, onClose }: { row: FlowRow; onClose: () => void }) {
       }
     >
       {data ? (
-        <Flex vertical gap={16}>
-          <Descriptions
-            bordered
-            size="small"
-            column={2}
-            items={[
-              { key: 'type', label: '类型', children: typeLabel },
-              { key: 'status', label: '状态', children: <OrderStatusTag status={data.status} /> },
-              { key: 'biz', label: '业务日期', children: <span className="wms-num">{fmtDate(data.bizDate)}</span> },
-              { key: 'confirm', label: '确认时间', children: data.confirmedAt ? <span className="wms-num">{fmtDateTime(data.confirmedAt)}</span> : <EmptyCell /> },
-              { key: 'wh', label: '仓库', children: data.warehouse?.name ?? <EmptyCell /> },
-              { key: 'op', label: '操作人', children: data.operator?.displayName ?? <EmptyCell /> },
-              { key: 'partner', label: '往来单位', children: data.partner?.name || <EmptyCell /> },
-              { key: 'ref', label: '参考单号', children: data.refNo || <EmptyCell /> },
-              { key: 'qty', label: '总数量', children: <span className="wms-num">{data.totalQty} 台</span> },
-              { key: 'amt', label: '总金额', children: <Money cents={data.totalAmountCents} /> },
-              { key: 'handler', label: '入库人', children: data.handler || <EmptyCell /> },
-              { key: 'remark', label: '备注', span: 2, children: data.remark || <EmptyCell /> },
-            ]}
-          />
-          <Table<InboundLine>
-            rowKey={(l) => l.id ?? `${l.productId}-${l.qty}`}
+        <div className="wms-doc-panel">
+          <Table<DocRow>
+            rowKey="key"
             size="small"
             pagination={false}
-            dataSource={data.lines ?? []}
-            scroll={{ x: 680 }}
+            showHeader={false}
+            dataSource={docRows(data, typeLabel)}
             columns={[
               {
-                title: '型号',
-                width: 220,
-                ellipsis: { showTitle: false },
-                render: (_, l) => (
-                  <Tooltip title={l.product?.name}>
-                    <span>
-                      {l.product?.name ?? <EmptyCell />}
-                      {l.product?.sku && (
-                        <Typography.Text type="secondary" style={{ fontSize: 12, marginLeft: 6 }}>
-                          {l.product.sku}
-                        </Typography.Text>
-                      )}
-                    </span>
-                  </Tooltip>
-                ),
-              },
-              { title: '配置', width: 220, ellipsis: true, render: (_, l) => specLine(l.product) || <EmptyCell /> },
-              { title: '数量', dataIndex: 'qty', width: 70, align: 'right', render: (v: number) => <span className="wms-num">{v} 台</span> },
-              {
-                title: '单价',
-                width: 100,
-                align: 'right',
-                render: (_, l) => <Money cents={l.unitPriceCents ?? l.unitCostCents} />,
-              },
-              {
-                title: '序列号',
-                width: 200,
-                ellipsis: { showTitle: false },
-                render: (_, l) =>
-                  l.sns?.length ? (
-                    <Tooltip title={l.sns.join('、')}>
-                      <span className="wms-sn">
-                        {l.sns.slice(0, 2).join('、')}
-                        {l.sns.length > 2 && (
-                          <Typography.Text type="secondary"> 等 {l.sns.length} 台</Typography.Text>
-                        )}
-                      </span>
-                    </Tooltip>
+                key: 'k1',
+                width: 130,
+                className: 'wms-kv-label',
+                onCell: (r) => ({ colSpan: r.kind === 'section' ? 4 : 1 }),
+                render: (_, r) =>
+                  r.kind === 'section' ? (
+                    <Typography.Text strong style={{ fontSize: 12 }}>
+                      {r.text}
+                    </Typography.Text>
                   ) : (
-                    <EmptyCell />
+                    <Typography.Text type="secondary" style={{ fontSize: 13 }}>
+                      {r.k1}
+                    </Typography.Text>
                   ),
               },
+              { key: 'v1', render: (_, r) => r.v1 },
               {
-                title: '备注',
-                dataIndex: 'remark',
-                width: 120,
-                ellipsis: { showTitle: false },
-                render: (v: string | null | undefined) => (v ? <Tooltip title={v}>{v}</Tooltip> : <EmptyCell />),
+                key: 'k2',
+                width: 130,
+                className: 'wms-kv-label',
+                onCell: (r) => ({ colSpan: r.kind === 'section' ? 0 : 1 }),
+                render: (_, r) => (
+                  <Typography.Text type="secondary" style={{ fontSize: 13 }}>
+                    {r.k2}
+                  </Typography.Text>
+                ),
               },
+              { key: 'v2', onCell: (r) => ({ colSpan: r.kind === 'section' ? 0 : 1 }), render: (_, r) => r.v2 },
             ]}
           />
-        </Flex>
+        </div>
       ) : (
         <Card loading={isLoading} className="wms-card">
           <Empty description={isLoading ? undefined : '单据加载失败，请稍后重试'} />

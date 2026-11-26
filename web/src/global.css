@@ -137,6 +137,23 @@ body {
   }
 }
 
+/* ---------- 单据详情：一张表装下全部数据 ---------- */
+/* 抽屉里只有一个四列表（单据信息 6 行 + 每条明细 3 行），外框负责边框与圆角，
+   表格自己的圆角剥掉，避免出现"上圆下直"。 */
+.wms-doc-panel {
+  border: 1px solid rgba(5, 5, 5, 0.06);
+  border-radius: 12px;
+  overflow: hidden;
+  background: #fff;
+}
+.wms-doc-panel .ant-table {
+  border-radius: 0;
+}
+/* 项目列的底纹沿用 Descriptions 的标签底色，读起来仍是"表头在左" */
+.wms-doc-panel .wms-kv-label {
+  background: #fafbfd;
+}
+
 /* ---------- 数字与序列号 ---------- */
 .wms-num {
   font-variant-numeric: tabular-nums;
