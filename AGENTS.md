@@ -60,7 +60,7 @@ npm run test:docs      # 已并入 npm run check
 ## 四、自检命令
 
 ```bash
-npm run check          # 类型检查 + 解析 41 项 + 完整性模糊测试 + 接口回归 162 项 + 文档漂移
+npm run check          # 类型检查 + 解析 41 项 + 完整性模糊测试 + 接口回归 177 项 + 文档漂移
 npm run test:mobile    # 390×844 逐页查横向溢出（覆盖全部 14 页）
 npm run test:ui        # 桌面端全流程 + 截图
 ```
