@@ -141,6 +141,14 @@ body {
 .wms-num {
   font-variant-numeric: tabular-nums;
 }
+/* 表格卡都是通栏（body padding 0），而 antd 分页只有上下 margin（16px 0），
+   结果分页条左右紧贴卡片边缘、「20 条/页」顶到右边圆角上。左右补回与单元格一致的 16px。
+   必须带上 .ant-card / .ant-table-wrapper：antd 自己那条是
+   :where(.css-x).ant-table-wrapper .ant-table-pagination.ant-pagination（特异度 0,3,0），
+   只写两级类名压不住。 */
+.ant-card .ant-table-wrapper .ant-table-pagination.ant-pagination {
+  margin: 12px 16px 16px;
+}
 .wms-sn {
   /* 与正文同一字体族、同一字号，只保留数字等宽。
      先前给序列号单配等宽字体（Consolas 系，零中间带墨点）再换等线，
