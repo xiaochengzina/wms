@@ -35,8 +35,16 @@ function rnd() {
 }
 const pick = (arr) => arr[Math.floor(rnd() * arr.length)];
 const chance = (p) => rnd() < p;
-/** 服务端强制挂客户的三种出库原因（与 routes/outbound.ts 的硬编码清单一致） */
-const PARTNER_TYPES = ['SALE', 'LOAN', 'REPAIR'];
+/**
+ * 出库类型与"哪几种必须挂客户"从服务端的 `/api/history/dict` 现取。
+ *
+ * 原来这里是 `const PARTNER_TYPES = ['SALE','LOAN','REPAIR']`，注释写着"与 routes/outbound.ts
+ * 的硬编码清单一致"——那就是第四份手抄的清单。规则现在只住在 `src/shared/constants.ts` 的
+ * `requiresPartner` 上，服务端校验、界面必填标记、这里造数，都读它。
+ */
+let PARTNER_TYPES = [];
+let TARGET_WH_TYPES = [];
+let OUTBOUND_POOL = [];
 
 /**
  * 临时环境：独立临时库 + 空闲端口 + 基础 seed（**不灌演示数据**）。
@@ -89,6 +97,18 @@ try {
   const cust = await api('/api/partners', 'POST', { type: 'CUSTOMER', name: '模糊测试客户' });
   if (cust.status !== 200) throw new Error(`建客户失败：${JSON.stringify(cust.data)}`);
   const partnerId = cust.data.id;
+
+  // 取字典拿到真实的类型清单与规则。取不到就必须停：模糊测试一旦退化成"只跑 SALE"，
+  // 统计行照样好看，而调拨两腿那条最容易出错的路径又悄悄没人测了（这一轮真的发生过）。
+  const dict = await api('/api/history/dict');
+  const outTypes = dict.data?.outboundTypes ?? [];
+  assert('字典返回了出库类型', outTypes.length > 0, JSON.stringify(dict.data?.outboundTypes ?? null));
+  PARTNER_TYPES = outTypes.filter((t) => t.requiresPartner).map((t) => t.value);
+  TARGET_WH_TYPES = outTypes.filter((t) => t.requiresTargetWarehouse).map((t) => t.value);
+  OUTBOUND_POOL = outTypes.map((t) => t.value);
+  assert('字典标出了"必须挂客户"的出库类型', PARTNER_TYPES.length > 0, 'requiresPartner 全为 false？');
+  assert('字典标出了"必须选目标仓库"的出库类型', TARGET_WH_TYPES.length > 0, 'requiresTargetWarehouse 全为 false？');
+  console.log(`  出库类型 ${OUTBOUND_POOL.length} 种（必须挂客户：${PARTNER_TYPES.join('/')}；必须选目标仓：${TARGET_WH_TYPES.join('/')}）`);
 
   // 第二个仓库：调拨（TRANSFER）必须有目标仓库才能走通两腿流水，
   // 只有一个仓库时这条路径在模糊测试里永远覆盖不到。
@@ -144,16 +164,16 @@ try {
       const items = inStock.data?.items ?? [];
       if (!items.length) continue;
       const s = pick(items);
-      // 六种出库原因全覆盖：以前只随机 SALE/LOAN/REPAIR，
+      // 类型清单来自字典，六种出库原因全覆盖：以前只随机 SALE/LOAN/REPAIR，
       // 而调拨是"一张单写两腿流水"、最容易把时间口径写错的一条，一次都没被随机跑过。
-      const type = pick(['SALE', 'LOAN', 'REPAIR', 'SCRAP', 'OTHER', 'TRANSFER']);
+      const type = pick(OUTBOUND_POOL);
       const srcWh = s.warehouse?.id ?? whId;
       const body = {
         type,
         warehouseId: srcWh,
-        // SALE/LOAN/REPAIR 服务端强制挂客户；SCRAP/OTHER/TRANSFER 不要求，就不传
+        // requiresPartner 为真的类型服务端强制挂客户，其余不传（顺带也测到"不传能不能过"）
         ...(PARTNER_TYPES.includes(type) ? { partnerId } : {}),
-        ...(type === 'TRANSFER' ? { targetWarehouseId: srcWh === whId ? wh2 : whId } : {}),
+        ...(TARGET_WH_TYPES.includes(type) ? { targetWarehouseId: srcWh === whId ? wh2 : whId } : {}),
         lines: [{ productId: s.productId, qty: 1, unitPriceCents: 0, snList: [s.sn] }],
       };
       const c = await api('/api/outbound', 'POST', body);

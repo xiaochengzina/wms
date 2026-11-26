@@ -303,12 +303,24 @@ export default async function historyRoutes(app: FastifyInstance) {
     return reply.send(sheetToCsv(sheet));
   });
 
-  /** 状态与类型字典，给前端筛选下拉用 */
+  /**
+   * 状态与类型字典，给前端筛选下拉用。
+   *
+   * 除了中文名，还带 `requiresPartner` / `requiresTargetWarehouse` / `requiresReturn` 三条规则：
+   * 这样**脚本**（如 `scripts/integrity-fuzz.mjs` 用 node 直跑，import 不了 .ts 的 shared 常量）
+   * 也能拿到"哪几种出库必须挂客户"，不必再手抄一份清单当第四处真相。
+   */
   app.get('/dict', { preHandler: requirePermission('stock:read') }, async () => ({
     orderStatus: Object.entries(ORDER_STATUS).map(([value, v]) => ({ value, label: v.label })),
     serialStatus: Object.entries(SERIAL_STATUS).map(([value, v]) => ({ value, label: v.label })),
     inboundTypes: Object.entries(INBOUND_TYPES).map(([value, v]) => ({ value, label: v.label })),
-    outboundTypes: Object.entries(OUTBOUND_TYPES).map(([value, v]) => ({ value, label: v.label })),
+    outboundTypes: Object.entries(OUTBOUND_TYPES).map(([value, v]) => ({
+      value,
+      label: v.label,
+      requiresPartner: !!v.requiresPartner,
+      requiresTargetWarehouse: !!v.requiresTargetWarehouse,
+      requiresReturn: !!v.requiresReturn,
+    })),
   }));
 }
 

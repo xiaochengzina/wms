@@ -5,7 +5,7 @@ import { badRequest, conflict, notFound, nextOrderNo, pageParams, paged, parse, 
 import { currentUser, requirePermission } from '../lib/auth.js';
 import { writeAudit } from '../lib/audit.js';
 import { cancelOutboundOrder, confirmOutboundOrder, parseSnList } from '../services/stock.js';
-import { OUTBOUND_TYPES } from '../../shared/constants.js';
+import { OUTBOUND_TYPE_KEYS, OUTBOUND_TYPES, outboundRequiresPartner, outboundRequiresTargetWarehouse } from '../../shared/constants.js';
 
 const lineSchema = z.object({
   productId: z.string().min(1, '请选择商品'),
@@ -16,7 +16,9 @@ const lineSchema = z.object({
 });
 
 const orderSchema = z.object({
-  type: z.enum(['SALE', 'LOAN', 'REPAIR', 'SCRAP', 'TRANSFER', 'OTHER']).default('SALE'),
+  // 枚举取自 shared，不在这儿再抄一份清单（原来这里和 web/src/pages/Outbound.tsx 各有一份，
+  // 加一种出库原因要改三处，漏一处就是"前端能提交、后端 400"）
+  type: z.enum(OUTBOUND_TYPE_KEYS).default('SALE'),
   partnerId: z.string().optional().nullable(),
   warehouseId: z.string().min(1, '请选择仓库'),
   targetWarehouseId: z.string().optional().nullable(),
@@ -57,7 +59,7 @@ async function validateRefs(body: z.infer<typeof orderSchema>) {
   const warehouse = await prisma.warehouse.findUnique({ where: { id: body.warehouseId } });
   if (!warehouse) throw badRequest('仓库不存在');
 
-  if (body.type === 'TRANSFER') {
+  if (outboundRequiresTargetWarehouse(body.type)) {
     if (!body.targetWarehouseId) throw badRequest('调拨出库必须选择目标仓库');
     if (body.targetWarehouseId === body.warehouseId) throw badRequest('目标仓库不能与调出仓库相同');
     const target = await prisma.warehouse.findUnique({ where: { id: body.targetWarehouseId } });
@@ -65,7 +67,8 @@ async function validateRefs(body: z.infer<typeof orderSchema>) {
   }
 
   // 出库 / 借出 / 送修都必须挂客户：待还清单的「借给」和对账都靠这个字段
-  if (['SALE', 'LOAN', 'REPAIR'].includes(body.type)) {
+  // （"哪几种必须挂"写在 shared/constants.ts 的 requiresPartner 上，前端必填标记读同一份）
+  if (outboundRequiresPartner(body.type)) {
     if (!body.partnerId) throw badRequest(`「${OUTBOUND_TYPES[body.type]?.label ?? body.type}」必须选择客户，请先到「客户管理」新建`);
   }
 

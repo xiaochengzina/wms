@@ -515,6 +515,45 @@ async function main() {
   const histIn = await call('/history?direction=IN&pageSize=5');
   check('历史记录可按方向筛选', (histIn.data?.items ?? []).every((o) => o.direction === 'IN'));
 
+  // 业务规则的唯一出处是 src/shared/constants.ts，字典把它回传出来 —— 界面必填标记和脚本造数都靠这个，
+  // 回传缺了字段不会有人报错，只会退化成"前端让人提交、后端拒绝"。
+  const dict = await call('/history/dict');
+  const outTypes = dict.data?.outboundTypes ?? [];
+  const byVal = Object.fromEntries(outTypes.map((t) => [t.value, t]));
+  check(
+    '字典回传全部 6 种出库类型',
+    outTypes.length === 6 && ['SALE', 'LOAN', 'REPAIR', 'SCRAP', 'TRANSFER', 'OTHER'].every((v) => byVal[v]),
+    outTypes.map((t) => t.value).join('/'),
+  );
+  check(
+    '字典标出必须挂客户的三种出库',
+    ['SALE', 'LOAN', 'REPAIR'].every((v) => byVal[v]?.requiresPartner === true) &&
+      ['SCRAP', 'TRANSFER', 'OTHER'].every((v) => byVal[v]?.requiresPartner === false),
+    JSON.stringify(outTypes.map((t) => [t.value, t.requiresPartner])),
+  );
+  check('只有调拨要求目标仓库', Object.entries(byVal).every(([v, t]) => t.requiresTargetWarehouse === (v === 'TRANSFER')));
+  check('借出与送修标记为需归还', byVal.LOAN?.requiresReturn === true && byVal.REPAIR?.requiresReturn === true && byVal.SALE?.requiresReturn === false);
+  // 送修不挂客户必须被拒 —— 这条断言和上面字典那条是配对的：
+  // 规则位标了、校验却没跟上（或反过来），这里就会红。
+  const probe = (onlyInStock.data?.items ?? []).find((x) => x.status === 'IN_STOCK');
+  const repairNoPartner = await call('/outbound', 'POST', {
+    type: 'REPAIR',
+    warehouseId: probe?.warehouse?.id ?? warehouseId,
+    lines: [{ productId: probe?.productId ?? productId, qty: 1, unitPriceCents: 0, snList: [probe?.sn ?? SN1] }],
+  });
+  check('送修不挂客户会被拒（与字典标的一致）', expectFail(repairNoPartner, '必须选择客户'), JSON.stringify(repairNoPartner.data?.message ?? repairNoPartner.status));
+  // 万一规则位和校验不一致导致真建出了草稿，立刻作废，别污染后面的条数断言
+  if (repairNoPartner.status === 200 && repairNoPartner.data?.orderId) {
+    await call(`/outbound/${repairNoPartner.data.orderId}/cancel`, 'POST');
+  }
+  const badType = await call('/outbound', 'POST', {
+    type: 'GIFT',
+    warehouseId,
+    lines: [{ productId, qty: 1, unitPriceCents: 0, snList: [probe?.sn ?? SN1] }],
+  });
+  check('未登记的出库类型进不了枚举', badType.status === 400, String(badType.status));
+  if (badType.status === 200 && badType.data?.orderId) await call(`/outbound/${badType.data.orderId}/cancel`, 'POST');
+
   const moves = await call('/history/moves?pageSize=5');
   check('库位移动有记录', moves.status === 200 && moves.data?.total >= 2, String(moves.data?.total));
 

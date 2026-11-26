@@ -388,6 +388,36 @@
 - 文档同步：`AGENTS.md` 第四节、`README.md` 第十节、`docs/架构.md` 第九节、`docs/扩展开发指南.md`
   第十/十一节 —— 删掉"要连一个已经在跑的服务""缺演示数据会有 14 项假失败"那套已经不成立的说明。
 
+### 架构调整第三批：业务规则只住一处，接口枚举由清单推导
+
+「哪几种出库必须挂客户」这条规则原来有**三份手抄**：`routes/outbound.ts` 的
+`['SALE','LOAN','REPAIR'].includes(body.type)`、`web/src/pages/Outbound.tsx` 的 `PARTNER_REQUIRED`
+（注释还写着"与后端 validateRefs 一致"——那种一致靠人记得改两处）、以及
+`scripts/integrity-fuzz.mjs` 的 `PARTNER_TYPES`。出库类型的清单本身又是另外两份
+（两个路由里的 `z.enum([...])` 和界面的 `TYPE_KEYS`）。
+
+- 规则改成 `src/shared/constants.ts` 里类型元数据上的两个标记：`requiresPartner`、
+  `requiresTargetWarehouse`，配套 `outboundRequiresPartner()` / `outboundRequiresTargetWarehouse()`。
+  服务端校验、界面必填、脚本造数全部读它。
+- 新增 `INBOUND_TYPE_KEYS` / `OUTBOUND_TYPE_KEYS` 作为类型的唯一清单，
+  两个路由的 `z.enum` 由它推导（zod 3.25 支持 `as const` 元组，枚举成员类型不丢）。
+  文件末尾加 `Record<InboundType, BizTypeMeta>` / `Record<OutboundType, BizTypeMeta>` 完整性断言：
+  **清单里加了类型但元数据忘了写，是编译错误，不是线上 400。**
+- 顺手修掉一个已经漂移了的事实：`REPAIR` 的元数据里既没有 `partner` 也没标必须挂客户，
+  而服务端却一直强制它挂客户、并且拒绝供应商。现在明确成 `partner: 'CUSTOMER'` + `requiresPartner: true`
+  （送修对象在我方档案里就是客户类的往来单位，待还清单的「借给」也读这个字段）。
+- `/api/history/dict` 的 `outboundTypes` 现在回传 `requiresPartner` / `requiresTargetWarehouse` /
+  `requiresReturn`。**接口响应形状变了**（只加字段）。这么设计的理由：模糊测试是 `node` 直跑的
+  `.mjs`，import 不了 `.ts` 的 shared 常量——让它从字典现取规则，比手抄第四份清单诚实。
+- 模糊测试相应改成读字典，并加硬断言「字典必须标出必须挂客户的类型」和「必须标出需要目标仓库的类型」。
+  这正是上次「覆盖：出库 0 次」那类事故的防线：规则取不到就红，而不是退化成只跑 SALE 还一片绿。
+- 界面唯一的可见差别：出库原因下拉的顺序由共享清单决定，「调拨」和「报废」换了位置。
+- 回归 181 → 187 项：字典回传全部 6 种出库类型、规则位取值正确、只有调拨要求目标仓库、
+  借出/送修标为需归还、送修不挂客户确实被拒（规则位与校验配对）、未登记类型进不了枚举。
+- 文档纠正两处过期内容：`docs/架构.md` 把「调拨」列进了入库类型（入库单里没有这一种，
+  见上一批）；`docs/扩展开发指南.md` 曾建议"新类型要额外字段就存进 `extra` JSON" ——
+  那与底线第 6 条冲突，改成"加真实列、走迁移"，并把旧写法标成反例。
+
 ### 已知缺口（本轮之后仍然存在的）
 
 到这里，四路审查列出的问题只剩这些：

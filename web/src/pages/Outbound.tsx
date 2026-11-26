@@ -24,7 +24,7 @@ import { useNavigate } from 'react-router-dom';
 import { api } from '../api';
 import { useAuth } from '../auth';
 import { refreshStockViews } from '../refresh';
-import { OUTBOUND_TYPES, SERIAL_STATUS } from '@shared/constants';
+import { OUTBOUND_TYPE_KEYS, OUTBOUND_TYPES, SERIAL_STATUS, outboundRequiresPartner, outboundRequiresTargetWarehouse } from '@shared/constants';
 import type { Options, SerialItem } from '../types';
 import { parseSn } from '../utils';
 import { specLine } from '@shared/spec';
@@ -43,11 +43,9 @@ type Resolved = ResolvedHit | { sn: string; found: false };
  * 借出、送修都算「外借未还」，走对应入库类型归还。
  * 文案全部取自共享常量 OUTBOUND_TYPES，后端加字段前端自动跟上。
  */
-const TYPE_KEYS = ['SALE', 'LOAN', 'REPAIR', 'TRANSFER', 'SCRAP', 'OTHER'] as const;
-/** 这三种出库原因都必须挂客户（与后端 validateRefs 一致）：待还清单的「借给」和对账都靠它 */
-const PARTNER_REQUIRED = ['SALE', 'LOAN', 'REPAIR'];
-/** 调拨必须选目标仓库（后端 outbound.ts 会校验，界面先拦住） */
-const TARGET_WAREHOUSE_REQUIRED = ['TRANSFER'];
+// 清单与规则都取自 shared：以前这里手抄了三份（类型清单 / 必须挂客户的三种 / 必须选目标仓库的），
+// 注释还写着"与后端 validateRefs 一致"——那种一致靠人记得改两处。现在后端和界面读同一个 requiresPartner。
+const TYPE_KEYS = OUTBOUND_TYPE_KEYS;
 
 /** 后端 /stock/resolve 一次最多核对 500 个，超了先拦住，别发注定失败的请求 */
 const MAX_RESOLVE = 500;
@@ -95,8 +93,8 @@ export default function Outbound() {
 
   const typeMeta = OUTBOUND_TYPES[type];
   const typeLabel = typeMeta?.label ?? type;
-  const needPartner = PARTNER_REQUIRED.includes(type);
-  const needTargetWarehouse = TARGET_WAREHOUSE_REQUIRED.includes(type);
+  const needPartner = outboundRequiresPartner(type);
+  const needTargetWarehouse = outboundRequiresTargetWarehouse(type);
   const canWrite = can('outbound:write');
 
   /** 往来单位下拉：出库 / 借出要挂客户，只列客户类单位 */

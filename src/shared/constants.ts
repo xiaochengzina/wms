@@ -112,12 +112,32 @@ export interface BizTypeMeta {
   requireSn: boolean;
   /** 该类型对应的默认往来单位类型 */
   partner?: 'SUPPLIER' | 'CUSTOMER';
+  /**
+   * 该类型**必须**挂往来单位（不管默认是哪一类）。
+   * 放在这里而不是 routes/outbound.ts 的数组里，是因为这条规则有三处消费者：
+   * 服务端校验、前端"客户"字段要不要变必填、模糊测试要不要造客户。
+   * 以前是三份手抄的清单，改类型时必须记得改三处。
+   */
+  requiresPartner?: boolean;
+  /** 该类型必须选目标仓库（目前只有调拨） */
+  requiresTargetWarehouse?: boolean;
   /** 该类型出库后序列号应变成的状态（仅出库用） */
   serialStatus?: string;
   /** 出库后机器仍属公司资产，需要走入库归还（借出、送修） */
   requiresReturn?: boolean;
   description?: string;
 }
+
+/**
+ * 单据类型的**唯一清单**：接口的 zod 枚举、界面下拉的选项、模糊测试随机取的类型都从这里来。
+ * 加一种类型 = 在这里加一项，并在下面的元数据表里补上它 —— 漏了会编译报错
+ * （靠的是文件末尾那句 `Record<InboundType, BizTypeMeta>` 完整性断言）。
+ */
+export const INBOUND_TYPE_KEYS = ['PURCHASE', 'RETURN', 'LOAN_BACK', 'REPAIR_BACK', 'OTHER'] as const;
+export type InboundType = (typeof INBOUND_TYPE_KEYS)[number];
+
+export const OUTBOUND_TYPE_KEYS = ['SALE', 'LOAN', 'REPAIR', 'SCRAP', 'TRANSFER', 'OTHER'] as const;
+export type OutboundType = (typeof OUTBOUND_TYPE_KEYS)[number];
 
 export const INBOUND_TYPES: Record<string, BizTypeMeta> = {
   PURCHASE: {
@@ -158,6 +178,7 @@ export const OUTBOUND_TYPES: Record<string, BizTypeMeta> = {
     label: '出库',
     requireSn: true,
     partner: 'CUSTOMER',
+    requiresPartner: true,
     serialStatus: 'SOLD',
     description: '正常卖出，出库后不再回到仓库',
   },
@@ -165,6 +186,7 @@ export const OUTBOUND_TYPES: Record<string, BizTypeMeta> = {
     label: '借出',
     requireSn: true,
     partner: 'CUSTOMER',
+    requiresPartner: true,
     serialStatus: 'LOANED',
     description: '',
     requiresReturn: true,
@@ -172,6 +194,10 @@ export const OUTBOUND_TYPES: Record<string, BizTypeMeta> = {
   REPAIR: {
     label: '送修',
     requireSn: true,
+    // 修机器的是"我方客户"关系里的往来单位，不是采购供应商：出库单挂供应商会被 routes/outbound.ts 拒掉，
+    // 待还清单也靠这个字段显示"借给谁"。所以这里 partner 是 CUSTOMER，同时 requiresPartner 为真。
+    partner: 'CUSTOMER',
+    requiresPartner: true,
     serialStatus: 'REPAIR',
     description: '送厂维修，修好后要入库',
     requiresReturn: true,
@@ -185,6 +211,7 @@ export const OUTBOUND_TYPES: Record<string, BizTypeMeta> = {
   TRANSFER: {
     label: '调拨',
     requireSn: true,
+    requiresTargetWarehouse: true,
     description: '调到其它仓库',
   },
   OTHER: {
@@ -192,6 +219,22 @@ export const OUTBOUND_TYPES: Record<string, BizTypeMeta> = {
     requireSn: true,
   },
 };
+
+/** 完整性断言：清单里列了但元数据漏写，这一行直接编译报错（反过来漏在清单里则不会进接口枚举） */
+const _INBOUND_META_COVERS_KEYS: Record<InboundType, BizTypeMeta> = INBOUND_TYPES;
+const _OUTBOUND_META_COVERS_KEYS: Record<OutboundType, BizTypeMeta> = OUTBOUND_TYPES;
+void _INBOUND_META_COVERS_KEYS;
+void _OUTBOUND_META_COVERS_KEYS;
+
+/** 这个出库类型必须挂往来单位吗（服务端校验、前端必填标记、测试造数共用同一个判断） */
+export function outboundRequiresPartner(type: string): boolean {
+  return !!OUTBOUND_TYPES[type]?.requiresPartner;
+}
+
+/** 这个出库类型必须选目标仓库吗 */
+export function outboundRequiresTargetWarehouse(type: string): boolean {
+  return !!OUTBOUND_TYPES[type]?.requiresTargetWarehouse;
+}
 
 /**
  * 这些出库状态的机器仍属公司资产，都算"外借未还"，必须通过入库归还。

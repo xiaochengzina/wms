@@ -7,7 +7,7 @@ import { writeAudit } from '../lib/audit.js';
 import { cancelInboundOrder, confirmInboundOrder, parseSnList, TX_OPTIONS } from '../services/stock.js';
 import { findOrCreateProduct } from '../lib/sku.js';
 import { parsePastedRow } from '../../shared/pastedRow.js';
-import { INBOUND_TYPES, SERIAL_STATUS } from '../../shared/constants.js';
+import { INBOUND_TYPE_KEYS, INBOUND_TYPES, SERIAL_STATUS } from '../../shared/constants.js';
 import { handlerFromRemark, orderHandler } from '../../shared/remark.js';
 
 const lineSchema = z.object({
@@ -22,7 +22,7 @@ const orderSchema = z.object({
   // 没有 TRANSFER：跨仓移动由「调拨出库」一张单写完两腿流水，"调拨入库"既没有创建入口
   // 也没有确认路径（RETURN_INBOUND_STATUS 里没有它），是个建出来就确认不了的死类型，
   // 已从 INBOUND_TYPES 一并删除。要恢复它请先回答：两腿流水归谁写、余额怎么对冲、撤销怎么办。
-  type: z.enum(['PURCHASE', 'RETURN', 'LOAN_BACK', 'REPAIR_BACK', 'OTHER']).default('PURCHASE'),
+  type: z.enum(INBOUND_TYPE_KEYS).default('PURCHASE'),
   partnerId: z.string().optional().nullable(),
   warehouseId: z.string().min(1, '请选择仓库'),
   locationId: z.string().optional().nullable(),
