@@ -143,6 +143,7 @@ export default function Customers() {
       title: '客户名称',
       dataIndex: 'name',
       width: 240,
+      fixed: 'left' as const,
       render: (v: string, r: Partner) => (
         <Flex vertical gap={2}>
           <Typography.Text strong>{v}</Typography.Text>

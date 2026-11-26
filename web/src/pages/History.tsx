@@ -493,6 +493,8 @@ function FlowTab() {
                 title: '业务日期',
                 dataIndex: 'bizDate',
                 width: 150,
+                // 表格横向滚动时锁住第一列：这一列是认单的锚，滚到右边配置列就找不到日期了
+                fixed: 'left',
                 // 主显业务日期；小字是真正录入系统的时间（批量导入时全都一样，属正常）
                 render: (_, r) => (
                   <Flex vertical gap={0}>

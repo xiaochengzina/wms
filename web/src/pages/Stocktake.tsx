@@ -30,6 +30,7 @@ import {
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, fmtDateTime, type ApiError } from '../api';
 import { useAuth } from '../auth';
+import { refreshStockViews } from '../refresh';
 import { parseSn } from '../utils';
 import { specLine } from '@shared/spec';
 import { useIsMobile } from '../hooks/useIsMobile';
@@ -54,6 +55,8 @@ interface StocktakeRow {
   code: string;
   status: string;
   warehouseName: string;
+  /** 详情接口返回整行，带 warehouseId —— 「按盘亏开单」要用它建出库单 */
+  warehouseId?: string;
   locationCode: string | null;
   locationName: string | null;
   remark?: string | null;
@@ -66,6 +69,8 @@ interface StocktakeItem {
   id: string;
   sn: string;
   productName?: string | null;
+  /** 明细行快照的商品 id，「按盘亏开单」按它分组 */
+  productId?: string | null;
   /** 接口按 productId 现查挂上来的配置，盘点时用来确认"这台是不是那台" */
   product?: { name?: string; cpu?: string | null; gpu?: string | null; ram?: string | null; disk?: string | null } | null;
   expected: boolean;
@@ -174,6 +179,57 @@ export default function Stocktake() {
   const refreshAll = (id?: string | null) => {
     qc.invalidateQueries({ queryKey: ['stocktakes'] });
     if (id) qc.invalidateQueries({ queryKey: ['stocktake', id] });
+  };
+
+  /**
+   * 按盘亏一键开单。
+   *
+   * 以前这条差异只有一段文字告诉人"去发货出库选其它出库"，可差异动辄几十台，
+   * 逐台到出库页重扫一遍既不现实也容易漏 —— 明细和商品 id 都在这一页上了，就该在这里落地。
+   * 走的是 /outbound 的 confirm=true（建单+确认同一个事务），与其它出库入口同一条后端路径。
+   */
+  const diffOut = useMutation({
+    mutationFn: (v: { type: 'OTHER' | 'SCRAP'; warehouseId: string; lines: { productId: string; qty: number; snList: string[]; unitPriceCents: number }[] }) =>
+      api.post<{ orderNo: string }>('/outbound', { ...v, confirm: true }),
+    onSuccess: (res) => {
+      message.success(`已开出库单 ${res.orderNo} 并确认，库存已扣减`);
+      refreshStockViews(qc);
+      refreshAll(detailId);
+    },
+    onError: (err) => message.error(errText(err)),
+  });
+
+  const openDiffOut = (type: 'OTHER' | 'SCRAP') => {
+    const d = detailQuery.data;
+    if (!d) return;
+    const missing = (d.items ?? []).filter((i) => i.expected && !i.scannedAt);
+    if (!missing.length) return message.info('没有未盘到的机器');
+    if (!d.warehouseId) return message.error('盘点单缺少仓库信息，无法开单');
+    const byProduct = new Map<string, string[]>();
+    for (const m of missing) {
+      if (!m.productId) continue;
+      byProduct.set(m.productId, [...(byProduct.get(m.productId) ?? []), m.sn]);
+    }
+    if (!byProduct.size) return message.error('盘亏明细里缺少商品信息，请刷新后重试');
+    modal.confirm({
+      title: `把 ${missing.length} 台未盘到的机器开成「${type === 'SCRAP' ? '报废' : '其它出库'}」？`,
+      content:
+        '这会立刻确认出库并扣减库存。机器实物如果只是放错了库位，请改用「库位管理」移动，不要开单。',
+      okText: '确认开单',
+      okButtonProps: { danger: true },
+      cancelText: '再想想',
+      onOk: () =>
+        diffOut.mutateAsync({
+          type,
+          warehouseId: d.warehouseId!,
+          lines: [...byProduct.entries()].map(([productId, sns]) => ({
+            productId,
+            qty: sns.length,
+            snList: sns,
+            unitPriceCents: 0,
+          })),
+        }),
+    });
   };
 
   /* ------------------------------------------------ 写操作 */
@@ -540,7 +596,19 @@ export default function Stocktake() {
                 type="warning"
                 showIcon
                 title={`差异：盘亏（未盘到）${st.stat.missing} 台 · 盘盈（多出来）${st.stat.extra} 台`}
-                description="盘点不改动库存，差异要另行开单：未盘到的在「发货出库」选「其它出库」或「报废」；多出来的（系统里还没有的机器）在「收货入库」按采购入库建档。"
+                description="盘点不改动库存，差异要另行开单：未盘到的可以直接在下面开「其它出库」或「报废」；多出来的（系统里还没有的机器）在「收货入库」按采购入库建档。"
+                action={
+                  st.stat.missing > 0 && can('outbound:write') ? (
+                    <Flex gap={8} wrap>
+                      <Button size="small" loading={diffOut.isPending} onClick={() => openDiffOut('OTHER')}>
+                        按盘亏开其它出库
+                      </Button>
+                      <Button size="small" danger loading={diffOut.isPending} onClick={() => openDiffOut('SCRAP')}>
+                        按盘亏开报废
+                      </Button>
+                    </Flex>
+                  ) : undefined
+                }
               />
             )}
 

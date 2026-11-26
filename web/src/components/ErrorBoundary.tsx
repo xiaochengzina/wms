@@ -24,6 +24,7 @@ export default class ErrorBoundary extends React.Component<{ children: React.Rea
     return (
       <Card className="wms-card" style={{ maxWidth: 560, margin: '80px auto' }}>
         <Flex vertical align="center" gap={12} style={{ padding: '24px 0 8px', textAlign: 'center' }}>
+          {/* 类组件拿不到 theme.useToken()，这里只能用字面色值；它就是 antd 的 warning 色 */}
           <ExclamationCircleOutlined style={{ fontSize: 40, color: '#faad14' }} />
           <Typography.Title level={4} style={{ margin: 0 }}>
             页面出了点问题

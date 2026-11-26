@@ -548,7 +548,16 @@ export default function Locations() {
                   return (
                     <div
                       key={l.id}
+                      role="button"
+                      tabIndex={0}
+                      aria-label={`库位 ${l.code} ${l.name}，${l.qty} 台`}
                       onClick={() => setActiveId(l.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setActiveId(l.id);
+                        }
+                      }}
                       style={{
                         background: st.bg,
                         border: `1px solid ${st.border}`,

@@ -26,9 +26,16 @@ export default function LabelReprintButton() {
   const sns = useMemo(() => parseSn(text), [text]);
   const resolve = useQuery({
     queryKey: ['label-reprint', sns],
-    queryFn: () => api.post<{ items: (SerialItem & { found: boolean })[] }>('/stock/resolve', { sns }),
+    queryFn: () =>
+      api
+        .post<{ items: (SerialItem & { found: boolean })[] }>('/stock/resolve', { sns })
+        .catch((err) => {
+          message.error((err as Error).message);
+          throw err;
+        }),
     enabled: open && sns.length > 0,
     staleTime: 5_000,
+    retry: 0,
   });
 
   const rows = resolve.data?.items ?? [];
@@ -36,6 +43,11 @@ export default function LabelReprintButton() {
   const missing = rows.filter((r) => !r.found).map((r) => r.sn);
 
   const submit = () => {
+    if (resolve.isError) {
+      // 不能说"没有可打印的机器"：那会让人以为序列号写错了，其实是没取到数据
+      message.error('机器信息没取到，请重试');
+      return;
+    }
     if (!printable.length) {
       message.warning('没有可打印的机器');
       return;

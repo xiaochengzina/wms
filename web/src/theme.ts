@@ -13,6 +13,8 @@ export const BRAND = {
   primaryActive: '#0958d9',
   siderFrom: '#00101f',
   siderTo: '#0b2a52',
+  /** 侧栏渐变的中段（桌面 CSS 与手机抽屉必须同一档，否则两端配色对不上） */
+  siderStop: '#071e3d',
   layoutBg: '#f5f7fa',
   ink: '#0f1729',
   /** 大屏（数据看板）专用深色画布 */
@@ -20,7 +22,32 @@ export const BRAND = {
   screenPanel: 'rgba(15, 34, 61, 0.72)',
   screenBorder: 'rgba(64, 144, 255, 0.24)',
   screenGlow: '0 0 24px rgba(22, 119, 255, 0.28)',
+
+  /**
+   * 渐变中间档与亮端。
+   * 这些值以前直接散在 Login/Screen/AppShell 的 style 里（页面里写魔法色值），
+   * 收进来之后改一处配色全站跟着变，也才谈得上"品牌常量只有一个出处"。
+   */
+  siderMid: '#062348',
+  siderWide: '#0d3c77',
+  scanMid: '#0f3f7e',
+  primaryLight: '#69b1ff',
+  primaryBright: '#00b4ff',
+
+  /** 分隔线/轨道等中性色（antd 令牌里没有对应的语义色，但同样不该散在页面里） */
+  hairline: '#eef0f4',
+  hairlineSoft: '#f3f5f8',
+  trackBg: '#f0f2f5',
+  divider: '#d9d9d9',
 } as const;
+
+/**
+ * 侧栏 / 手机抽屉的同一套深蓝渐变。
+ * 以前桌面端写在 global.css（三档）、手机抽屉写在 AppShell 内联样式（两档），
+ * 同一个品牌色两处不一致，改一处忘另一处没人会发现。
+ * 现在两边都只用这一个常量。
+ */
+export const SIDER_GRADIENT = `linear-gradient(180deg, ${BRAND.siderFrom} 0%, ${BRAND.siderStop} 58%, ${BRAND.siderTo} 100%)`;
 
 /** 大屏数据可视化取色（按 antd 色板 6 级） */
 export const CHART_COLORS = [

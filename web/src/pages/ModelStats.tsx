@@ -96,7 +96,11 @@ export default function ModelStats() {
         }),
   });
 
-  const options = useQuery({ queryKey: ['options'], queryFn: () => api.get<Options>('/options') });
+  const options = useQuery({
+    queryKey: ['options'],
+    queryFn: () => api.get<Options>('/options').catch((err) => { message.error((err as Error).message); throw err; }),
+    retry: 0,
+  });
 
   const items = data?.items ?? [];
   const totalQty = data?.totalQty ?? 0;

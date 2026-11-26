@@ -390,7 +390,7 @@ export default function Outbound() {
                 pagination={false}
                 scroll={{ x: 950 }}
                 columns={[
-                  { title: '序列号', width: 180, render: (_, r) => <SnText value={r.sn} /> },
+                  { title: '序列号', width: 180, fixed: 'left', render: (_, r) => <SnText value={r.sn} /> },
                   {
                     title: '型号',
                     width: 220,

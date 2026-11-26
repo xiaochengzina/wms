@@ -41,9 +41,11 @@ body {
   background: transparent;
 }
 
-/* ---------- 侧栏：深蓝渐变 + 透明菜单 ---------- */
+/* ---------- 侧栏：深蓝渐变 + 透明菜单 ----------
+   渐变本身由 theme.ts 的 SIDER_GRADIENT 提供（桌面 Sider 内联 + 手机抽屉共用同一常量）。
+   这里以前自己写了一遍三档渐变，抽屉写的是两档 —— 同一个品牌色两处不一致，
+   而且带 !important 会盖掉内联样式，所以必须删掉。 */
 .wms-sider {
-  background: linear-gradient(180deg, #00101f 0%, #071e3d 58%, #0b2a52 100%) !important;
   box-shadow: 2px 0 12px rgba(0, 15, 40, 0.18);
 }
 .wms-sider .ant-layout-sider-children {

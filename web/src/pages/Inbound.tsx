@@ -96,7 +96,12 @@ export default function Inbound() {
   const canWrite = can('inbound:write');
 
   // ---------------------------------------------------------------- 数据
-  const options = useQuery({ queryKey: ['options'], queryFn: () => api.get<Options>('/options') });
+  const options = useQuery({
+    queryKey: ['options'],
+    // 下拉数据取不到时必须说一声：否则仓库/库位下拉是空的，操作员只会觉得"系统没反应"
+    queryFn: () => api.get<Options>('/options').catch((err) => { message.error((err as Error).message); throw err; }),
+    retry: 0,
+  });
   const screen = useQuery({
     queryKey: ['screen'],
     queryFn: () => api.get<ScreenData>('/stock/screen'),
@@ -504,7 +509,16 @@ export default function Inbound() {
                   return (
                     <div
                       key={l.id}
+                      role="button"
+                      tabIndex={0}
+                      aria-label={`库位 ${l.code} ${l.name}，${l.qty} 台`}
                       onClick={() => setLocationId(l.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setLocationId(l.id);
+                        }
+                      }}
                       style={{
                         background: st.bg,
                         color: st.text,
@@ -625,6 +639,23 @@ export default function Inbound() {
                 size="small"
                 loading={drafts.isLoading}
                 dataSource={draftRows}
+                locale={{
+                  emptyText: drafts.isError ? (
+                    <Empty
+                      image={Empty.PRESENTED_IMAGE_SIMPLE}
+                      description={
+                        <Flex vertical align="center" gap={6}>
+                          <Typography.Text type="danger">
+                            草稿列表没取到：{(drafts.error as Error)?.message ?? '网络或服务异常'}
+                          </Typography.Text>
+                          <Button size="small" onClick={() => drafts.refetch()}>重试</Button>
+                        </Flex>
+                      }
+                    />
+                  ) : (
+                    <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有待确认的草稿入库单" />
+                  ),
+                }}
                 pagination={false}
                 scroll={{ x: 620 }}
                 columns={[

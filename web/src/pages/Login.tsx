@@ -51,7 +51,7 @@ export default function Login() {
         justifyContent: 'space-between',
         padding: '48px 56px',
         color: '#fff',
-        background: `linear-gradient(150deg, ${BRAND.siderFrom} 0%, #062348 45%, #0d3c77 100%)`,
+        background: `linear-gradient(150deg, ${BRAND.siderFrom} 0%, ${BRAND.siderMid} 45%, ${BRAND.siderWide} 100%)`,
         position: 'relative',
         overflow: 'hidden',
       }}
@@ -114,7 +114,7 @@ export default function Login() {
                   flex: 'none',
                   borderRadius: 10,
                   fontSize: 17,
-                  color: '#69b1ff',
+                  color: BRAND.primaryLight,
                   background: 'rgba(22,119,255,0.16)',
                   border: '1px solid rgba(105,177,255,0.25)',
                 }}

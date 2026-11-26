@@ -42,7 +42,7 @@ import { useAuth } from '../auth';
 import { api } from '../api';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { useVersion } from '../version';
-import { BRAND } from '../theme';
+import { BRAND, SIDER_GRADIENT } from '../theme';
 import LabelReprintButton from '../components/LabelReprintButton';
 
 const { Header, Sider, Content } = Layout;
@@ -210,7 +210,13 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           trigger={null}
           collapsedWidth={64}
           width={216}
-          style={{ position: 'sticky', top: 0, height: '100vh', overflow: 'hidden' }}
+          style={{
+            position: 'sticky',
+            top: 0,
+            height: '100vh',
+            overflow: 'hidden',
+            background: SIDER_GRADIENT,
+          }}
         >
           {logo}
           <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden', paddingBlock: 4 }}>{menu}</div>
@@ -225,7 +231,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           onClose={() => setDrawerOpen(false)}
           size={232}
           closable={false}
-          styles={{ body: { padding: 0, display: 'flex', flexDirection: 'column', background: `linear-gradient(180deg, ${BRAND.siderFrom}, ${BRAND.siderTo})` }} }
+          styles={{ body: { padding: 0, display: 'flex', flexDirection: 'column', background: SIDER_GRADIENT } }}
         >
           {logo}
           <div style={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>{menu}</div>
@@ -262,7 +268,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
               <Flex align="center" gap={8} style={{ cursor: 'pointer', padding: '4px 8px', borderRadius: 8 }}>
                 <Avatar
                   size={30}
-                  style={{ background: `linear-gradient(135deg, ${BRAND.primary}, #00b4ff)`, verticalAlign: 'middle' }}
+                  style={{ background: `linear-gradient(135deg, ${BRAND.primary}, ${BRAND.primaryBright})`, verticalAlign: 'middle' }}
                 >
                   {user?.displayName?.slice(0, 1) ?? <UserOutlined />}
                 </Avatar>

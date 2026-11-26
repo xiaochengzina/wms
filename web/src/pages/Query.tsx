@@ -174,6 +174,7 @@ export default function Query() {
               {
                 title: '库位',
                 width: 110,
+                fixed: 'left',
                 render: (_, r) =>
                   r.location ? (
                     <Tag color="blue" variant="filled" className="wms-num" style={{ fontSize: 14, fontWeight: 600, padding: '2px 10px' }}>

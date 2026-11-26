@@ -16,6 +16,7 @@ import {
   Tag,
   Tooltip,
   Typography,
+  theme,
 } from 'antd';
 import {
   AppstoreOutlined,
@@ -160,8 +161,8 @@ function TrendSpark({
         )}
 
         {/* 基线 + 一条很淡的中线：不写 y 轴数字，但让两张卡（共用上限）之间有个可对读的高度参照 */}
-        <line x1={PAD.left} x2={W - PAD.right} y1={y(top / 2)} y2={y(top / 2)} stroke="#f3f5f8" strokeWidth={1} />
-        <line x1={PAD.left} x2={W - PAD.right} y1={base} y2={base} stroke="#eef0f4" strokeWidth={1} />
+        <line x1={PAD.left} x2={W - PAD.right} y1={y(top / 2)} y2={y(top / 2)} stroke={BRAND.hairlineSoft} strokeWidth={1} />
+        <line x1={PAD.left} x2={W - PAD.right} y1={base} y2={base} stroke={BRAND.hairline} strokeWidth={1} />
 
         <path d={`${line} L${x(n - 1).toFixed(1)},${base} L${x(0).toFixed(1)},${base} Z`} fill={`url(#${gid})`} />
         <path d={line} fill="none" stroke={color} strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
@@ -279,6 +280,7 @@ function TrendCard({
 export default function Screen() {
   const navigate = useNavigate();
   const { message } = AntApp.useApp();
+  const { token } = theme.useToken();
   const [keyword, setKeyword] = useState('');
   const [locating, setLocating] = useState(false);
   const [hit, setHit] = useState<SerialItem | null>(null);
@@ -404,7 +406,7 @@ export default function Screen() {
             style={{
               borderRadius: 12,
               padding: '28px 28px 22px',
-              background: `linear-gradient(120deg, ${BRAND.siderTo} 0%, #0f3f7e 45%, ${BRAND.primary} 100%)`,
+              background: `linear-gradient(120deg, ${BRAND.siderTo} 0%, ${BRAND.scanMid} 45%, ${BRAND.primary} 100%)`,
               color: '#fff',
               height: '100%',
               position: 'relative',
@@ -581,7 +583,7 @@ export default function Screen() {
               prefix: undefined,
               suffix: '台',
               icon: <FieldTimeOutlined />,
-              color: (totals?.loaned ?? 0) > 0 ? '#fa8c16' : CHART_COLORS[1],
+              color: (totals?.loaned ?? 0) > 0 ? token.colorWarning : CHART_COLORS[1],
               hint: '借出 + 送修，需走归还流程',
             },
           ] as const
@@ -717,7 +719,15 @@ export default function Screen() {
                         <Tooltip key={l.id} title={`${l.code} ${l.name} · ${l.qty} 台`}>
                           <div
                             role="button"
+                            tabIndex={0}
+                            aria-label={`库位 ${l.code} ${l.name}，${l.qty} 台`}
                             onClick={() => setActiveLoc(l)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                setActiveLoc(l);
+                              }
+                            }}
                             style={{
                               background: st.bg,
                               border: `1px solid ${st.border}`,
@@ -812,13 +822,13 @@ export default function Screen() {
                       <Typography.Text type="secondary" style={{ fontSize: 12 }} ellipsis>
                         {specLine(p)}
                       </Typography.Text>
-                      <div style={{ height: 6, background: '#f0f2f5', borderRadius: 999, marginTop: 6 }}>
+                      <div style={{ height: 6, background: BRAND.trackBg, borderRadius: 999, marginTop: 6 }}>
                         <div
                           style={{
                             width: `${pct}%`,
                             height: '100%',
                             borderRadius: 999,
-                            background: `linear-gradient(90deg, ${BRAND.primary}, #69b1ff)`,
+                            background: `linear-gradient(90deg, ${BRAND.primary}, ${BRAND.primaryLight})`,
                             transition: 'width .4s ease',
                           }}
                         />
@@ -831,7 +841,7 @@ export default function Screen() {
                     还有 {data.modelsTotal - data.models.length} 种配置 · 点「查看全部」
                   </Typography.Text>
                 )}
-                <Flex justify="space-between" style={{ borderTop: '1px dashed #eef0f4', paddingTop: 12 }}>
+                <Flex justify="space-between" style={{ borderTop: '1px dashed ' + BRAND.hairline, paddingTop: 12 }}>
                   <Typography.Text type="secondary">在库成本合计</Typography.Text>
                   <Money cents={totals?.valueCents} />
                 </Flex>
@@ -903,7 +913,7 @@ export default function Screen() {
                 fontWeight: 800,
                 lineHeight: 1.15,
                 letterSpacing: 4,
-                background: `linear-gradient(135deg, ${BRAND.primary}, #00b4ff)`,
+                background: `linear-gradient(135deg, ${BRAND.primary}, ${BRAND.primaryBright})`,
                 WebkitBackgroundClip: 'text',
                 WebkitTextFillColor: 'transparent',
               }}
@@ -915,7 +925,7 @@ export default function Screen() {
             )}
             <div style={{ marginTop: 18, fontSize: 14 }}>
               {hit.product?.name}
-              <span style={{ margin: '0 10px', color: '#d9d9d9' }}>|</span>
+              <span style={{ margin: '0 10px', color: BRAND.divider }}>|</span>
               <SnText value={hit.sn} />
             </div>
             <Typography.Text type="secondary" style={{ marginTop: 6, fontSize: 12 }}>
@@ -924,7 +934,7 @@ export default function Screen() {
           </Flex>
         ) : (
           <Flex vertical align="center" style={{ padding: '24px 0 16px', textAlign: 'center' }}>
-            <CloseCircleFilled style={{ fontSize: 44, color: '#ff4d4f' }} />
+            <CloseCircleFilled style={{ fontSize: 44, color: token.colorError }} />
             <Typography.Title level={4} style={{ margin: '12px 0 4px' }}>
               未找到
             </Typography.Title>
