@@ -61,8 +61,14 @@ async function shot(name) {
 
 /** 打开抽屉菜单并点某一项 */
 async function nav(label) {
-  await page.locator('.ant-layout-header button').first().click();
-  await page.waitForTimeout(450);
+  // 以 .ant-drawer-open 判断开合，而不是盲等：抽屉关着时它仍留在 DOM 里。
+  // 上一步失败会把抽屉留在打开状态，此时再点 header 反而把菜单关掉，
+  // 于是后面每一步都超时 —— 一个选择器写错会级联成四个假失败。
+  const open = page.locator('.ant-drawer-open');
+  if (!(await open.count())) {
+    await page.locator('.ant-layout-header button').first().click();
+    await open.waitFor({ timeout: 8000 });
+  }
   const item = page.locator('.ant-drawer .ant-menu-item', { hasText: label }).first();
   await item.waitFor({ timeout: 8000 });
   await item.click();
@@ -107,7 +113,7 @@ await step('drawer', async () => {
 });
 
 await step('inbound', async () => {
-  await nav('入库');
+  await nav('收货入库');
   await page.getByText('粘贴 Excel 里的一整行').first().waitFor({ timeout: 10000 });
   await page.waitForTimeout(600);
   await measure('入库');
@@ -115,7 +121,7 @@ await step('inbound', async () => {
 });
 
 await step('outbound', async () => {
-  await nav('出库');
+  await nav('发货出库');
   await page.getByText('扫描要出库的机器').waitFor({ timeout: 10000 });
   await page.waitForTimeout(500);
   const sns = await page.evaluate(async () => {
@@ -154,19 +160,35 @@ await step('locations', async () => {
 });
 
 await step('stocktake', async () => {
-  await nav('盘点');
-  await page.getByText('只做对比，不改库存').waitFor({ timeout: 10000 });
+  await nav('库存盘点');
+  await page.getByText('盘盈盘亏').waitFor({ timeout: 10000 });
   await page.waitForTimeout(700);
-  await measure('盘点');
+  await measure('库存盘点');
   await shot('09-stocktake');
 });
 
 await step('history', async () => {
-  await nav('历史记录');
+  await nav('出入库记录');
   await page.getByText('出入库记录').first().waitFor({ timeout: 10000 });
   await page.waitForTimeout(900);
-  await measure('历史记录');
+  await measure('出入库记录');
   await shot('10-history');
+});
+
+await step('models', async () => {
+  await nav('在库机型');
+  await page.getByText('在库机型统计').first().waitFor({ timeout: 10000 });
+  await page.waitForTimeout(800);
+  await measure('在库机型');
+  await shot('11-models');
+});
+
+await step('customers', async () => {
+  await nav('客户管理');
+  await page.getByRole('button', { name: '新增客户' }).waitFor({ timeout: 10000 });
+  await page.waitForTimeout(700);
+  await measure('客户管理');
+  await shot('12-customers');
 });
 
 await step('users', async () => {
@@ -174,15 +196,15 @@ await step('users', async () => {
   await page.getByRole('button', { name: '新增用户' }).waitFor({ timeout: 10000 });
   await page.waitForTimeout(700);
   await measure('账号管理');
-  await shot('11-users');
+  await shot('13-users');
 });
 
 await step('settings', async () => {
   await nav('系统设置');
-  await page.getByText('自动备份和开机自动启动').waitFor({ timeout: 10000 });
+  await page.getByText('改完立即生效').waitFor({ timeout: 10000 });
   await page.waitForTimeout(900);
   await measure('系统设置');
-  await shot('12-settings');
+  await shot('14-settings');
 });
 
 await browser.close();
