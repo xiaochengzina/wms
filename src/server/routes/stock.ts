@@ -7,7 +7,7 @@ import { badRequest, conflict, notFound, pageParams, paged, parse, toDate } from
 import { requirePermission } from '../lib/auth.js';
 import { writeAudit } from '../lib/audit.js';
 import { verifyBalances } from '../services/stock.js';
-import { parseSnList } from '../services/stock.js';
+import { parseSnList, TX_OPTIONS } from '../services/stock.js';
 import { SERIAL_STATUS, OUT_ON_LOAN_STATUS } from '../../shared/constants.js';
 import { handlerFromRemark, orderHandler } from '../../shared/remark.js';
 
@@ -316,43 +316,60 @@ export default async function stockRoutes(app: FastifyInstance) {
     });
     if (!target) throw badRequest('目标库位不存在');
 
-    const serials = await prisma.serialItem.findMany({
-      where: { id: { in: body.serialIds } },
-      include: { location: { select: { code: true } }, warehouse: { select: { id: true } } },
-    });
-    if (serials.length !== body.serialIds.length) throw badRequest('部分机器不存在，请刷新后重试');
+    // 校验与写入放进同一个事务，并且写入带条件：
+    // 原来先 for 循环校验、再 updateMany({where:{id}}) —— 校验与写入之间若并发出库，
+    // 会把一台刚变成「已售」的机器悄悄改了库位（与确认/撤销那两处是同一类问题）。
+    const moved = await prisma.$transaction(
+      async (tx) => {
+        const serials = await tx.serialItem.findMany({
+          where: { id: { in: body.serialIds } },
+          include: { location: { select: { code: true } }, warehouse: { select: { id: true } } },
+        });
+        if (serials.length !== body.serialIds.length) throw badRequest('部分机器不存在，请刷新后重试');
 
-    for (const s of serials) {
-      if (s.status !== 'IN_STOCK') {
-        throw conflict(`序列号 ${s.sn} 当前状态为「${SERIAL_STATUS[s.status]?.label ?? s.status}」，只有在库机器可以移动`);
-      }
-      if (s.warehouseId !== target.warehouseId) {
-        throw conflict(`序列号 ${s.sn} 不在同一个仓库，跨仓请用「调拨出库」`);
-      }
-      if (s.locationId === target.id) {
-        throw conflict(`序列号 ${s.sn} 已经在库位 ${target.code} 里了`);
-      }
-    }
+        for (const s of serials) {
+          if (s.status !== 'IN_STOCK') {
+            throw conflict(`序列号 ${s.sn} 当前状态为「${SERIAL_STATUS[s.status]?.label ?? s.status}」，只有在库机器可以移动`);
+          }
+          if (s.warehouseId !== target.warehouseId) {
+            throw conflict(`序列号 ${s.sn} 不在同一个仓库，跨仓请用「调拨出库」`);
+          }
+          if (s.locationId === target.id) {
+            throw conflict(`序列号 ${s.sn} 已经在库位 ${target.code} 里了`);
+          }
+        }
 
-    await prisma.serialItem.updateMany({
-      where: { id: { in: body.serialIds } },
-      data: { locationId: target.id },
-    });
+        const res = await tx.serialItem.updateMany({
+          where: {
+            id: { in: body.serialIds },
+            status: 'IN_STOCK',
+            warehouseId: target.warehouseId,
+          },
+          data: { locationId: target.id },
+        });
+        if (res.count !== body.serialIds.length) {
+          // 条件没全命中说明中途状态变了；抛错让上面已写的部分一起回滚
+          throw conflict('部分机器的状态或仓库在这期间发生了变化，请刷新后重试');
+        }
+        return { count: res.count, serials };
+      },
+      TX_OPTIONS,
+    );
 
     await writeAudit(req, {
       action: 'MOVE_LOCATION',
       targetType: 'Location',
       targetId: target.id,
       detail: {
-        count: serials.length,
-        sns: serials.map((s) => s.sn),
-        from: Array.from(new Set(serials.map((s) => s.location?.code ?? '未归位'))).join(','),
+        count: moved.serials.length,
+        sns: moved.serials.map((s: any) => s.sn),
+        from: Array.from(new Set(moved.serials.map((s: any) => s.location?.code ?? '未归位'))).join(','),
         to: target.code,
         warehouse: target.warehouse.name,
       },
     });
 
-    return { moved: serials.length, location: { id: target.id, code: target.code, name: target.name } };
+    return { moved: moved.count, location: { id: target.id, code: target.code, name: target.name } };
   });
 
   /**
@@ -638,7 +655,9 @@ async function buildModelSheet(opts: {
 /** 供前端下拉框使用的基础数据 */
 export async function optionRoutes(app: FastifyInstance) {
   app.get('/options', { preHandler: requirePermission('stock:read') }, async () => {
-    const [warehouses, partners, products] = await Promise.all([
+    // 超过上限必须说出来，不能静默截断 —— 下拉框缺项比报错更难查。
+    // count 一起进 Promise.all：它原本串行跟在后面，等于白等一次往返。
+    const [warehouses, partners, products, productsTotal] = await Promise.all([
       prisma.warehouse.findMany({
         where: { active: true },
         orderBy: { createdAt: 'asc' },
@@ -655,15 +674,15 @@ export async function optionRoutes(app: FastifyInstance) {
         take: PRODUCTS_OPTIONS_LIMIT + 1,
         select: { id: true, sku: true, name: true, brand: true, model: true, costCents: true, priceCents: true },
       }),
+      prisma.product.count({ where: { active: true } }),
     ]);
 
-    // 超过上限必须说出来，不能静默截断 —— 下拉框缺项比报错更难查
     const productsTruncated = products.length > PRODUCTS_OPTIONS_LIMIT;
     return {
       warehouses,
       partners,
       products: productsTruncated ? products.slice(0, PRODUCTS_OPTIONS_LIMIT) : products,
-      productsTotal: await prisma.product.count({ where: { active: true } }),
+      productsTotal,
       productsTruncated,
     };
   });

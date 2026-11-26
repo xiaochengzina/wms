@@ -41,14 +41,49 @@ export default async function stocktakeRoutes(app: FastifyInstance) {
         orderBy: { createdAt: 'desc' },
         skip,
         take,
-        include: { items: { select: { expected: true, scannedAt: true } } },
       }),
       prisma.stocktake.count({ where }),
     ]);
 
-    const warehouses = await prisma.warehouse.findMany({ select: { id: true, name: true } });
+    // stat 用两条 groupBy 聚合出来，而不是把每单的明细行全部载入。
+    // 原来 include:{items} 在"20 单 × 每单上千条明细"下会把整张明细表搬进内存，
+    // 而列表页每单只需要五个数字。
+    const ids = rows.map((r) => r.id);
+    const [all, scanned] = ids.length
+      ? await Promise.all([
+          prisma.stocktakeItem.groupBy({
+            by: ['stocktakeId', 'expected'],
+            where: { stocktakeId: { in: ids } },
+            _count: { _all: true },
+          }),
+          prisma.stocktakeItem.groupBy({
+            by: ['stocktakeId', 'expected'],
+            where: { stocktakeId: { in: ids }, scannedAt: { not: null } },
+            _count: { _all: true },
+          }),
+        ])
+      : [[], []];
+
+    const statOf = (id: string) => {
+      const c = (arr: typeof all, expected: boolean) =>
+        arr.find((x) => x.stocktakeId === id && x.expected === expected)?._count._all ?? 0;
+      const expected = c(all, true);
+      const extra = c(all, false);
+      const scannedExpected = c(scanned, true);
+      return {
+        expected,
+        scanned: c(scanned, true) + c(scanned, false),
+        scannedExpected,
+        missing: expected - scannedExpected,
+        extra,
+      };
+    };
+
+    const [warehouses, locations] = await Promise.all([
+      prisma.warehouse.findMany({ select: { id: true, name: true } }),
+      prisma.location.findMany({ select: { id: true, code: true, name: true } }),
+    ]);
     const whName = new Map(warehouses.map((w) => [w.id, w.name]));
-    const locations = await prisma.location.findMany({ select: { id: true, code: true, name: true } });
     const locMap = new Map(locations.map((l) => [l.id, l]));
 
     return paged(
@@ -62,7 +97,7 @@ export default async function stocktakeRoutes(app: FastifyInstance) {
         remark: r.remark,
         createdAt: r.createdAt,
         finishedAt: r.finishedAt,
-        stat: summarize(r.items),
+        stat: statOf(r.id),
       })),
       total,
       page,
@@ -252,8 +287,9 @@ export default async function stocktakeRoutes(app: FastifyInstance) {
     if (st.status !== 'DRAFT') throw badRequest('这单已经结束了');
 
     const stat = summarize(st.items);
-    const updated = await prisma.stocktake.update({
-      where: { id },
+    // 条件更新：并发双击"结束"时只有一次真正改到状态（与单据确认/撤销同一套防线）
+    const claimed = await prisma.stocktake.updateMany({
+      where: { id, status: 'DRAFT' },
       data: {
         status: 'DONE',
         finishedAt: new Date(),
@@ -261,6 +297,8 @@ export default async function stocktakeRoutes(app: FastifyInstance) {
         scannedCount: stat.scanned,
       },
     });
+    if (claimed.count !== 1) throw badRequest('这单已经结束了');
+    const updated = await prisma.stocktake.findUniqueOrThrow({ where: { id } });
 
     await writeAudit(req, {
       action: 'STOCKTAKE_FINISH',
@@ -279,10 +317,12 @@ export default async function stocktakeRoutes(app: FastifyInstance) {
     if (!st) throw notFound('盘点单不存在');
     if (st.status === 'CANCELLED') throw badRequest('这单已经作废了');
 
-    const updated = await prisma.stocktake.update({
-      where: { id },
+    const claimed = await prisma.stocktake.updateMany({
+      where: { id, status: { not: 'CANCELLED' } },
       data: { status: 'CANCELLED', finishedAt: new Date() },
     });
+    if (claimed.count !== 1) throw badRequest('这单已经作废了');
+    const updated = await prisma.stocktake.findUniqueOrThrow({ where: { id } });
     await writeAudit(req, { action: 'STOCKTAKE_CANCEL', targetType: 'Stocktake', targetId: id, detail: { code: st.code } });
     return updated;
   });

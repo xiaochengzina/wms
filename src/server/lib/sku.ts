@@ -5,14 +5,15 @@ import { prisma } from '../db.js';
  * 生成下一个商品编码，形如 LN0001。
  * 用发号器表自增，避免并发时两个请求拿到同一个编码。
  */
-export async function nextProductSku(): Promise<string> {
-  const seq = await prisma.$transaction(async (tx) =>
-    tx.sequence.upsert({
-      where: { key: 'SKU' },
-      create: { key: 'SKU', value: 1 },
-      update: { value: { increment: 1 } },
-    }),
-  );
+export async function nextProductSku(executor?: any): Promise<string> {
+  const upsert = {
+    where: { key: 'SKU' },
+    create: { key: 'SKU', value: 1 },
+    update: { value: { increment: 1 } },
+  };
+  // 给了 executor 就在调用方的事务里取号：嵌套 $transaction 在 SQLite 单连接上
+  // 既拿不到原子性，又可能自己跟自己抢写锁。
+  const seq = executor ? await executor.sequence.upsert(upsert) : await prisma.$transaction((tx: any) => tx.sequence.upsert(upsert));
   return `LN${String(seq.value).padStart(4, '0')}`;
 }
 
@@ -58,7 +59,11 @@ export interface ProductKeyInput {
  * 并发安全：匹配走 specKey 唯一约束 + upsert，两个请求同时建同一配置
  * 只会有一个成功，另一个撞 P2002 后重查拿到同一行 —— 配置不会裂成两个 SKU。
  */
-export async function findOrCreateProduct(input: ProductKeyInput) {
+export async function findOrCreateProduct(input: ProductKeyInput, executor?: any) {
+  // db = 调用方的事务句柄（有就跟着它走），这样"建型号"和"建单+确认"是原子的：
+  // 原来型号在事务外创建，事务后面失败就会留下一个没有任何机器挂着的半成品型号，
+  // 而接口文档一直写着"不会留下半成品型号"。
+  const db = executor ?? prisma;
   const specKey = specKeyOf(input);
   const data = {
     name: input.model.trim(),
@@ -68,16 +73,16 @@ export async function findOrCreateProduct(input: ProductKeyInput) {
     disk: input.disk?.trim() || null,
   };
 
-  const existing = await prisma.product.findUnique({ where: { specKey } });
-  if (existing) return refreshCost(existing, input.costCents);
+  const existing = await db.product.findUnique({ where: { specKey } });
+  if (existing) return refreshCost(existing, input.costCents, db);
 
   let product;
   try {
-    product = await prisma.product.create({
+    product = await db.product.create({
       data: {
         ...data,
         specKey,
-        sku: await nextProductSku(),
+        sku: await nextProductSku(executor),
         category: '笔记本电脑',
         costCents: input.costCents ?? 0,
         priceCents: 0,
@@ -88,8 +93,8 @@ export async function findOrCreateProduct(input: ProductKeyInput) {
   } catch (err) {
     // 并发撞车：别人先建了同一配置，拿他那条
     if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
-      const rival = await prisma.product.findUnique({ where: { specKey } });
-      if (rival) return refreshCost(rival, input.costCents);
+      const rival = await db.product.findUnique({ where: { specKey } });
+      if (rival) return refreshCost(rival, input.costCents, db);
     }
     throw err;
   }
@@ -100,9 +105,10 @@ export async function findOrCreateProduct(input: ProductKeyInput) {
 async function refreshCost(
   product: any,
   costCents?: number | null,
+  db: any = prisma,
 ): Promise<{ product: any; created: boolean }> {
   if (costCents != null && costCents > 0 && costCents !== product.costCents) {
-    const updated = await prisma.product.update({
+    const updated = await db.product.update({
       where: { id: product.id },
       data: { costCents },
     });

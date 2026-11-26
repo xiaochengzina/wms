@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import nodeCrypto from 'node:crypto';
 import { isIP } from 'node:net';
 import selfsigned from 'selfsigned';
 import { DATA_DIR } from '../env.js';
@@ -39,12 +40,32 @@ export interface CertBundle {
 /** 取证书；没有就生成一张（覆盖 localhost、局域网 IP、主机名） */
 export async function ensureCertificate(): Promise<CertBundle> {
   if (fs.existsSync(KEY_FILE) && fs.existsSync(CERT_FILE)) {
-    return {
+    const bundle = {
       key: fs.readFileSync(KEY_FILE, 'utf8'),
       cert: fs.readFileSync(CERT_FILE, 'utf8'),
       generated: false,
       file: CERT_FILE,
     };
+
+    // 自签证书把生成当时的局域网 IP 写进了 SAN。DHCP 换 IP 之后，手机相机扫码会直接报
+    // "证书名字不匹配"，而系统里没有任何重签入口 —— 以前只能靠人知道"删掉 data/certs 再重启"。
+    // 这里每次启动核对一次：当前局域网 IP 不在 SAN 里就重签。
+    // 自签证书本来就没有被任何设备信任过，重签的代价只是手机多点一次"继续访问"。
+    try {
+      const san = new nodeCrypto.X509Certificate(bundle.cert).subjectAltName ?? '';
+      const missing = lanAddresses().filter((ip) => !san.includes(ip));
+      if (missing.length) {
+        console.log(`  局域网 IP 变化（${missing.join('、')} 不在证书 SAN 里），重新生成自签证书…`);
+        fs.rmSync(KEY_FILE, { force: true });
+        fs.rmSync(CERT_FILE, { force: true });
+      } else {
+        return bundle;
+      }
+    } catch (err: any) {
+      // 读不出证书内容就用原来的，别因为这一步把 HTTPS 整个搞挂
+      console.warn('[https] 校验证书 SAN 失败，沿用现有证书：', err?.message ?? err);
+      return bundle;
+    }
   }
 
   fs.mkdirSync(CERT_DIR, { recursive: true });

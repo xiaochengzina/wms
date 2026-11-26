@@ -552,10 +552,13 @@ export async function confirmOutboundOrder(orderId: string, ctx: OpCtx, executor
     for (const { line, sns, serials } of planned) {
       for (const s of serials) {
         if (order.type === 'TRANSFER' && targetWarehouseId) {
-          // 调拨：单件不离开库存，只换仓库；流水写一出一进
+          // 调拨：单件不离开库存，只换仓库；流水写一出一进。
+          // **不写 outboundOrderNo** —— 机器仍然是「在库」，挂一个出库单号会直接违反
+          // 不变量 B1（在库机器不应挂出库单号），而撤销调拨需要的"原仓库/原库位"
+          // 本来就从本单的出库流水腿里取，不依赖这个字段。
           await tx.serialItem.update({
             where: { id: s.id },
-            data: { warehouseId: targetWarehouseId, locationId: null, outboundOrderNo: order.orderNo },
+            data: { warehouseId: targetWarehouseId, locationId: null },
           });
         } else {
           await tx.serialItem.update({
@@ -669,12 +672,41 @@ export async function cancelOutboundOrder(orderId: string, ctx: OpCtx) {
 
     // 安全校验：这些机器必须还停在本单造成的状态上，不能被别的单据动过
     const expectStatus = order.type === 'TRANSFER' ? 'IN_STOCK' : (meta.serialStatus ?? 'SOLD');
-    for (const s of serials) {
-      if (s.outboundOrderNo !== order.orderNo) {
+
+    if (order.type === 'TRANSFER') {
+      // 调拨的机器不挂出库单号（见 confirm 那边），所以"本单之后有没有被动过"只能问流水：
+      // 取本单之后、且不属于已作废单据的其它流水，有就说明这台机器续接了新业务。
+      const anchor = await tx.stockLedger.findFirst({
+        where: { bizNo: order.orderNo },
+        orderBy: { createdAt: 'desc' },
+        select: { createdAt: true },
+      });
+      const laterRaw = await tx.stockLedger.findMany({
+        where: {
+          serialId: { in: serialIds },
+          bizNo: { not: order.orderNo },
+          createdAt: { gt: anchor?.createdAt ?? new Date(0) },
+        },
+        select: { bizNo: true, serialId: true, createdAt: true },
+      });
+      const laterValid = await validLedgerRows(tx, laterRaw, order.orderNo);
+      if (laterValid.length) {
+        const hit = serials.find((s: any) => s.id === laterValid[0].serialId);
         throw conflict(
-          `序列号 ${s.sn} 之后已续接新单据（${s.outboundOrderNo ?? '已归还入库'}），不能撤销本单，请先作废后续单据`,
+          `序列号 ${hit?.sn ?? '?'} 在本单之后还有有效业务（单据 ${laterValid[0].bizNo}），不能撤销本单，请先作废后续单据`,
         );
       }
+    } else {
+      for (const s of serials) {
+        if (s.outboundOrderNo !== order.orderNo) {
+          throw conflict(
+            `序列号 ${s.sn} 之后已续接新单据（${s.outboundOrderNo ?? '已归还入库'}），不能撤销本单，请先作废后续单据`,
+          );
+        }
+      }
+    }
+
+    for (const s of serials) {
       if (s.status !== expectStatus) {
         throw conflict(
           `序列号 ${s.sn} 状态已变更为「${statusLabel(s.status)}」，说明已发生后续业务，不能撤销本单`,
@@ -711,9 +743,14 @@ export async function cancelOutboundOrder(orderId: string, ctx: OpCtx) {
       });
 
       const curWh = s.warehouseId ?? homeWarehouse;
+      // 反向腿要和"机器实际回到哪里"一致：撤销后机器回到本单的调出仓库（homeWarehouse），
+      // 所以 IN 记在 homeWarehouse；若它此刻在别的仓库（调拨过去的），再补一条 OUT 从那个仓库减掉。
+      // 原来这两条正好记反（IN 记 curWh、OUT 记 home），与下面的 balanceDelta 相反 ——
+      // 撤销一张调拨单后流水重算和余额表就对不上了（不变量 A）。
+      // 这条路径此前从未被随机跑到，是补上调拨覆盖之后才暴露的。
       reverseRows.push({
         productId: s.productId,
-        warehouseId: curWh,
+        warehouseId: homeWarehouse,
         locationId: restored?.id ?? null,
         occurredAt: original?.occurredAt ?? occurredAtOf(order.bizDate),
         qty: 1,
@@ -722,13 +759,13 @@ export async function cancelOutboundOrder(orderId: string, ctx: OpCtx) {
         bizNo: order.orderNo,
         serialId: s.id,
         operatorId: ctx.userId,
-        remark: '撤销出库确认',
+        remark: curWh === homeWarehouse ? '撤销出库确认' : '撤销调拨',
       });
 
       if (curWh !== homeWarehouse) {
         reverseRows.push({
           productId: s.productId,
-          warehouseId: homeWarehouse,
+          warehouseId: curWh,
           locationId: null,
           occurredAt: original?.occurredAt ?? occurredAtOf(order.bizDate),
           qty: -1,

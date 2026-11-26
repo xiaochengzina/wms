@@ -120,7 +120,7 @@ export default async function authRoutes(app: FastifyInstance) {
     await requireLogin(req);
     const user = currentUser(req);
     const body = parse(
-      z.object({ oldPassword: z.string().min(1), newPassword: z.string().min(6, '新密码至少 6 位') }),
+      z.object({ oldPassword: z.string().min(1), newPassword: z.string().min(6, '新密码至少 6 位').max(64) }),
       req.body,
     );
 

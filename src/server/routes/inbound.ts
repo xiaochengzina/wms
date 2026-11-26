@@ -240,15 +240,16 @@ export default async function inboundRoutes(app: FastifyInstance) {
     }
 
     const costCents = costYuan != null && costYuan >= 0 ? Math.round(costYuan * 100) : null;
-    const { product, created } = await findOrCreateProduct({ model, cpu, gpu, ram, disk, costCents });
 
     // 入库人只存 extra.handler（见下方 extra），不再拼进备注：
     // 备注是给人写的，拼进前缀后前端就得拆字符串才能分列显示。
     const remarkText = remark?.trim() || null;
 
-    // 建草稿 + 确认放进同一个事务：中途任何一步失败整体回滚，
-    // 不会留下"失败还要手动补救"的草稿垃圾（进程挂在半路也不怕）。
-    const order = await prisma.$transaction(async (tx) => {
+    // 建型号 + 建草稿 + 确认，全在同一个事务里：中途任何一步失败整体回滚。
+    // 原来 findOrCreateProduct 在事务外，"SN 重复"这类后面才失败的请求会留下
+    // 一个没有任何机器挂着的半成品型号 —— 而接口文档一直写着"不会留下半成品型号"。
+    const { order, product, created } = await prisma.$transaction(async (tx) => {
+      const { product, created } = await findOrCreateProduct({ model, cpu, gpu, ram, disk, costCents }, tx);
       const orderNo = await nextOrderNo(tx as any, 'RK');
       const draft = await tx.inboundOrder.create({
         data: {
@@ -278,7 +279,7 @@ export default async function inboundRoutes(app: FastifyInstance) {
         },
       });
       await confirmInboundOrder(draft.id, { userId: user.id, username: user.username }, tx);
-      return draft;
+      return { order: draft, product, created };
     }, TX_OPTIONS);
 
     await writeAudit(req, {
