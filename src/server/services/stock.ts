@@ -22,20 +22,26 @@ const orderStatusLabel = (s: string) =>
   s === 'DRAFT' ? '草稿' : s === 'CONFIRMED' ? '已确认' : s === 'CANCELLED' ? '已作废' : s;
 
 /**
- * 决定这笔业务记在哪个时间点。
- * 当天作业用真实时间（便于看"刚才谁动的"）；补录历史数据时用单据上的业务日期，
- * 否则几个月前的采购会全部挤在今天。
+ * 决定这笔业务记在哪个时间点，并把它存进单据的 `bookedAt`。
  *
  * 两套时间口径，用途不同，看报表时先分清：
  *   - 单据 bizDate：业务上属于哪天 —— 历史记录、对账、导出都按它筛（这是给人对账的口径）。
- *   - 流水 occurredAt：这条变动"记账"的时间 —— 本函数在两者间做选择；
- *     当天录的单记真实时间（能看到"刚才几点动的"），补录的单记业务日期（不挤在今天）。
- * 间隔 ≤36 小时视为"当天正常作业"，>36 小时视为补录。
+ *   - 流水 occurredAt / 单据 bookedAt：这笔账"记"在什么时候 —— 当天作业记真实时间
+ *     （能看到"刚才几点动的"），补录记业务日期（几个月前的采购不会全挤在今天）。
+ *
+ * 原来这里是 `gap > 36 小时 ? bizDate : now`。36 小时那个魔法数站不住：
+ * `bizDate` 是当天 00:00，所以"昨天的单"离现在的间隔在 24–48 小时之间浮动 ——
+ * 同一张昨天的补录单，早上确认记在今天、晚上确认记在昨天，
+ * 记账时间取决于操作员几点上班。本系统这两个撤销时间 bug 都出在它身上。
+ * 现在按**日历天**判定（不是今天就记在业务日期上），并且把算出来的值存进 `bookedAt`，
+ * 撤销时直接复用，不再重算。
  */
-function occurredAtOf(bizDate: Date): Date {
-  const now = new Date();
-  const gap = Math.abs(now.getTime() - bizDate.getTime());
-  return gap > 36 * 3600 * 1000 ? bizDate : now;
+function bookingTimeOf(bizDate: Date, now = new Date()): Date {
+  const sameDay =
+    bizDate.getFullYear() === now.getFullYear() &&
+    bizDate.getMonth() === now.getMonth() &&
+    bizDate.getDate() === now.getDate();
+  return sameDay ? now : bizDate;
 }
 
 /**
@@ -193,7 +199,7 @@ async function confirmInboundTx(tx: any, orderId: string, ctx: OpCtx) {
   const bizType = INBOUND_BIZ_TYPE[order.type as keyof typeof INBOUND_BIZ_TYPE] ?? 'ADJUST_IN';
   let totalQty = 0;
   let totalAmount = 0;
-  const occurredAt = occurredAtOf(order.bizDate);
+  const occurredAt = bookingTimeOf(order.bizDate);
 
   for (const { line, sn, existing } of planned) {
     let serialId: string;
@@ -262,6 +268,8 @@ async function confirmInboundTx(tx: any, orderId: string, ctx: OpCtx) {
     data: {
       status: 'CONFIRMED',
       confirmedAt: new Date(),
+      // 记账时间和流水一起落定，撤销时复用（见 bookingTimeOf）
+      bookedAt: occurredAt,
       operatorId: ctx.userId,
       totalQty,
       totalAmountCents: totalAmount,
@@ -386,7 +394,7 @@ async function cancelInboundTx(tx: any, orderId: string, ctx: OpCtx) {
       // 冲销记在被冲那一笔的时间上，作废单在任何一个时间口径里净额才都是零。
       // 省略这个字段会落到 @default(now())：撤销一张三个月前的补录单，IN 腿在三个月前、
       // OUT 腿在今天，大屏趋势和流水筛选从此对不上账（同本文件调拨两腿的理由）。
-      occurredAt: src?.occurredAt ?? occurredAtOf(order.bizDate),
+      occurredAt: src?.occurredAt ?? order.bookedAt ?? bookingTimeOf(order.bizDate),
       qty: -1,
       direction: 'OUT',
       bizType: 'REVERSE_IN',
@@ -547,7 +555,7 @@ export async function confirmOutboundOrder(orderId: string, ctx: OpCtx, executor
     const bizType = OUTBOUND_BIZ_TYPE[order.type as keyof typeof OUTBOUND_BIZ_TYPE] ?? 'ADJUST_OUT';
     let totalQty = 0;
     let totalAmount = 0;
-    const occurredAt = occurredAtOf(order.bizDate);
+    const occurredAt = bookingTimeOf(order.bizDate);
 
     for (const { line, sns, serials } of planned) {
       for (const s of serials) {
@@ -621,6 +629,8 @@ export async function confirmOutboundOrder(orderId: string, ctx: OpCtx, executor
       data: {
         status: 'CONFIRMED',
         confirmedAt: new Date(),
+        // 与流水同一时刻落定，撤销时复用（见 bookingTimeOf）
+        bookedAt: occurredAt,
         operatorId: ctx.userId,
         totalQty,
         totalAmountCents: totalAmount,
@@ -752,7 +762,7 @@ export async function cancelOutboundOrder(orderId: string, ctx: OpCtx) {
         productId: s.productId,
         warehouseId: homeWarehouse,
         locationId: restored?.id ?? null,
-        occurredAt: original?.occurredAt ?? occurredAtOf(order.bizDate),
+        occurredAt: original?.occurredAt ?? order.bookedAt ?? bookingTimeOf(order.bizDate),
         qty: 1,
         direction: 'IN',
         bizType: 'REVERSE_OUT',
@@ -767,7 +777,7 @@ export async function cancelOutboundOrder(orderId: string, ctx: OpCtx) {
           productId: s.productId,
           warehouseId: curWh,
           locationId: null,
-          occurredAt: original?.occurredAt ?? occurredAtOf(order.bizDate),
+          occurredAt: original?.occurredAt ?? order.bookedAt ?? bookingTimeOf(order.bizDate),
           qty: -1,
           direction: 'OUT',
           bizType: 'REVERSE_OUT',

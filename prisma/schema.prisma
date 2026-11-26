@@ -289,7 +289,8 @@ model InboundOrder {
   id      String @id @default(cuid())
   orderNo String @unique
 
-  /// PURCHASE(采购入库) | RETURN(退货入库) | LOAN_BACK(借出归还) | TRANSFER(调拨入库) | OTHER(其它入库)
+  /// PURCHASE(采购入库) | RETURN(退货入库) | LOAN_BACK(借出归还) | REPAIR_BACK(维修返库) | OTHER(其它入库)
+  /// 没有 TRANSFER：跨仓移动由「调拨出库」一张单写完两腿流水，不存在调拨入库单
   type   String @default("PURCHASE")
   /// DRAFT | CONFIRMED | CANCELLED
   status String @default("DRAFT")
@@ -310,6 +311,10 @@ model InboundOrder {
   extra      String?
 
   confirmedAt DateTime?
+  /// 这笔账真正记到流水上的时间点（= 该单流水的 occurredAt）。
+  /// 存在单据上而不是每次用时再算：撤销要复用同一个值，
+  /// 否则三个月后撤销一张补录单，冲销腿会记在今天、被冲那条记在三个月前。
+  bookedAt    DateTime?
   cancelledAt DateTime?
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
@@ -371,6 +376,8 @@ model OutboundOrder {
   extra      String?
 
   confirmedAt DateTime?
+  /// 见 InboundOrder.bookedAt：记账时间存在单据上，撤销时复用，不再按时间差猜
+  bookedAt    DateTime?
   cancelledAt DateTime?
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt

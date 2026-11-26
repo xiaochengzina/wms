@@ -943,6 +943,54 @@ async function main() {
   const movesXlsx = await fetchFile('/history/moves/export.xlsx');
   check('库位移动也能导出 Excel', movesXlsx.status === 200 && movesXlsx.buf[0] === 0x50, String(movesXlsx.status));
 
+  // ---- 记账时间 bookedAt（取代原来"间隔超 36 小时算补录"的猜测）
+  // 上面那张粘贴入库单业务日期是 2026-11-20、今天是 11-27，所以账必须记在业务日期那天
+  const pastOrder = (novOrder.data?.items ?? []).find((i) => i.sns?.includes(quickSn));
+  check('历史记录带出 bookedAt', !!pastOrder?.bookedAt, JSON.stringify(pastOrder?.bookedAt));
+  const pastBooked = pastOrder?.bookedAt ? new Date(pastOrder.bookedAt) : null;
+  check(
+    '补录单的记账时间落在业务日期那天，不是今天',
+    !!pastBooked &&
+      pastBooked.getUTCFullYear() === 2026 &&
+      pastBooked.getUTCMonth() === 10 &&
+      pastBooked.getUTCDate() === 20,
+    JSON.stringify({ bookedAt: pastOrder?.bookedAt, bizDate: pastOrder?.bizDate }),
+  );
+  // 单据的 bookedAt 必须就是该单流水的 occurredAt，否则"撤销时复用 bookedAt"这个前提是假的
+  const pastLedger = await call(`/stock/ledger?bizNo=${encodeURIComponent(pastOrder?.orderNo ?? '')}&pageSize=50`);
+  const ledgerTimes = [...new Set((pastLedger.data?.items ?? []).map((l) => new Date(l.occurredAt).getTime()))];
+  check(
+    '该单全部流水与 bookedAt 同一时刻',
+    ledgerTimes.length === 1 && ledgerTimes[0] === new Date(pastOrder.bookedAt).getTime(),
+    JSON.stringify({ ledgerTimes, bookedAt: pastOrder?.bookedAt, rows: pastLedger.data?.total }),
+  );
+
+  // 当天作业：记账时间应≈确认那一刻，不能被抹成 00:00（否则看不到"刚才几点动的"）
+  const bkSn = `E2EBK${Date.now().toString(36).toUpperCase().slice(-6)}`;
+  const bkOrder = await call('/inbound', 'POST', {
+    warehouseId,
+    locationId,
+    lines: [{ productId, qty: 1, unitCostCents: 1, snList: [bkSn] }],
+  });
+  await call(`/inbound/${bkOrder.data?.id}/confirm`, 'POST');
+  // 详情接口是订单对象平铺返回（见 routes/inbound.ts 的 ...order），bookedAt 直接在顶层
+  const bk = (await call(`/inbound/${bkOrder.data?.id}`)).data;
+  check(
+    '当天作业的 bookedAt ≈ confirmedAt（不是 00:00）',
+    !!bk?.bookedAt && !!bk?.confirmedAt && Math.abs(new Date(bk.bookedAt) - new Date(bk.confirmedAt)) < 60_000,
+    JSON.stringify({ bookedAt: bk?.bookedAt, confirmedAt: bk?.confirmedAt }),
+  );
+  // 撤销后：冲销腿复用同一个 bookedAt，作废单在那一天的净额仍然是零
+  await call(`/inbound/${bkOrder.data?.id}/cancel`, 'POST');
+  const bkLedger = await call(`/stock/ledger?bizNo=${encodeURIComponent(bk?.orderNo ?? '')}&pageSize=50`);
+  const bkTimes = [...new Set((bkLedger.data?.items ?? []).map((l) => new Date(l.occurredAt).getTime()))];
+  check(
+    '撤销的冲销腿记在被冲那一笔的时间上（撤销不产生"今天"的流水）',
+    bkTimes.length === 1 && bkTimes[0] === new Date(bk?.bookedAt ?? 0).getTime(),
+    JSON.stringify(bkTimes),
+  );
+
+
   // ---------------------------------------------------------------- 在库机型统计导出
   const statsGroups = (await call('/stock/model-stats')).data?.groups ?? 0;
 

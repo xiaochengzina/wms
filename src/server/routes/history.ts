@@ -104,6 +104,12 @@ function normalize(o: any, direction: 'IN' | 'OUT') {
     bizDate: o.bizDate,
     confirmedAt: o.confirmedAt,
     createdAt: o.createdAt,
+    /**
+     * 记账时间：这笔业务真正落在流水上的那一刻（= 该单流水的 occurredAt）。
+     * 和 confirmedAt 不是一回事 —— 补录三个月前的单，confirmedAt 是今天、bookedAt 是三个月前；
+     * 界面现在只显示前者，把后者也带出来，调"为什么流水和大屏对不上"时不用再翻数据库。
+     */
+    bookedAt: o.bookedAt,
     totalQty: o.totalQty,
     totalAmountCents: o.totalAmountCents,
     warehouse: o.warehouse?.name ?? '',
