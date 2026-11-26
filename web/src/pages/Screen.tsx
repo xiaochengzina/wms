@@ -760,16 +760,7 @@ export default function Screen() {
               title: '配置',
               width: 300,
               ellipsis: true,
-              render: (_, r) => {
-                const spec = specLine(r.product);
-                return spec ? (
-                  <Typography.Text type="secondary" style={{ fontSize: 12 }} ellipsis>
-                    {spec}
-                  </Typography.Text>
-                ) : (
-                  <EmptyCell />
-                );
-              },
+              render: (_, r) => specLine(r.product) || <EmptyCell />,
             },
             { title: '序列号', width: 170, render: (_, r) => <SnText value={r.serial?.sn} /> },
             { title: '数量', dataIndex: 'qty', width: 64, align: 'right', render: (v: number) => <span className="wms-num">{v}</span> },

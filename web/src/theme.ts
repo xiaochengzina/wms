@@ -80,6 +80,9 @@ export const themeConfig: ThemeConfig = {
       headerBg: '#f8fafc',
       headerColor: 'rgba(0, 0, 0, 0.65)',
       headerSplitColor: 'transparent',
+      // antd 默认 headerBorderRadius = borderRadiusLG(12)，表格通栏时表头圆角会露出卡底白边、
+      // 与本来就直角的表尾不对称，统一压成直角
+      headerBorderRadius: 0,
       borderColor: '#f1f3f6',
       rowHoverBg: '#f0f7ff',
       cellPaddingBlock: 13,
