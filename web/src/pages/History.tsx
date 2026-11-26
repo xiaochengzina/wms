@@ -11,6 +11,7 @@ import { api, downloadFile, fmtDate, fmtDateTime } from '../api';
 import type { ApiError } from '../api';
 import { specLine } from '@shared/spec';
 import { useAuth } from '../auth';
+import { refreshStockViews } from '../refresh';
 import { INBOUND_TYPES, OUTBOUND_TYPES, PAGINATION } from '@shared/constants';
 import type { Order, Paged } from '../types';
 import PageContainer from '../ui/PageContainer';
@@ -218,7 +219,7 @@ function OrderDrawer({ row, onClose }: { row: FlowRow; onClose: () => void }) {
       open
       onClose={onClose}
       destroyOnHidden
-      width={isMobile ? '100%' : 880}
+      size={isMobile ? '100%' : 880}
       title={
         <Flex align="center" gap={10} wrap>
           <span>单据详情</span>
@@ -320,8 +321,7 @@ function FlowTab() {
     mutationFn: (row: FlowRow) => api.post(`/${row.direction === 'IN' ? 'inbound' : 'outbound'}/${row.id}/cancel`),
     onSuccess: () => {
       message.success('已作废，库存已自动回滚');
-      qc.invalidateQueries({ queryKey: ['history'] });
-      qc.invalidateQueries({ queryKey: ['screen'] });
+      refreshStockViews(qc);
     },
     onError: (err) => message.error((err as ApiError).message),
   });
@@ -624,7 +624,7 @@ function FlowTab() {
           row={detail}
           onClose={() => {
             setDetail(null);
-            qc.invalidateQueries({ queryKey: ['history'] });
+            refreshStockViews(qc);
           }}
         />
       )}

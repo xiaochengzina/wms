@@ -30,6 +30,8 @@ export function labelOfSerial(r: SerialItem): LabelData {
     ram: r.product?.ram,
     disk: r.product?.disk,
     inboundAt: r.inboundAt,
+    // 入库人：漏了这一行，补打出来的标签就比入库时自动打印的少一行（README §6 第 4 项）
+    handler: r.handler ?? null,
     priceYuan: r.costCents != null ? r.costCents / 100 : null,
   };
 }

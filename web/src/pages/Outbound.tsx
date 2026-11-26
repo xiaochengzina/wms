@@ -23,6 +23,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../api';
 import { useAuth } from '../auth';
+import { refreshStockViews } from '../refresh';
 import { OUTBOUND_TYPES, SERIAL_STATUS } from '@shared/constants';
 import type { Options, SerialItem } from '../types';
 import { parseSn } from '../utils';
@@ -202,8 +203,7 @@ export default function Outbound() {
       setDebounced('');
       setRemark('');
       setPartnerId(undefined);
-      queryClient.invalidateQueries({ queryKey: ['outbound'] });
-      queryClient.invalidateQueries({ queryKey: ['query-serials'] });
+      refreshStockViews(queryClient);
       message.success(`${res.label}完成，共 ${res.count} 台`);
       setTimeout(() => snRef.current?.focus(), 100);
     },

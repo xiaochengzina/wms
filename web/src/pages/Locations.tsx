@@ -38,6 +38,7 @@ import {
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, ApiError, fmtDate, fmtDateTime } from '../api';
 import { useAuth } from '../auth';
+import { refreshStockViews } from '../refresh';
 import type { Location, Paged, ScreenData, SerialItem, Warehouse } from '../types';
 import { SERIAL_STATUS } from '@shared/constants';
 import { BRAND } from '../theme';
@@ -282,10 +283,7 @@ export default function Locations() {
   /* ---------------- 变更 ---------------- */
 
   const invalidateAll = () => {
-    qc.invalidateQueries({ queryKey: ['screen'] });
-    qc.invalidateQueries({ queryKey: ['warehouses'] });
-    qc.invalidateQueries({ queryKey: ['loc-machines'] });
-    qc.invalidateQueries({ queryKey: ['warehouse-locations'] });
+    refreshStockViews(qc);
   };
 
   const saveLocation = useMutation({

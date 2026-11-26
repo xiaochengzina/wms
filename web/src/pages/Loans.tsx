@@ -44,6 +44,7 @@ import type { ApiError } from '../api';
 import { specLine } from '@shared/spec';
 import type { Paged, ScreenData } from '../types';
 import { useAuth } from '../auth';
+import { refreshStockViews } from '../refresh';
 import { INBOUND_TYPES, OUTBOUND_TYPES, PAGINATION, RETURN_INBOUND_TYPE, SERIAL_STATUS } from '@shared/constants';
 import { useIsMobile } from '../hooks/useIsMobile';
 import PageContainer from '../ui/PageContainer';
@@ -126,7 +127,13 @@ function DueTag({ row }: { row: LoanRow }) {
   }
   if (row.dueDate && row.daysLeft !== null) {
     return (
-      <Tag color={row.dueSoon ? 'warning' : 'processing'} bordered={row.dueSoon} className="wms-num">
+      <Tag
+        color={row.dueSoon ? 'warning' : 'processing'}
+        // v6 用 variant 代替已废弃的 bordered；这里顺带把反了的语义掰回来：
+        // 快到期才应该更显眼（filled），平时用描边即可
+        variant={row.dueSoon ? 'filled' : 'outlined'}
+        className="wms-num"
+      >
         {row.daysLeft === 0 ? '今天到期' : `还剩 ${row.daysLeft} 天`}
       </Tag>
     );
@@ -226,8 +233,7 @@ export default function Loans() {
     onSuccess: (res, v) => {
       message.success(`${res.sn} 已${backVerb(v.kind)}到 ${res.location.code}，入库单 ${res.orderNo}`);
       setReturning(null);
-      qc.invalidateQueries({ queryKey: ['loans'] });
-      qc.invalidateQueries({ queryKey: ['screen'] });
+      refreshStockViews(qc);
     },
     onError: (err) => message.error((err as ApiError).message),
   });
@@ -238,7 +244,7 @@ export default function Loans() {
     onSuccess: (res, v) => {
       message.success(`已把 ${v.sn} 的应还日期改到 ${fmtDate(res.dueDate)}`);
       setExtending(null);
-      qc.invalidateQueries({ queryKey: ['loans'] });
+      refreshStockViews(qc);
     },
     onError: (err) => message.error((err as ApiError).message),
   });
@@ -286,7 +292,8 @@ export default function Loans() {
           kindLabel(r),
           SERIAL_STATUS[r.status]?.label ?? r.status,
           r.product?.name ?? '',
-          [r.product?.cpu, r.product?.gpu, r.product?.ram, r.product?.disk].filter(Boolean).join(' '),
+          // 用共用的 specLine：手拼会丢掉「核显」兜底，导出列和界面「配置」列就对不上
+          specLine(r.product),
           dueText(r),
           r.overdue ? r.overdueDays : '',
           r.borrowedAt ? fmtDate(r.borrowedAt) : '',

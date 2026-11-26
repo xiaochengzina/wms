@@ -20,6 +20,7 @@ import SerialLabel, { PrintLabel, type LabelData } from '../components/SerialLab
 import CameraScanner from '../components/CameraScanner';
 import { LABEL } from '../label';
 import { useAuth } from '../auth';
+import { refreshStockViews } from '../refresh';
 import PageContainer from '../ui/PageContainer';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { EmptyCell, Money, SerialStatusTag, SnText } from '../ui/Bits';
@@ -137,8 +138,7 @@ export default function Inbound() {
     mutationFn: (id: string) => api.post<Order>(`/inbound/${id}/confirm`),
     onSuccess: (order) => {
       message.success(`入库单 ${order.orderNo} 已确认，共 ${order.totalQty} 台`);
-      queryClient.invalidateQueries({ queryKey: ['inbound-drafts'] });
-      queryClient.invalidateQueries({ queryKey: ['screen'] });
+      refreshStockViews(queryClient);
     },
     onError: (err) => message.error((err as Error).message),
   });
@@ -147,8 +147,7 @@ export default function Inbound() {
     mutationFn: (id: string) => api.post<Order>(`/inbound/${id}/cancel`),
     onSuccess: (order) => {
       message.success(`入库单 ${order.orderNo} 已作废`);
-      queryClient.invalidateQueries({ queryKey: ['inbound-drafts'] });
-      queryClient.invalidateQueries({ queryKey: ['screen'] });
+      refreshStockViews(queryClient);
     },
     onError: (err) => message.error((err as Error).message),
   });
@@ -236,7 +235,7 @@ export default function Inbound() {
       setRawText('');
       setParsed(null);
       form.resetFields();
-      queryClient.invalidateQueries({ queryKey: ['screen'] });
+      refreshStockViews(queryClient);
       message.success(`已入库，请放到 ${res.location.code}`);
       // 连续入库：焦点回到粘贴框，可以直接粘下一行
       setTimeout(() => pasteRef.current?.focus(), 120);
@@ -497,7 +496,7 @@ export default function Inbound() {
               block
               icon={<ScanOutlined />}
               loading={quick.isPending}
-              disabled={!!dupHit?.found}
+              disabled={!canWrite || !!dupHit?.found}
               onClick={submit}
               style={{ height: 48, fontSize: 16 }}
             >
