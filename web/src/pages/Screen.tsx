@@ -38,6 +38,7 @@ import type { LedgerRow, ScreenData, SerialItem } from '../types';
 import { SERIAL_STATUS } from '@shared/constants';
 import { BRAND, CHART_COLORS } from '../theme';
 import { heatColor, heatRange, HEAT_LEGEND } from '../utils';
+import { specLine } from '@shared/spec';
 import PageContainer from '../ui/PageContainer';
 import { EmptyCell, Money, SnText } from '../ui/Bits';
 
@@ -58,17 +59,6 @@ interface ActiveLoc {
 const PANEL_H = 452;
 
 // ---------------------------------------------------------------- 近 7 日出入库折线图
-
-/**
- * 配置一行：CPU · 显卡 · 内存/硬盘。
- * 「在库机型 TOP」和「最近出入库」表格共用这一种拼法，缺字段就不留空括号。
- */
-function specLine(p?: { cpu?: string | null; gpu?: string | null; ram?: string | null; disk?: string | null }) {
-  if (!p) return '';
-  const head = [p.cpu, p.gpu || '核显'].filter(Boolean).join(' · ');
-  const mem = [p.ram, p.disk].filter(Boolean).join('/');
-  return [head, mem].filter(Boolean).join(' · ');
-}
 
 /** 取色跟下方「最近出入库」表格的 Tag 语义一致：入库=绿(success)，出库=金(warning) */
 const TREND_IN = CHART_COLORS[2];
@@ -864,7 +854,7 @@ export default function Screen() {
             },
             { title: '序列号', width: 170, render: (_, r) => <SnText value={r.serial?.sn} /> },
             { title: '数量', dataIndex: 'qty', width: 64, align: 'right', render: (v: number) => <span className="wms-num">{v}</span> },
-            { title: '单据号', dataIndex: 'bizNo', width: 170, render: (v) => <span className="wms-sn">{v}</span> },
+            { title: '单号', dataIndex: 'bizNo', width: 170, render: (v) => <span className="wms-sn">{v}</span> },
           ]}
         />
       </Card>

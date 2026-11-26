@@ -41,6 +41,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import dayjs from 'dayjs';
 import { api, fmtDate } from '../api';
 import type { ApiError } from '../api';
+import { specLine } from '@shared/spec';
 import type { Paged, ScreenData } from '../types';
 import { useAuth } from '../auth';
 import { INBOUND_TYPES, OUTBOUND_TYPES, PAGINATION, RETURN_INBOUND_TYPE, SERIAL_STATUS } from '@shared/constants';
@@ -494,7 +495,7 @@ export default function Loans() {
                       width: 200,
                       ellipsis: { showTitle: false },
                       render: (_: unknown, r: LoanRow) => {
-                        const txt = [r.product?.cpu, r.product?.gpu, r.product?.ram, r.product?.disk].filter(Boolean).join(' / ');
+                        const txt = specLine(r.product);
                         return txt ? <Tooltip title={txt}>{txt}</Tooltip> : <EmptyCell />;
                       },
                     },
@@ -540,7 +541,7 @@ export default function Loans() {
                       render: (_: unknown, r: LoanRow) => r.sourceWarehouse ?? <EmptyCell />,
                     },
                     {
-                      title: '成本',
+                      title: '入库价',
                       width: 110,
                       align: 'right' as const,
                       render: (_: unknown, r: LoanRow) => <Money cents={r.costCents} />,

@@ -589,7 +589,7 @@ export default function Inbound() {
                 columns={[
                   { title: '单号', width: 120, render: (_, o) => <span className="wms-num">{o.orderNo}</span> },
                   { title: '类型', width: 100, render: (_, o) => INBOUND_TYPES[o.type]?.label ?? o.type },
-                  { title: '日期', width: 100, render: (_, o) => <span className="wms-num">{fmtDate(o.bizDate)}</span> },
+                  { title: '业务日期', width: 100, render: (_, o) => <span className="wms-num">{fmtDate(o.bizDate)}</span> },
                   { title: '数量', width: 70, align: 'right', render: (_, o) => <span className="wms-num">{o.totalQty}</span> },
                   { title: '金额', width: 110, align: 'right', render: (_, o) => <Money cents={o.totalAmountCents} /> },
                   { title: '仓库', width: 110, render: (_, o) => o.warehouse?.name ?? <EmptyCell /> },

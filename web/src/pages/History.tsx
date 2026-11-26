@@ -8,6 +8,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import dayjs, { type Dayjs } from 'dayjs';
 import { api, downloadFile, fmtDate, fmtDateTime } from '../api';
 import type { ApiError } from '../api';
+import { specLine } from '@shared/spec';
 import { useAuth } from '../auth';
 import { INBOUND_TYPES, OUTBOUND_TYPES, PAGINATION } from '@shared/constants';
 import type { InboundLine, Order, Paged } from '../types';
@@ -36,6 +37,7 @@ interface FlowRow {
   operator: string;
   partner: string;
   productNames: string[];
+  products?: { name?: string; cpu?: string | null; gpu?: string | null; ram?: string | null; disk?: string | null }[];
   sns: string[];
   /** 入库人：单据 extra.handler（Excel 第 8 列），与「操作人 = 系统账号」是两回事 */
   handler: string | null;
@@ -188,6 +190,7 @@ function OrderDrawer({ row, onClose }: { row: FlowRow; onClose: () => void }) {
                   </Tooltip>
                 ),
               },
+              { title: '配置', width: 220, ellipsis: true, render: (_, l) => specLine(l.product) || <EmptyCell /> },
               { title: '数量', dataIndex: 'qty', width: 70, align: 'right', render: (v: number) => <span className="wms-num">{v} 台</span> },
               {
                 title: '单价',
@@ -493,6 +496,20 @@ function FlowTab() {
                   ) : (
                     <EmptyCell />
                   ),
+              },
+              {
+                title: '配置',
+                width: 200,
+                ellipsis: { showTitle: false },
+                render: (_, r) => {
+                  const specs = (r.products ?? []).map((p) => specLine(p)).filter(Boolean);
+                  if (!specs.length) return <EmptyCell />;
+                  return (
+                    <Tooltip title={specs.join('、')}>
+                      <span>{specs[0]}</span>
+                    </Tooltip>
+                  );
+                },
               },
               {
                 title: '序列号',

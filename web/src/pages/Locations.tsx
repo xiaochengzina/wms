@@ -42,6 +42,7 @@ import type { Location, Paged, ScreenData, SerialItem, Warehouse } from '../type
 import { SERIAL_STATUS } from '@shared/constants';
 import { BRAND } from '../theme';
 import { heatColor, heatRange, HEAT_LEGEND, parseSn } from '../utils';
+import { specLine } from '@shared/spec';
 import PageContainer from '../ui/PageContainer';
 import { EmptyCell, Money, SerialStatusTag, SnText, StatCard } from '../ui/Bits';
 import { useLabelPrint, labelOfSerial } from '../labelPrint';
@@ -687,14 +688,7 @@ export default function Locations() {
                 columns={[
                   { title: '序列号', dataIndex: 'sn', width: 150, render: (v) => <SnText value={v} /> },
                   { title: '型号', width: 180, ellipsis: true, render: (_, r) => r.product?.name ?? <EmptyCell /> },
-                  { title: 'CPU', width: 130, render: (_, r) => r.product?.cpu || <EmptyCell /> },
-                  { title: '显卡', width: 110, render: (_, r) => r.product?.gpu || '核显' },
-                  {
-                    title: '内存 / 硬盘',
-                    width: 150,
-                    ellipsis: true,
-                    render: (_, r) => [r.product?.ram, r.product?.disk].filter(Boolean).join(' / ') || <EmptyCell />,
-                  },
+                  { title: '配置', width: 230, ellipsis: true, render: (_, r) => specLine(r.product) || <EmptyCell /> },
                   {
                     title: '入库日期',
                     dataIndex: 'inboundAt',
@@ -980,6 +974,7 @@ export default function Locations() {
               columns={[
                 { title: '序列号', dataIndex: 'sn', width: 150, render: (v) => <SnText value={v} /> },
                 { title: '型号', width: 200, ellipsis: true, render: (_, r) => r.product?.name ?? <EmptyCell /> },
+                { title: '配置', width: 220, ellipsis: true, render: (_, r) => specLine(r.product) || <EmptyCell /> },
                 {
                   title: '当前库位',
                   width: 120,

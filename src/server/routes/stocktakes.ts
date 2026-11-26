@@ -151,8 +151,20 @@ export default async function stocktakeRoutes(app: FastifyInstance) {
       ? await prisma.location.findUnique({ where: { id: st.locationId }, select: { code: true, name: true } })
       : null;
 
+    // 明细行只快照了型号名。配置按 productId 现查现挂：盘点时要靠 CPU/显卡/内存硬盘
+    // 确认"这台是不是那台"——同型号不同配置的情况太常见了。
+    const pids = [...new Set(st.items.map((i) => i.productId).filter(Boolean))] as string[];
+    const prods = pids.length
+      ? await prisma.product.findMany({
+          where: { id: { in: pids } },
+          select: { id: true, name: true, cpu: true, gpu: true, ram: true, disk: true },
+        })
+      : [];
+    const prodById = new Map(prods.map((p) => [p.id, p]));
+
     return {
       ...st,
+      items: st.items.map((i) => ({ ...i, product: i.productId ? (prodById.get(i.productId) ?? null) : null })),
       warehouseName: wh?.name ?? '',
       locationCode: loc?.code ?? null,
       locationName: loc?.name ?? null,

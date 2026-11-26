@@ -6,6 +6,7 @@ import { api, ApiError, fmtDate } from '../api';
 import type { SerialItem } from '../types';
 import { SERIAL_STATUS } from '@shared/constants';
 import { parseSn } from '../utils';
+import { specLine } from '@shared/spec';
 import { EmptyCell, SnText } from '../ui/Bits';
 import { useLabelPrint, labelOfSerial } from '../labelPrint';
 
@@ -92,17 +93,7 @@ export default function LabelReprintButton() {
               columns={[
                 { title: '序列号', dataIndex: 'sn', width: 150, render: (v) => <SnText value={v} /> },
                 { title: '型号', width: 200, ellipsis: true, render: (_, r) => r.product?.name ?? <EmptyCell /> },
-                {
-                  title: '配置',
-                  width: 220,
-                  ellipsis: true,
-                  render: (_, r) =>
-                    r.product
-                      ? [r.product.cpu, r.product.gpu || '核显', [r.product.ram, r.product.disk].filter(Boolean).join('/')]
-                          .filter(Boolean)
-                          .join(' · ')
-                      : <EmptyCell />,
-                },
+                { title: '配置', width: 220, ellipsis: true, render: (_, r) => specLine(r.product) || <EmptyCell /> },
                 { title: '入库日期', dataIndex: 'inboundAt', width: 110, render: (v) => <span className="wms-num">{fmtDate(v)}</span> },
                 {
                   title: '状态',

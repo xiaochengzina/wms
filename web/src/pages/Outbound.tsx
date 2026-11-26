@@ -26,6 +26,7 @@ import { useAuth } from '../auth';
 import { OUTBOUND_TYPES, SERIAL_STATUS } from '@shared/constants';
 import type { Options, SerialItem } from '../types';
 import { parseSn } from '../utils';
+import { specLine } from '@shared/spec';
 import { useIsMobile } from '../hooks/useIsMobile';
 import CameraScanner from '../components/CameraScanner';
 import PageContainer from '../ui/PageContainer';
@@ -377,7 +378,7 @@ export default function Outbound() {
                 loading={resolve.isPending || resolve.isFetching}
                 dataSource={items}
                 pagination={false}
-                scroll={{ x: 730 }}
+                scroll={{ x: 950 }}
                 columns={[
                   { title: '序列号', width: 180, render: (_, r) => <SnText value={r.sn} /> },
                   {
@@ -391,11 +392,8 @@ export default function Outbound() {
                         <Typography.Text type="danger">系统中不存在</Typography.Text>
                       ),
                   },
-                  {
-                    title: '仓库',
-                    width: 120,
-                    render: (_, r) => (r.found ? r.warehouse?.name ?? <EmptyCell /> : <EmptyCell />),
-                  },
+                  // 扫错机器最容易在配置上露馅（同型号不同 CPU/显卡），所以紧跟型号
+                  { title: '配置', width: 220, ellipsis: true, render: (_, r) => (r.found ? specLine(r.product) || <EmptyCell /> : <EmptyCell />) },
                   {
                     title: '库位',
                     width: 110,
@@ -417,6 +415,11 @@ export default function Outbound() {
                     width: 100,
                     align: 'center',
                     render: (_, r) => (r.found ? <SerialStatusTag status={r.status} /> : <Tag color="error">不存在</Tag>),
+                  },
+                  {
+                    title: '仓库',
+                    width: 120,
+                    render: (_, r) => (r.found ? r.warehouse?.name ?? <EmptyCell /> : <EmptyCell />),
                   },
                 ]}
               />

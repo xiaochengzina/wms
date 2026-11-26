@@ -31,6 +31,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, fmtDateTime, type ApiError } from '../api';
 import { useAuth } from '../auth';
 import { parseSn } from '../utils';
+import { specLine } from '@shared/spec';
 import { useIsMobile } from '../hooks/useIsMobile';
 import CameraScanner from '../components/CameraScanner';
 import PageContainer from '../ui/PageContainer';
@@ -65,6 +66,8 @@ interface StocktakeItem {
   id: string;
   sn: string;
   productName?: string | null;
+  /** 接口按 productId 现查挂上来的配置，盘点时用来确认"这台是不是那台" */
+  product?: { name?: string; cpu?: string | null; gpu?: string | null; ram?: string | null; disk?: string | null } | null;
   expected: boolean;
   scannedAt?: string | null;
 }
@@ -636,6 +639,7 @@ export default function Stocktake() {
                   render: (v?: string | null) =>
                     v ?? <Typography.Text type="secondary">系统中无此机器</Typography.Text>,
                 },
+                { title: '配置', width: 220, ellipsis: true, render: (_, i) => specLine(i.product) || <EmptyCell /> },
                 { title: '结果', width: 100, render: (_, i) => resultTag(i) },
                 {
                   title: '扫码时间',

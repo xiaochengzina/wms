@@ -5,6 +5,7 @@ import { requirePermission } from '../lib/auth.js';
 import { parseSnList } from '../services/stock.js';
 import { INBOUND_TYPES, OUTBOUND_TYPES, ORDER_STATUS, SERIAL_STATUS } from '../../shared/constants.js';
 import { handlerFromRemark, orderHandler } from '../../shared/remark.js';
+import { specLine } from '../../shared/spec.js';
 import { z } from 'zod';
 import { sheetToCsv, sheetToXlsx, sendSheet, type Sheet } from '../lib/sheet.js';
 
@@ -94,6 +95,8 @@ function normalize(o: any, direction: 'IN' | 'OUT') {
     operator: o.operator?.displayName ?? '-',
     partner: o.partner?.name ?? '',
     productNames: names,
+    /** 明细行上的商品（带配置字段）：流水表要显示「配置」列，只有型号名拼不出来 */
+    products: (o.lines ?? []).map((l: any) => l.product).filter(Boolean),
     sns,
     /** 入库人：新单取 extra.handler，老单从备注前缀兜底；备注列只留人写真备注 */
     handler: direction === 'IN' ? orderHandler(o) : null,
@@ -105,7 +108,7 @@ const include = {
   warehouse: { select: { id: true, name: true } },
   operator: { select: { displayName: true } },
   partner: { select: { name: true } },
-  lines: { include: { product: { select: { name: true, sku: true } } } },
+  lines: { include: { product: { select: { name: true, sku: true, cpu: true, gpu: true, ram: true, disk: true } } } },
 } as const;
 
 /** 拉取符合条件的记录（已合并、已按时间倒序） */
@@ -165,6 +168,7 @@ function buildHistorySheet(merged: ReturnType<typeof normalize>[]): Sheet {
       '类型',
       '状态',
       '型号',
+      '配置',
       '序列号',
       '数量',
       '金额(元)',
@@ -174,7 +178,7 @@ function buildHistorySheet(merged: ReturnType<typeof normalize>[]): Sheet {
       '入库人',
       '备注',
     ],
-    widths: [12, 18, 8, 18, 12, 10, 30, 26, 8, 12, 10, 10, 20, 12, 24],
+    widths: [12, 18, 8, 18, 12, 10, 30, 30, 26, 8, 12, 10, 10, 20, 12, 24],
     rows: merged.map((r) => [
       // 业务日期 = 单据上的入库/出库日期（补录的历史单以它为准）
       timeText(r.bizDate).slice(0, 10),
@@ -185,6 +189,7 @@ function buildHistorySheet(merged: ReturnType<typeof normalize>[]): Sheet {
       r.typeLabel,
       ORDER_STATUS[r.status as keyof typeof ORDER_STATUS]?.label ?? r.status,
       r.productNames.join('、'),
+      Array.from(new Set(r.products.map((p: any) => specLine(p)).filter(Boolean))).join('、'),
       r.sns.join(' '),
       r.totalQty,
       Number((r.totalAmountCents / 100).toFixed(2)),
