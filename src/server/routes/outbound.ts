@@ -62,9 +62,16 @@ async function validateRefs(body: z.infer<typeof orderSchema>) {
     if (!target) throw badRequest('目标仓库不存在');
   }
 
+  // 出库 / 借出 / 送修都必须挂客户：待还清单的「借给」和对账都靠这个字段
+  if (['SALE', 'LOAN', 'REPAIR'].includes(body.type)) {
+    if (!body.partnerId) throw badRequest(`「${OUTBOUND_TYPES[body.type]?.label ?? body.type}」必须选择客户，请先到「客户管理」新建`);
+  }
+
   if (body.partnerId) {
     const partner = await prisma.partner.findUnique({ where: { id: body.partnerId } });
     if (!partner) throw badRequest('往来单位不存在');
+    if (partner.type === 'SUPPLIER') throw badRequest(`「${partner.name}」是供应商，不能挂到出库单上`);
+    if (!partner.active) throw badRequest(`客户「${partner.name}」已停用，请重新选择`);
   }
 
   const ids = [...new Set(body.lines.map((l) => l.productId))];

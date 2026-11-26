@@ -32,6 +32,7 @@ import {
   MenuUnfoldOutlined,
   SearchOutlined,
   SettingOutlined,
+  ShopOutlined,
   AppstoreOutlined,
   HistoryOutlined,
   TeamOutlined,
@@ -64,15 +65,19 @@ export const NAV: NavItem[] = [
   { key: '/stocktake', label: '库存盘点', icon: <AuditOutlined />, perm: 'stock:read', group: '仓储管理' },
   { key: '/history', label: '出入库记录', icon: <HistoryOutlined />, perm: 'stock:read', group: '仓储管理' },
   { key: '/models', label: '在库机型', icon: <BarChartOutlined />, perm: 'stock:read', group: '仓储管理' },
+  { key: '/customers', label: '客户管理', icon: <ShopOutlined />, perm: 'partner:read', group: '基础资料' },
   { key: '/users', label: '账号管理', icon: <TeamOutlined />, perm: 'user:read', group: '系统' },
   { key: '/settings', label: '系统设置', icon: <SettingOutlined />, perm: 'setting:write', group: '系统' },
 ];
+
+/** 侧栏分组顺序取自 NAV 首次出现的分组名，避免硬编码列表漏掉新分组 */
+const GROUP_ORDER = Array.from(new Set(NAV.map((n) => n.group)));
 
 function useNavGroups(): MenuProps['items'] {
   const { can } = useAuth();
   return useMemo(() => {
     const groups: MenuProps['items'] = [];
-    for (const name of ['日常操作', '仓储管理', '系统']) {
+    for (const name of GROUP_ORDER) {
       const children = NAV.filter((n) => n.group === name && can(n.perm)).map((n) => ({
         key: n.key,
         icon: n.icon,

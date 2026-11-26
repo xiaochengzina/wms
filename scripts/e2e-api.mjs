@@ -64,6 +64,17 @@ async function main() {
   // ---------------------------------------------------------------- 基础资料
   const wh = await call('/warehouses');
   const warehouseId = wh.data?.[0]?.id;
+
+  // 出库 / 借出 / 送修都必须挂客户，先建一个回归用客户
+  const cust = await call('/partners', 'POST', {
+    type: 'CUSTOMER',
+    name: '回归测试客户',
+    contact: '测试联系人',
+    phone: '13900000000',
+  });
+  const customerId = cust.data?.id;
+  check('编码留空也能建客户', cust.status === 200 && !!customerId, JSON.stringify(cust.data));
+  check('新建客户自动发编码 KHxxxx', /^KH\d{4}$/.test(cust.data?.code ?? ''), JSON.stringify(cust.data?.code));
   check('默认仓库存在', !!warehouseId, String(wh.status));
 
   const locs = await call(`/warehouses/${warehouseId}/locations`);
@@ -122,10 +133,29 @@ async function main() {
   check('重复序列号采购入库被拒绝', expectFail(dupConfirm, '已存在'), JSON.stringify(dupConfirm.data));
   await call(`/inbound/${dupIn.data.id}/cancel`, 'POST');
 
+  // 服务端防线：出库必须挂客户，且不能挂已停用的客户
+  const noPartner = await call('/outbound', 'POST', {
+    type: 'SALE',
+    warehouseId,
+    lines: [{ productId, qty: 1, unitPriceCents: 150000, snList: [SN1] }],
+  });
+  check('出库不挂客户被拒绝', expectFail(noPartner, '必须选择客户'), JSON.stringify(noPartner.data));
+
+  const offCust = await call('/partners', 'POST', { type: 'CUSTOMER', name: '回归测试客户（停用）' });
+  await call(`/partners/${offCust.data.id}`, 'PUT', { active: false });
+  const stoppedPartner = await call('/outbound', 'POST', {
+    type: 'SALE',
+    warehouseId,
+    partnerId: offCust.data.id,
+    lines: [{ productId, qty: 1, unitPriceCents: 150000, snList: [SN1] }],
+  });
+  check('已停用客户不能挂出库单', expectFail(stoppedPartner, '已停用'), JSON.stringify(stoppedPartner.data));
+
   // ---------------------------------------------------------------- 销售出库
   const outbound = await call('/outbound', 'POST', {
     type: 'SALE',
     warehouseId,
+    partnerId: customerId,
     lines: [{ productId, qty: 1, unitPriceCents: 150000, snList: [SN1] }],
   });
   check('创建出库草稿', outbound.status === 200, outbound.data?.message);
@@ -144,6 +174,7 @@ async function main() {
   const again = await call('/outbound', 'POST', {
     type: 'SALE',
     warehouseId,
+    partnerId: customerId,
     lines: [{ productId, qty: 1, unitPriceCents: 150000, snList: [SN1] }],
   });
   check('已售机器不能再次出库', expectFail(again, '不在库'), JSON.stringify(again.data));
@@ -152,6 +183,7 @@ async function main() {
   const ghost = await call('/outbound', 'POST', {
     type: 'SALE',
     warehouseId,
+    partnerId: customerId,
     lines: [{ productId, qty: 1, unitPriceCents: 150000, snList: ['NOT-EXIST-SN'] }],
   });
   check('不存在的序列号被拒绝', expectFail(ghost, '不存在'), JSON.stringify(ghost.data));
@@ -160,6 +192,7 @@ async function main() {
   const mismatch = await call('/outbound', 'POST', {
     type: 'SALE',
     warehouseId,
+    partnerId: customerId,
     lines: [{ productId, qty: 5, unitPriceCents: 150000, snList: [SN2] }],
   });
   check('数量与序列号个数不一致被拒绝', expectFail(mismatch, '不一致'), JSON.stringify(mismatch.data));
@@ -190,6 +223,7 @@ async function main() {
   const out3 = await call('/outbound', 'POST', {
     type: 'SALE',
     warehouseId,
+    partnerId: customerId,
     lines: [{ productId, qty: 1, unitPriceCents: 150000, snList: [sn3] }],
   });
   await call(`/outbound/${out3.data.id}/confirm`, 'POST');
@@ -236,6 +270,7 @@ async function main() {
   const loanDoc = await call('/outbound', 'POST', {
     type: 'LOAN',
     warehouseId,
+    partnerId: customerId,
     lines: [{ productId, qty: 1, unitPriceCents: 0, snList: [SN1] }],
   });
   await call(`/outbound/${loanDoc.data?.id}/confirm`, 'POST');
@@ -300,6 +335,7 @@ async function main() {
   const saleDoc = await call('/outbound', 'POST', {
     type: 'SALE',
     warehouseId,
+    partnerId: customerId,
     lines: [{ productId, qty: 1, unitPriceCents: 150000, snList: [SN1] }],
   });
   await call(`/outbound/${saleDoc.data?.id}/confirm`, 'POST');
@@ -498,6 +534,7 @@ async function main() {
     const reloan = await call('/outbound', 'POST', {
       type: 'LOAN',
       warehouseId,
+      partnerId: customerId,
       dueDate: origDue ? origDue.slice(0, 10) : null,
       lines: [{ productId: bs.productId, qty: 1, unitPriceCents: 0, snList: [loan.sn] }],
     });
@@ -513,6 +550,7 @@ async function main() {
     const repairOut = await call('/outbound', 'POST', {
       type: 'REPAIR',
       warehouseId,
+      partnerId: customerId,
       lines: [{ productId: repairTarget.productId, qty: 1, unitPriceCents: 0, snList: [repairTarget.sn] }],
     });
     check('送修出库可创建', repairOut.status === 200, JSON.stringify(repairOut.data));
@@ -806,22 +844,31 @@ async function main() {
   }
 
   // 清理测试商品与盘点单
-  return { productIds: [productId, quickProductId, p2?.data?.id].filter(Boolean), stocktakeIds: createdStocktakes };
+  return {
+    productIds: [productId, quickProductId, p2?.data?.id].filter(Boolean),
+    stocktakeIds: createdStocktakes,
+    partnerIds: [customerId, offCust?.data?.id].filter(Boolean),
+  };
 }
 
 const cleanupTargets = (await main().catch((err) => {
   console.error('测试异常：', err);
   process.exitCode = 1;
-  return { productIds: [], stocktakeIds: [] };
-})) ?? { productIds: [], stocktakeIds: [] };
+  return { productIds: [], stocktakeIds: [], partnerIds: [] };
+})) ?? { productIds: [], stocktakeIds: [], partnerIds: [] };
 
-const { productIds = [], stocktakeIds = [] } = cleanupTargets;
+const { productIds = [], stocktakeIds = [], partnerIds = [] } = cleanupTargets;
 
-if (productIds.length > 0 || stocktakeIds.length > 0) {
+if (productIds.length > 0 || stocktakeIds.length > 0 || partnerIds.length > 0) {
   const { PrismaClient } = await import('@prisma/client');
-  process.env.DATABASE_URL = `file:${process.cwd().replace(/\\/g, '/')}/data/wms.db`;
+  // 默认清生产库里的回归数据；跑临时实例时用 DATABASE_URL 覆盖，避免误碰线上库
+  process.env.DATABASE_URL ??= `file:${process.cwd().replace(/\\/g, '/')}/data/wms.db`;
   const prisma = new PrismaClient();
   try {
+    for (const id of partnerIds) {
+      // 出库单上的 partnerId 留着不影响对账（单据已撤销/作废），这里只清档案
+      await prisma.partner.delete({ where: { id } }).catch(() => undefined);
+    }
     for (const id of stocktakeIds) {
       await prisma.stocktakeItem.deleteMany({ where: { stocktakeId: id } });
       await prisma.stocktake.delete({ where: { id } }).catch(() => undefined);

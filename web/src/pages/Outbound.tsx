@@ -20,6 +20,7 @@ import {
 import type { InputRef } from 'antd';
 import { CameraOutlined, ClearOutlined, ScanOutlined } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useNavigate } from 'react-router-dom';
 import { api } from '../api';
 import { useAuth } from '../auth';
 import { OUTBOUND_TYPES, SERIAL_STATUS } from '@shared/constants';
@@ -39,6 +40,8 @@ type Resolved = ResolvedHit | { sn: string; found: false };
  * 文案全部取自共享常量 OUTBOUND_TYPES，后端加字段前端自动跟上。
  */
 const TYPE_KEYS = ['SALE', 'LOAN', 'REPAIR'] as const;
+/** 这三种出库原因都必须挂客户（与后端 validateRefs 一致）：待还清单的「借给」和对账都靠它 */
+const PARTNER_REQUIRED = ['SALE', 'LOAN', 'REPAIR'];
 
 /** 后端 /stock/resolve 一次最多核对 500 个，超了先拦住，别发注定失败的请求 */
 const MAX_RESOLVE = 500;
@@ -62,6 +65,7 @@ export default function Outbound() {
   const { can } = useAuth();
   const queryClient = useQueryClient();
   const isMobile = useIsMobile();
+  const navigate = useNavigate();
 
   const [snText, setSnText] = useState('');
   const [debounced, setDebounced] = useState('');
@@ -83,7 +87,7 @@ export default function Outbound() {
 
   const typeMeta = OUTBOUND_TYPES[type];
   const typeLabel = typeMeta?.label ?? type;
-  const needPartner = typeMeta?.partner === 'CUSTOMER';
+  const needPartner = PARTNER_REQUIRED.includes(type);
   const canWrite = can('outbound:write');
 
   /** 往来单位下拉：出库 / 借出要挂客户，只列客户类单位 */
@@ -164,7 +168,8 @@ export default function Outbound() {
     items.length === sns.length &&
     problems.length === 0 &&
     !mixedWarehouse &&
-    !!warehouseId;
+    !!warehouseId &&
+    (!needPartner || !!partnerId);
 
   /** 核对结果上方的提示条（全绿时不占位，让表格通栏） */
   const showWaiting = !tooMany && sns.length > 0 && items.length === 0 && resolve.isFetching;
@@ -452,19 +457,32 @@ export default function Outbound() {
               {needPartner && (
                 <div>
                   <Typography.Text type="secondary" style={{ fontSize: 13 }}>
-                    客户（可选）
+                    <span style={{ color: token.colorError, marginRight: 4 }}>*</span>客户
                   </Typography.Text>
                   <Select
                     style={{ width: '100%', marginTop: 6 }}
                     allowClear
                     showSearch
                     optionFilterProp="label"
-                    placeholder="选择往来客户"
+                    placeholder={partnerOptions.length ? '选择客户' : '暂无客户档案，先去客户管理新建'}
                     value={partnerId}
                     onChange={setPartnerId}
                     loading={options.isPending}
                     options={partnerOptions}
-                    notFoundContent={options.isFetching ? '加载中…' : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无客户档案" />}
+                    notFoundContent={
+                      options.isFetching ? (
+                        '加载中…'
+                      ) : (
+                        <Flex vertical align="center" gap={4} style={{ padding: '6px 0' }}>
+                          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                            还没有客户档案
+                          </Typography.Text>
+                          <Button size="small" type="link" onClick={() => navigate('/customers')}>
+                            去客户管理新建
+                          </Button>
+                        </Flex>
+                      )
+                    }
                   />
                 </div>
               )}

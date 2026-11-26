@@ -16,6 +16,7 @@ import Settings from './pages/Settings';
 import History from './pages/History';
 import ModelStats from './pages/ModelStats';
 import Users from './pages/Users';
+import Customers from './pages/Customers';
 
 /** 权限守卫：直达 URL 时给出明确的 403，而不是空白或报错 */
 function RequirePerm({ perm, children }: { perm: string; children: React.ReactNode }) {
@@ -43,6 +44,7 @@ const PAGES: Record<string, React.ComponentType> = {
   '/history': History,
   '/models': ModelStats,
   '/users': Users,
+  '/customers': Customers,
   '/settings': Settings,
 };
 
