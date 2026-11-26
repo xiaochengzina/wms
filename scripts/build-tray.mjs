@@ -51,6 +51,20 @@ const text = fs.readFileSync(src, 'utf8');
 const compileSrc = text.startsWith('\uFEFF') ? src : path.join(os.tmpdir(), `WMS-Tray-${Date.now()}.cs`);
 if (compileSrc !== src) fs.writeFileSync(compileSrc, '﻿' + text, 'utf8');
 
+// 托盘正在运行时，它自己的 exe 被占用，csc 只会甩一句 CS0016 加一长串堆栈，
+// 完全看不出"原来要先退出托盘"。这里提前探一次锁，给一句人话。
+if (fs.existsSync(out)) {
+  try {
+    const fd = fs.openSync(out, 'r+');
+    fs.closeSync(fd);
+  } catch {
+    console.error('WMS-Tray.exe 正在运行，文件被占用，无法覆盖编译。');
+    console.error('请右键托盘图标 →「退出（停止服务）」旁边的退出项，或先退出托盘再跑 npm run build:tray。');
+    console.error('（注意：托盘菜单里的「退出」会连带停止服务；只想编译可以先「停止服务」再退出托盘。）');
+    process.exit(1);
+  }
+}
+
 console.log(`编译中…（${path.basename(csc)}）`);
 execFileSync(
   csc,

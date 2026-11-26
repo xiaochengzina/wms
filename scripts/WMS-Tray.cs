@@ -48,6 +48,13 @@ namespace WMS
         // 托盘直接管理的服务子进程（不再转手调用脚本）
         private static Process serviceProc;
         private static readonly object procLock = new object();
+
+        // 主线程同步上下文：状态检测（TCP + HTTP）挪到后台线程做，结果用它的 Post 送回主线程更新菜单。
+        // WinForms.Timer 的 Tick 本来就在 UI 线程上，而 UpdateStatus 里的两次网络请求最坏能阻塞
+        // 400ms + 2s —— 服务卡死时（正是最需要托盘的时候）右键菜单会跟着"未响应"。
+        private static SynchronizationContext uiCtx;
+        // 状态检测的重入保护：后台一次还没回来，下一次 Tick 直接跳过，不排队堆积
+        private static int statusBusy;
         private static readonly object logLock = new object();
 
         [STAThread]
@@ -58,7 +65,14 @@ namespace WMS
             {
                 if (!created)
                 {
-                    return; // 已经有一个托盘在跑了
+                    // 原来这里直接 return：第二个实例静默退出，双击的人看到的是"毫无反应"，
+                    // 分不清"已经有一个在跑（正常）"和"托盘崩了/被安全软件拦了（异常）"。
+                    MessageBox.Show(
+                        "仓库管理托盘已经在运行了。\n\n请看任务栏右下角的仓库图标，右键就是全部管理菜单；\n双击图标可直接打开系统页面。",
+                        "笔记本仓库管理系统",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Information);
+                    return;
                 }
 
                 root = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\');
@@ -80,6 +94,9 @@ namespace WMS
 
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
+                // 必须在创建任何控件之前抓主线程上下文（此时 Current 就是 WinForms 的同步上下文）
+                uiCtx = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
+                RotateLogIfNeeded();
                 StartServer();
                 BuildTray();
 
@@ -260,17 +277,58 @@ namespace WMS
         }
 
         /// <summary>
+        /// 启动服务前轮转日志。
+        ///
+        /// 日志文件句柄在托盘手里（子进程 stdout 由这里重定向），所以轮转只能由持有句柄的一方做：
+        /// 服务进程自己去改名/删除一个别的进程打开的文件，在 Windows 上会撞占用。
+        /// 超过 16MB 就归档成 server-时间戳.log，只保留最近 5 份归档。
+        /// </summary>
+        private static void RotateLogIfNeeded()
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(logFile) || !File.Exists(logFile)) return;
+                FileInfo fi = new FileInfo(logFile);
+                if (fi.Length < 16L * 1024 * 1024) return;
+
+                string archived = Path.Combine(
+                    Path.GetDirectoryName(logFile),
+                    "server-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".log");
+                File.Move(logFile, archived);
+                AppendLog("[tray] 日志已轮转：" + Path.GetFileName(archived));
+
+                // 只留最近 5 份归档，当前的 server.log 不参与计数
+                string[] olds = Directory.GetFiles(Path.GetDirectoryName(logFile), "server-*.log");
+                Array.Sort(olds, delegate(string a, string b) { return File.GetCreationTimeUtc(a).CompareTo(File.GetCreationTimeUtc(b)); });
+                for (int i = 0; i < olds.Length - 5; i++)
+                {
+                    try { File.Delete(olds[i]); } catch { }
+                }
+            }
+            catch { }
+        }
+
+        /// <summary>
         /// 启动服务：把 node 作为**自己的子进程**直接拉起，输出重定向到日志文件。
         /// 不经过任何 .bat/.vbs/.mjs —— 托盘就是服务的唯一管理者。
+        ///
+        /// 返回四态而不是 bool：冷启动要建 Prisma client、跑启动自检、可能还要生成证书，
+        /// 1~3 秒很正常。原来"进程活着但还没监听"直接 return false，上层立刻报"启动失败"，
+        /// 而服务其实正在起来 —— 运维看到这句话会去翻日志、甚至再点一次，反而把好的状态搅乱。
         /// </summary>
-        private static bool StartServer()
+        private static string StartServer()
         {
-            if (IsServerListening()) return true;
+            if (IsServerListening()) return "running";
             lock (procLock)
             {
-                if (serviceProc != null && !serviceProc.HasExited) return false;
+                if (serviceProc != null && !serviceProc.HasExited)
+                {
+                    // 进程在、还没监听：这是"正在启动"，不是失败
+                    return "starting";
+                }
                 try
                 {
+                    RotateLogIfNeeded();
                     ProcessStartInfo psi = new ProcessStartInfo(nodeExe);
                     // 单进程方式（--import tsx），不再 fork 出会弹框的孙子进程
                     psi.Arguments = "--import tsx \"" + Path.Combine(root, "src", "server", "index.ts") + "\"";
@@ -300,16 +358,18 @@ namespace WMS
                 catch (Exception ex)
                 {
                     AppendLog("[tray] 启动失败：" + ex.Message);
-                    return false;
+                    return "failed";
                 }
             }
 
             for (int i = 0; i < 30; i++)
             {
-                if (IsServerListening()) return true;
+                if (IsServerListening()) return "started";
                 Thread.Sleep(500);
             }
-            return IsServerListening();
+            // 15 秒还没监听：进程若已退出就是失败，否则仍算"在启动"，交给状态检测后续确认
+            if (serviceProc != null && serviceProc.HasExited) return "failed";
+            return "starting";
         }
 
         /// <summary>
@@ -421,10 +481,18 @@ namespace WMS
             {
                 if (IsServerListening()) { UpdateStatus(); return; }
                 Balloon("正在启动服务…");
-                if (StartServer())
+                string r = StartServer();
+                if (r == "started" || r == "running")
                 {
                     UpdateStatus();
                     Balloon(url, "服务已启动");
+                }
+                else if (r == "starting")
+                {
+                    // 不把"还在起"说成"启动失败"：菜单会在下一次状态检测（3 秒内）自己变对
+                    Balloon("服务正在启动，稍等几秒会自动确认；若一分钟后仍未运行，请右键「查看运行日志」",
+                        "启动中", ToolTipIcon.Info);
+                    UpdateStatus();
                 }
                 else
                 {
@@ -501,9 +569,37 @@ namespace WMS
 
         private static void UpdateStatus()
         {
-            bool up = IsServerListening();
-            // 地址问服务要（服务自己知道走哪张网卡）；服务没起来时用 localhost 兜底
-            url = up ? QueryLanUrl() : (port == 80 ? "http://localhost" : "http://localhost:" + port);
+            // 网络探测放后台线程：TCP 连接最坏阻塞 400ms、向服务问地址最坏阻塞 2s，
+            // 而 Tick 回调原本跑在 UI 线程上 —— 服务卡住的时候，右键菜单会跟着一起"未响应"，
+            // 那恰好是最需要用它去重启服务的时刻。
+            if (System.Threading.Interlocked.CompareExchange(ref statusBusy, 1, 0) != 0) return;
+
+            WaitCallback work = delegate
+            {
+                bool up = false;
+                string got = null;
+                try
+                {
+                    up = IsServerListening();
+                    // 地址问服务要（服务自己知道走哪张网卡）；服务没起来时用 localhost 兜底
+                    got = up ? QueryLanUrl() : (port == 80 ? "http://localhost" : "http://localhost:" + port);
+                }
+                finally
+                {
+                    System.Threading.Interlocked.Exchange(ref statusBusy, 0);
+                }
+                SynchronizationContext ctx = uiCtx;
+                if (ctx == null) return;
+                ctx.Post(new SendOrPostCallback(delegate { ApplyStatus(up, got); }), null);
+            };
+            ThreadPool.QueueUserWorkItem(work);
+        }
+
+        /// <summary>把探测结果落到菜单与气泡上 —— 只在主线程调用。</summary>
+        private static void ApplyStatus(bool up, string got)
+        {
+            if (string.IsNullOrEmpty(got)) return;
+            url = got;
             // 选中地址写一份诊断文件，方便核对"同事该输哪个地址"（变化时才写）
             if (url != lastUrl)
             {
