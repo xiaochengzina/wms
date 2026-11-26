@@ -6,14 +6,13 @@ import { ROOT_DIR } from '../env.js';
 /**
  * 启动结构自检 —— 把"发版后旧库 no such column"提前变成一条说得清楚的警告。
  *
- * 为什么不是 `prisma migrate`：本项目一直用 `db push`，历史库里没有 `_prisma_migrations` 表。
- * 直接切过去，每个已装好的库都得先 baseline（把基线迁移标记成已应用），而绿色包用户没有命令行、
- * 也没人替他跑 —— 切错的后果是**已经跑着的系统起不来**，比现在"少一列"更糟。
+ * 现在 `prisma/migrations/` 已有基线，新部署走 `npm run db:migrate`；但**老库要先基线化**
+ * （`npm run db:baseline`）才有迁移历史，而绿色包把 Prisma CLI 和 schema engine 都剪掉了，
+ * 那种部署连 `migrate deploy` 都跑不了。所以三条路都留着，由自检告诉你该走哪条：
  *
- * 所以做能立刻生效、又不越权的那一半：
  *   1. 启动时把 schema 的列和实际库里的列比一次，缺哪列直接说出来（本文件）；
- *   2. `scripts/sync-schema.mjs` 只补加法（ADD COLUMN / CREATE TABLE 之外的都拒绝），
- *      绿色包里对应「更新数据库结构.bat」双击执行。
+ *   2. `npm run db:migrate`（已基线化的库）—— 正规做法，能处理改名/改类型；
+ *   3. `npm run db:sync` 只做 ADD COLUMN —— 绿色包「更新数据库结构.bat」双击执行。
  *
  * 解析用的是最小规则：只认标量字段（跳过关系与 `[]` 列表），认 `@map("列名")`。
  * 这不是 Prisma 官方解析器，因此 sync-schema 只允许"加一列"这种可逆性最高的操作，
@@ -143,7 +142,8 @@ export function driftMessage(d: SchemaDrift): string {
   }
   return (
     `数据库结构落后于代码（${parts.join('；')}）。` +
-    `请停止服务后执行 npm run db:push（绿色包：双击「更新数据库结构.bat」），再启动。`
+    `请停止服务后执行 npm run db:migrate（老库若从没基线化，先 npm run db:baseline）；` +
+    `绿色包没有 Prisma CLI，双击「更新数据库结构.bat」补加法列。`
   );
 }
 

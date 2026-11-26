@@ -254,7 +254,11 @@ model StockLedger {
   serial    SerialItem? @relation(fields: [serialId], references: [id], onDelete: SetNull)
   operator  User?       @relation("LedgerOperator", fields: [operatorId], references: [id])
 
-  @@index([productId])
+  // 对账（verifyBalances）每 24 小时按 (productId, warehouseId) 全量 groupBy 重算余额，
+  // 流水只追加不清理，十万级之后这条聚合会开始拖慢体检。加复合索引让 groupBy 走索引，
+  // 而不是改成增量对账 —— 增量就失去"哨兵"的意义了。
+  // 原来单列的 @@index([productId]) 删掉：复合索引的最左前缀就是 productId，留着是白付写放大。
+  @@index([productId, warehouseId])
   @@index([occurredAt])
   @@index([bizNo])
   @@index([serialId])
