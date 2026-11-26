@@ -5,6 +5,7 @@ import { badRequest, nextOrderNo, notFound, pageParams, paged, parse } from '../
 import { currentUser, requirePermission } from '../lib/auth.js';
 import { writeAudit } from '../lib/audit.js';
 import { parseSnList } from '../services/stock.js';
+import { LIMITS } from '../../shared/constants.js';
 
 /**
  * 盘点。
@@ -214,8 +215,11 @@ export default async function stocktakeRoutes(app: FastifyInstance) {
     const sns = parseSnList(body.sns);
     if (sns.length === 0) throw badRequest('没有识别到序列号');
     // 一次粘几万条是会把事务拖死的（原来逐条 update + 逐条 create，两条循环各一次往返）。
-    // 上限给到 2000：扫码枪一次扫一整架也够用，超了就分批。
-    if (sns.length > 2000) throw badRequest(`一次最多登记 2000 条，当前 ${sns.length} 条，请分批`);
+    // 上限来自 shared/LIMITS：扫码枪一次扫一整架也够用，超了就分批。
+    // 提示语里的数字和被拦的数字必须是同一个值，所以两处都读常量。
+    if (sns.length > LIMITS.stocktakeScan) {
+      throw badRequest(`一次最多登记 ${LIMITS.stocktakeScan} 条，当前 ${sns.length} 条，请分批`);
+    }
 
     const st = await prisma.stocktake.findUnique({ where: { id } });
     if (!st) throw notFound('盘点单不存在');

@@ -240,7 +240,8 @@ export interface AuditRow {
 /**
  * GET /options —— 所有下拉框一次拿全。
  * 字段与后端投影严格对齐：partners 只有 4 个字段（不是完整 Partner），
- * 商品有 5000 条上限，超限时靠 productsTruncated 明示 —— 下拉静默缺项比报错更难查。
+ * 商品条数上限来自 `@shared/constants` 的 `LIMITS.optionsProducts`，
+ * 超限时靠 productsTruncated 明示 —— 下拉静默缺项比报错更难查。
  */
 export interface Options {
   warehouses: Warehouse[];

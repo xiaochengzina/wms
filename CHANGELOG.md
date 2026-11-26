@@ -536,6 +536,26 @@
   "历史搜索能搜什么/不能搜什么"，并把"两套时间"改成**三个时间**（bizDate / confirmedAt / bookedAt）；
   `prisma/schema.prisma` 设计约定第 6 条点名 `lib/extra.ts`。
 
+### 架构调整第二批（续）：限额数字收进 `LIMITS`，前后端不再各抄一份
+
+第二轮评审剩下的两件事，先做风险低的那件。
+
+`500` 这个数以前写着三份：`routes/stock.ts` 里 `.max(500)` 两处（核对 SN、批量移位）、
+`web/src/pages/Outbound.tsx` 的 `const MAX_RESOLVE = 500` 一处；`20000` 写两份
+（后端 `EXPORT_LIMIT`、前端 `EXPORT_MAX`）；`5000` 还在 `web/src/types.ts` 的注释里第三次出现。
+和"业务规则抄三份"是同一类病：**改一处忘另一处，就是界面放行、后端 400**（或反过来，
+界面拦住一批本来能过的请求）。
+
+- `src/shared/constants.ts` 新增 `LIMITS`：`pageDepth` / `serialResolve` / `stocktakeScan` /
+  `exportRows` / `optionsProducts`。前后端一律引用它，界面文案里的"一次最多 N 台"也取自它。
+- 刻意**没有**把 `z.string().max(500)`（备注字数）一起收 —— 那个 500 是文本长度，和 SN 条数
+  只是长得像。机械校验也因此只匹配"限额常量定义"，不匹配入参校验，否则会误伤。
+- `test:docs` 增加一条规则：在 `src/shared/constants.ts` 之外定义
+  `const MAX_… = <LIMITS 里的值>` 直接失败，并提示改引用。
+  变异测试过：临时塞一行 `const LOAN_PAGE_LIMIT = 20000;`，门禁立刻点名到文件与行。
+- 盘点那条把提示语也改成读常量：`一次最多登记 ${LIMITS.stocktakeScan} 条` ——
+  被拦的数字和告诉你的数字必须是同一个值，不然用户按提示分批还是过不去。
+
 ### 已知缺口（本轮之后仍然存在的）
 
 到这里，四路审查列出的问题只剩这些：

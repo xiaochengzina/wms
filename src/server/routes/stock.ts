@@ -9,11 +9,11 @@ import { requirePermission } from '../lib/auth.js';
 import { writeAudit } from '../lib/audit.js';
 import { verifyBalances } from '../services/stock.js';
 import { parseSnList, TX_OPTIONS } from '../services/stock.js';
-import { SERIAL_STATUS, OUT_ON_LOAN_STATUS } from '../../shared/constants.js';
+import { SERIAL_STATUS, LIMITS, OUT_ON_LOAN_STATUS } from '../../shared/constants.js';
 import { handlerFromRemark, orderHandler } from '../../shared/remark.js';
 
 /** 下拉选项一次最多带多少个商品；超过就标记 productsTruncated，让前端提示改用搜索 */
-const PRODUCTS_OPTIONS_LIMIT = 5000;
+const PRODUCTS_OPTIONS_LIMIT = LIMITS.optionsProducts;
 
 /**
  * 给机器行补上「入库人」，并把备注里的历史前缀剥掉。
@@ -305,7 +305,7 @@ export default async function stockRoutes(app: FastifyInstance) {
   app.post('/move-location', { preHandler: requirePermission('stock:adjust') }, async (req) => {
     const body = parse(
       z.object({
-        serialIds: z.array(z.string().min(1)).min(1, '请先选择要移动的机器').max(500),
+        serialIds: z.array(z.string().min(1)).min(1, '请先选择要移动的机器').max(LIMITS.serialResolve),
         locationId: z.string().min(1, '请选择目标库位'),
       }),
       req.body,
@@ -396,7 +396,7 @@ export default async function stockRoutes(app: FastifyInstance) {
    * 简化版出库界面靠它实现"扫码即知是哪台机器、在哪个库位"，不用先选商品。
    */
   app.post('/resolve', { preHandler: requirePermission('stock:read') }, async (req) => {
-    const body = parse(z.object({ sns: z.array(z.string()).max(500) }), req.body);
+    const body = parse(z.object({ sns: z.array(z.string()).max(LIMITS.serialResolve) }), req.body);
     const sns = [...new Set(body.sns.map((s) => String(s).trim().toUpperCase()).filter(Boolean))];
 
     const serials = await prisma.serialItem.findMany({

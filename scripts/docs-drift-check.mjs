@@ -153,5 +153,48 @@ if (changed) {
   }
 }
 
+// ---------------------------------------------------------------- 限额必须只有一处定义
+// 和"业务规则别抄三份"是同一类问题：`const MAX_RESOLVE = 500` 在前端、
+// `EXPORT_LIMIT = 20000` 在后端各写一份时，改一处忘另一处 = 界面放行、后端 400。
+// 只匹配"常量定义"，不匹配 `.max(500)` 这种入参校验（备注字数和 SN 条数是两回事）。
+{
+  const constantsSrc = fs.readFileSync(path.join(ROOT, 'src/shared/constants.ts'), 'utf8');
+  const limitsBlock = constantsSrc.match(/export const LIMITS = \{([\s\S]*?)\n\}/);
+  if (!limitsBlock) {
+    failed = true;
+    console.log('\n✗ src/shared/constants.ts 里找不到 LIMITS 定义');
+  } else {
+    const limitValues = new Map(
+      [...limitsBlock[1].matchAll(/(\w+):\s*([\d_]+)/g)].map((m) => [m[1], Number(m[2].replace(/_/g, ''))]),
+    );
+    const offenders = [];
+    const scan = (absDir) => {
+      for (const e of fs.readdirSync(absDir, { withFileTypes: true })) {
+        const p = path.join(absDir, e.name);
+        if (e.isDirectory()) {
+          if (e.name !== 'node_modules') scan(p);
+        } else if (/\.(ts|tsx)$/.test(e.name) && p !== path.join(ROOT, 'src', 'shared', 'constants.ts')) {
+          const src = fs.readFileSync(p, 'utf8');
+          for (const m of src.matchAll(/(?:const|let)\s+([A-Za-z_0-9]*)?(MAX|LIMIT)[A-Za-z_0-9]*\s*=\s*(\d[\d_]*)\s*;/gi)) {
+            const value = Number(m[3].replace(/_/g, ''));
+            if (limitValues.has('pageDepth') && [...limitValues.values()].includes(value)) {
+              offenders.push(`${path.relative(ROOT, p).replace(/\\/g, '/')}：${m[0].trim()}（应引用 LIMITS）`);
+            }
+          }
+        }
+      }
+    };
+    for (const d of ['src', path.join('web', 'src')]) scan(path.join(ROOT, d));
+    if (offenders.length) {
+      failed = true;
+      console.log(`\n✗ 有限额数字被就地硬编码（${offenders.length} 处）：`);
+      for (const o of offenders) console.log(`    - ${o}`);
+      console.log('  改一处忘另一处就是"界面放行、后端 400"。请统一引用 src/shared/constants.ts 的 LIMITS。');
+    } else {
+      console.log(`  ✓ 限额集中在 LIMITS（${limitValues.size} 个），没有就地硬编码`);
+    }
+  }
+}
+
 if (!failed) console.log('\n✓ 接口文档与代码一致，且接口层改动已同步文档。');
 else process.exitCode = 1;

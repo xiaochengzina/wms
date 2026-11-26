@@ -24,7 +24,7 @@ import { useNavigate } from 'react-router-dom';
 import { api } from '../api';
 import { useAuth } from '../auth';
 import { refreshStockViews } from '../refresh';
-import { OUTBOUND_TYPE_KEYS, OUTBOUND_TYPES, SERIAL_STATUS, outboundRequiresPartner, outboundRequiresTargetWarehouse } from '@shared/constants';
+import { LIMITS, OUTBOUND_TYPE_KEYS, OUTBOUND_TYPES, SERIAL_STATUS, outboundRequiresPartner, outboundRequiresTargetWarehouse } from '@shared/constants';
 import type { Options, SerialItem } from '../types';
 import { parseSn } from '../utils';
 import { specLine } from '@shared/spec';
@@ -48,8 +48,8 @@ type Resolved = ResolvedHit | { sn: string; found: false };
 // 注释还写着"与后端 validateRefs 一致"——那种一致靠人记得改两处。现在后端和界面读同一个 requiresPartner。
 const TYPE_KEYS = OUTBOUND_TYPE_KEYS;
 
-/** 后端 /stock/resolve 一次最多核对 500 个，超了先拦住，别发注定失败的请求 */
-const MAX_RESOLVE = 500;
+/** 后端 /stock/resolve 一次最多核对多少个，超了先拦住，别发注定失败的请求（同一个常量，不会各说各话） */
+const MAX_RESOLVE = LIMITS.serialResolve;
 
 /** 按商品分组后的出库明细行 */
 interface SnGroup {

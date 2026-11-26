@@ -1,6 +1,7 @@
 import type { FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { ZodTypeAny } from 'zod';
+import { LIMITS } from '../../shared/constants.js';
 
 /**
  * 是否本机（回环）发起的请求。
@@ -75,7 +76,8 @@ export function parse<S extends ZodTypeAny>(schema: S, data: unknown): z.infer<S
  * ?page=999999&pageSize=500 会把两张单据表连同明细整表装进内存。
  * 真要遍历请用筛选或导出（导出接口本来就不受分页限制）。
  */
-export const MAX_PAGE_DEPTH = 10_000;
+/** 取值来自 shared/LIMITS，和界面文案、其它限额同一处定义（不在这里另立一份数字） */
+export const MAX_PAGE_DEPTH = LIMITS.pageDepth;
 
 /** 分页参数标准化 */
 export function pageParams(query: Record<string, unknown>) {

@@ -91,6 +91,8 @@ npm run db:migrate     # 已经包含 generate，见下
 - 库存派生视图的 queryKey 一律用 `stockKey('视图名', 参数)`（[web/src/queryKeys.ts](web/src/queryKeys.ts)）起头，**不要写 `queryKey: ['视图名']` 字面量**。
   刷新是按 `['stock']` 前缀整体失效，所以新页面用对了写法就自动被覆盖、不需要登记；用字面量数组就会落在前缀之外，又是一个"不报错、只让人以为数据丢了"的坑。
   这条有机械校验：`npm run test:querykey`（已并入 `npm run check`）。
+- 各类**上限数字只用 `src/shared/constants.ts` 的 `LIMITS`**（分页深度、一次可核对的 SN 数、盘点扫码条数、导出行数、下拉商品条数），界面文案里的"一次最多 N 台"也从它取。
+  不要再写 `const MAX_XXX = 500` —— 前后端各抄一份、改一处忘另一处，就是"界面放行、后端 400"。这条有机械校验（`npm run test:docs` 的一部分）。
 - 认机的表格必须有「配置」列，拼法只用 `src/shared/spec.ts` 的 `specLine()`。
 
 ## 四、自检命令

@@ -3,7 +3,7 @@ import { prisma } from '../db.js';
 import { pageParams, paged, parse, toDate } from '../lib/http.js';
 import { requirePermission } from '../lib/auth.js';
 import { lineSns } from '../services/orderSerials.js';
-import { INBOUND_TYPES, OUTBOUND_TYPES, ORDER_STATUS, SERIAL_STATUS } from '../../shared/constants.js';
+import { INBOUND_TYPES, LIMITS, OUTBOUND_TYPES, ORDER_STATUS, SERIAL_STATUS } from '../../shared/constants.js';
 import { handlerFromRemark, orderHandler } from '../../shared/remark.js';
 import { specLine } from '../../shared/spec.js';
 import { z } from 'zod';
@@ -35,7 +35,7 @@ const historySchema = z.object({
 type HistoryFilter = z.infer<typeof historySchema>;
 
 /** 导出时的上限，避免一次拉爆内存（正常情况下一年也就几千单） */
-const EXPORT_LIMIT = 20000;
+const EXPORT_LIMIT = LIMITS.exportRows;
 
 /**
  * type 支持两种写法：裸值 `SALE`，或带方向前缀 `OUT:SALE` / `IN:PURCHASE`。

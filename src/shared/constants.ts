@@ -290,3 +290,27 @@ export const PAGINATION = {
   defaultPageSize: 20,
   pageSizes: [20, 50, 100, 200],
 };
+
+/**
+ * 各类**上限**的唯一出处。
+ *
+ * 为什么收在这里：`500` 以前写着三份 —— 后端 `z.array().max(500)` 两处、前端
+ * `MAX_RESOLVE = 500` 一处；`20000` 写着两份（后端 `EXPORT_LIMIT`、前端 `EXPORT_MAX`）。
+ * 前后端各抄一份数字的后果和"各抄一份业务规则"完全一样：**改一处忘另一处，
+ * 就是界面放行、后端 400**（或者反过来：界面拦住了一批本来能过的请求）。
+ * 界面文案里的"一次最多 N 台"也从这里取，不再写死。
+ *
+ * 注意别和 `z.string().max(500)`（备注字数）混了 —— 那个 500 是文本长度，不是这批数字。
+ */
+export const LIMITS = {
+  /** 翻页深度上限：`?page=999999` 直接 400，要遍历请用筛选或导出 */
+  pageDepth: 10_000,
+  /** 一次核对/移动多少个序列号（扫码枪一批的上限） */
+  serialResolve: 500,
+  /** 盘点一次登记多少条扫码结果 */
+  stocktakeScan: 2000,
+  /** 导出接口的行数上限，超出时在响应头标记截断，不静默丢行 */
+  exportRows: 20_000,
+  /** /options 商品下拉条数上限，超限返回 productsTruncated=true 让界面明示 */
+  optionsProducts: 5000,
+} as const;

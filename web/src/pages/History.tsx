@@ -12,7 +12,7 @@ import type { ApiError } from '../api';
 import { specLine } from '@shared/spec';
 import { useAuth } from '../auth';
 import { refreshStockViews } from '../refresh';
-import { INBOUND_TYPES, OUTBOUND_TYPES, PAGINATION } from '@shared/constants';
+import { INBOUND_TYPES, LIMITS, OUTBOUND_TYPES, PAGINATION } from '@shared/constants';
 import type { Order, Paged } from '../types';
 import PageContainer from '../ui/PageContainer';
 import { useIsMobile } from '../hooks/useIsMobile';
@@ -20,7 +20,7 @@ import { EmptyCell, Money, OrderStatusTag, SnText } from '../ui/Bits';
 import { stockKey } from '../queryKeys';
 
 /** 后端导出接口的条数上限（超过只给最近的一部分） */
-const EXPORT_MAX = 20000;
+const EXPORT_MAX = LIMITS.exportRows;
 
 type MsgApi = ReturnType<typeof AntApp.useApp>['message'];
 
