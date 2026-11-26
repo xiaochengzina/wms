@@ -213,7 +213,13 @@ model SerialItem {
   @@index([productId, status])
   @@index([status])
   @@index([warehouseId])
-  @@index([sn])
+  // 库位查询与大屏都按 locationId 过滤/分组（`/stock/serials?locationId=`、按库位统计），
+  // 以前只有 warehouseId 索引，最大的一张表在这里走全扫。
+  @@index([locationId])
+  // 在库口径的查询到处都是（status + warehouseId 一起过滤），单独一条复合索引比两条单列更省
+  @@index([warehouseId, status])
+  // 注意：不再单独给 sn 建索引 —— 上面的 `sn String @unique` 已经让 SQLite 建了唯一索引，
+  // 重复一条 @@index([sn]) 只是白付写放大。
 }
 
 // ---------------------------------------------------------------- 库存流水（唯一真相）
@@ -266,7 +272,8 @@ model StockBalance {
   warehouse Warehouse @relation(fields: [warehouseId], references: [id])
 
   @@unique([productId, warehouseId])
-  @@index([productId])
+  // 不另建 @@index([productId])：复合唯一约束的最左前缀就是 productId，SQLite 用得上那条索引，
+  // 再加一条只是白付写放大
 }
 
 // ---------------------------------------------------------------- 入库单

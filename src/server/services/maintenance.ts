@@ -1,4 +1,7 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { prisma } from '../db.js';
+import { ROOT_DIR } from '../env.js';
 import { verifyBalances } from './stock.js';
 
 /**
@@ -7,6 +10,8 @@ import { verifyBalances } from './stock.js';
  *   1. 清理过期会话（不然 Session 表只增不减）
  *   2. WAL 检查点（把 -wal 文件合并回主库，防止它无限膨胀）
  *   3. 自动对账（用流水重算余额，和余额表比对）—— 数据完整性的"哨兵"
+ *   4. 审计日志按保留期清理（默认 730 天，`audit.retentionDays` 可改，0 = 永不删）
+ *   5. 运行日志体积提醒（文件被托盘持有，只能提醒运维在停服后归档）
  *
  * 结果存档在 AppSetting 的 system.lastHealth，「系统设置」页面直接可见。
  * 对账发现问题不会自动"修数据"（自动改账是危险操作），只做记录并提示人工处理。
@@ -20,6 +25,8 @@ export interface HealthReport {
   sessionsRemoved: number;
   walCheckpoint: string;
   verify: { ok: boolean; checked: number; issues: number };
+  /** 运行日志过大时的一句提醒，正常时没有这个字段 */
+  logWarn?: string;
   ms: number;
 }
 
@@ -61,6 +68,38 @@ export async function runMaintenance(reason: 'startup' | 'daily'): Promise<Healt
   } catch (err: any) {
     report.verify = { ok: false, checked: 0, issues: -1 };
     console.warn('[maintenance] 对账执行失败：', err?.message ?? err);
+  }
+
+  // 4. 审计日志保留期
+  // 以前 AuditLog 只进不出：每次出入库、每次登录失败都写一行，跑几年就成千万行，
+  // 而它唯一的用途是"最近出问题时查一下谁干的"。默认留 730 天（两年足够追溯任何一笔账），
+  // 天数可在 AppSetting 的 audit.retentionDays 里调，设 0 表示永不删。
+  try {
+    const setting = await prisma.appSetting.findUnique({ where: { key: 'audit.retentionDays' } });
+    const days = setting ? Number(setting.value) : 730;
+    if (Number.isFinite(days) && days > 0) {
+      const before = new Date(Date.now() - days * 86400000);
+      const del = await prisma.auditLog.deleteMany({ where: { at: { lt: before } } });
+      if (del.count > 0) console.log(`[maintenance] 清理 ${days} 天前的审计日志 ${del.count} 条`);
+    }
+  } catch (err: any) {
+    console.warn('[maintenance] 审计日志清理失败：', err?.message ?? err);
+  }
+
+  // 5. 运行日志体积提醒
+  // logs\server.log 是被托盘程序（父进程）重定向持有的，服务自己去删/改名在 Windows 上
+  // 会撞上文件占用；这里只做提醒，让运维在停服后自行归档。超过 64MB 提示一次。
+  try {
+    const logFile = path.join(ROOT_DIR, 'logs', 'server.log');
+    if (fs.existsSync(logFile)) {
+      const mb = fs.statSync(logFile).size / 1048576;
+      if (mb > 64) {
+        report.logWarn = `logs/server.log 已到 ${mb.toFixed(0)} MB，建议停止服务后归档或删除`;
+        console.warn(`[maintenance] ⚠️ ${report.logWarn}`);
+      }
+    }
+  } catch {
+    // 拿不到就不提醒，不影响其它维护项
   }
 
   report.ms = Date.now() - t0;

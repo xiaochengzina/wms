@@ -37,6 +37,21 @@ type HistoryFilter = z.infer<typeof historySchema>;
 /** 导出时的上限，避免一次拉爆内存（正常情况下一年也就几千单） */
 const EXPORT_LIMIT = 20000;
 
+/**
+ * type 支持两种写法：裸值 `SALE`，或带方向前缀 `OUT:SALE` / `IN:PURCHASE`。
+ *
+ * 前缀是给界面用的：TRANSFER 和 OTHER 在入库表和出库表里**同名**，
+ * 只按裸值筛会把两个方向一起带出来 —— 用户选「出库 · 其它」却看到一堆入库单，
+ * 而且前端下拉的 option value 会出现重复 key。裸值保持兼容（老链接、脚本照旧可用）。
+ */
+function splitType(raw?: string): { value: string; dir: 'ALL' | 'IN' | 'OUT' } {
+  const t = (raw ?? '').trim();
+  if (!t) return { value: '', dir: 'ALL' };
+  const m = t.match(/^(IN|OUT):(.+)$/);
+  if (m) return { value: m[2], dir: m[1] as 'IN' | 'OUT' };
+  return { value: t, dir: 'ALL' };
+}
+
 /** 把筛选条件翻译成 Prisma where（入库、出库两张表共用同一套结构） */
 function buildWhere(f: HistoryFilter) {
   const common: any = {};
@@ -59,8 +74,8 @@ function buildWhere(f: HistoryFilter) {
     }
   }
 
-  const type = (f.type ?? '').trim();
-  if (type && type !== 'ALL') common.type = type;
+  const type = splitType(f.type);
+  if (type.value && type.value !== 'ALL') common.type = type.value;
 
   const keyword = (f.q ?? '').trim();
   if (keyword) {
@@ -114,8 +129,10 @@ const include = {
 /** 拉取符合条件的记录（已合并、已按时间倒序） */
 async function fetchHistory(f: HistoryFilter, opts: { take: number; skip?: number }) {
   const where = buildWhere(f);
-  const wantIn = f.direction !== 'OUT';
-  const wantOut = f.direction !== 'IN';
+  // 类型带了方向前缀时，只查那一张表 —— 与 direction 取交集，两者都指定时以交集为准
+  const tdir = splitType(f.type).dir;
+  const wantIn = f.direction !== 'OUT' && tdir !== 'OUT';
+  const wantOut = f.direction !== 'IN' && tdir !== 'IN';
   const skip = opts.skip ?? 0;
   const take = opts.take;
 

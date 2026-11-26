@@ -178,6 +178,9 @@ export default async function stocktakeRoutes(app: FastifyInstance) {
     const body = parse(z.object({ sns: z.union([z.array(z.string()), z.string()]) }), req.body);
     const sns = parseSnList(body.sns);
     if (sns.length === 0) throw badRequest('没有识别到序列号');
+    // 一次粘几万条是会把事务拖死的（原来逐条 update + 逐条 create，两条循环各一次往返）。
+    // 上限给到 2000：扫码枪一次扫一整架也够用，超了就分批。
+    if (sns.length > 2000) throw badRequest(`一次最多登记 2000 条，当前 ${sns.length} 条，请分批`);
 
     const st = await prisma.stocktake.findUnique({ where: { id } });
     if (!st) throw notFound('盘点单不存在');
@@ -188,15 +191,13 @@ export default async function stocktakeRoutes(app: FastifyInstance) {
       const existing = await tx.stocktakeItem.findMany({ where: { stocktakeId: id, sn: { in: sns } } });
       const bySn = new Map(existing.map((i) => [i.sn, i]));
 
-      // 已有的：标记扫到时间
-      let updated = 0;
-      for (const sn of sns) {
-        const item = bySn.get(sn);
-        if (item && !item.scannedAt) {
-          await tx.stocktakeItem.update({ where: { id: item.id }, data: { scannedAt: now } });
-          updated += 1;
-        }
-      }
+      // 已有的：一条 updateMany 批量标记（原来是 for 循环逐条 update，
+      // 既是 N 次数据库往返，也不是原子操作）
+      const mark = await tx.stocktakeItem.updateMany({
+        where: { stocktakeId: id, sn: { in: sns }, scannedAt: null },
+        data: { scannedAt: now },
+      });
+      const updated = mark.count;
 
       // 快照里没有的：查一下系统里是不是真有这台，附带型号方便判断
       const missingSns = sns.filter((sn) => !bySn.has(sn));
@@ -207,26 +208,37 @@ export default async function stocktakeRoutes(app: FastifyInstance) {
           include: { product: { select: { id: true, name: true } } },
         });
         const serialBySn = new Map(serials.map((s) => [s.sn, s]));
-        for (const sn of missingSns) {
-          const s = serialBySn.get(sn);
-          await tx.stocktakeItem.create({
-            data: {
+        const created = await tx.stocktakeItem.createMany({
+          data: missingSns.map((sn) => {
+            const s = serialBySn.get(sn);
+            return {
               stocktakeId: id,
               sn,
               expected: false,
               scannedAt: now,
               productId: s?.productId ?? null,
               productName: s?.product?.name ?? null,
-            },
-          });
-          added += 1;
-        }
+            };
+          }),
+          // 注：SQLite 的 createMany 不支持 skipDuplicates（Prisma 类型里就是 never），
+          // 并发重复提交会撞 (stocktakeId, sn) 唯一约束报 409 —— 与原来逐条 create 的行为一致。
+        });
+        added = created.count;
       }
 
       const items = await tx.stocktakeItem.findMany({ where: { stocktakeId: id }, select: { expected: true, scannedAt: true } });
       const stat = summarize(items);
       await tx.stocktake.update({ where: { id }, data: { scannedCount: stat.scanned } });
       return { updated, added, stat };
+    });
+
+    // 盘点扫码以前是这个模块里唯一不写审计的写接口 ——
+    // "谁在什么时候盘了哪几台"查不到，而盘点对账争议恰恰最需要这条。
+    await writeAudit(req, {
+      action: 'STOCKTAKE_SCAN',
+      targetType: 'Stocktake',
+      targetId: id,
+      detail: { code: st.code, submitted: sns.length, updated: result.updated, added: result.added },
     });
 
     return result;

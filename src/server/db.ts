@@ -7,10 +7,22 @@ export const prisma = new PrismaClient({
 let initialized = false;
 
 /**
- * 数据库级调优（每次启动执行一次）：
- * - WAL   : 允许"读不阻塞写"，多人同时查库存时不卡
- * - busy_timeout : 写锁冲突时最多等 5 秒再报错，避免局域网并发时偶发 SQLITE_BUSY
- * - foreign_keys : SQLite 默认关闭外键，必须显式打开，否则级联删除失效
+ * 数据库级调优（每次启动执行一次）。
+ *
+ * - WAL          : 允许"读不阻塞写"，多人同时查库存时不卡。这是**写进库文件头**的持久设置，
+ *                  一次设定后所有连接都是 WAL，不需要每条连接重设。
+ * - busy_timeout : 写锁冲突时最多等 5 秒再报错，避免局域网并发时偶发 SQLITE_BUSY。
+ * - foreign_keys : SQLite 默认关闭外键，必须显式打开，否则级联删除失效。
+ *
+ * 后两条 Prisma 的 SQLite 连接器本来就会在**每条连接建立时**默认设成
+ * `foreign_keys=1 / busy_timeout=5000`（实测并发 8 条连接全部为 1），这里显式写出来是为了
+ * 让意图留在代码里，而不是依赖某个版本的默认值。
+ *
+ * 原来还有一行 `PRAGMA synchronous=NORMAL`，已去掉：PRAGMA 是连接级的，它只在初始化那条
+ * 连接上生效，其余连接仍是 FULL —— 等于一个"看起来全局生效其实只影响一条连接"的开关。
+ * 想全局设 synchronous 得走连接串，但实测 Prisma 的 SQLite URL 不认 `synchronous` 参数
+ * （`?synchronous=1` 之后读回来仍是 2）。本系统写入量是"一个仓库每天几十笔"，
+ * FULL 的额外 fsync 完全无感，而 FULL 才是"优雅关闭 + WAL 检查点"这套断电叙事该有的持久度。
  */
 export async function initDatabase(): Promise<void> {
   if (initialized) return;
@@ -19,6 +31,5 @@ export async function initDatabase(): Promise<void> {
   await prisma.$queryRawUnsafe('PRAGMA journal_mode=WAL;');
   await prisma.$queryRawUnsafe('PRAGMA busy_timeout=5000;');
   await prisma.$queryRawUnsafe('PRAGMA foreign_keys=ON;');
-  await prisma.$queryRawUnsafe('PRAGMA synchronous=NORMAL;');
   initialized = true;
 }

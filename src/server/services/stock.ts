@@ -116,6 +116,16 @@ async function confirmInboundTx(tx: any, orderId: string, ctx: OpCtx) {
   }
   if (order.lines.length === 0) throw badRequest('单据没有明细行，无法确认');
 
+  // 并发双击防线：**原子地**把单据从 DRAFT 抢过来，只有真正改到那一行的请求才继续做。
+  // 上面的 findUnique + 状态判断是 find-then-update，两个并发请求会同时通过检查。
+  // 现在没出事只是因为 Prisma 用单连接把请求串行了 —— 换库或加大连接数就静默失效，
+  // 而失效的表现是"同一单确认两次、库存翻倍"，两条流水各自都合法，对账查不出来。
+  const claim = await tx.inboundOrder.updateMany({
+    where: { id: orderId, status: 'DRAFT' },
+    data: { status: 'CONFIRMED' },
+  });
+  if (claim.count !== 1) throw conflict('单据当前不是草稿状态，不能重复确认');
+
   const meta = INBOUND_TYPES[order.type];
   if (!meta) throw badRequest(`未知的入库类型：${order.type}`);
 
@@ -291,6 +301,16 @@ async function cancelInboundTx(tx: any, orderId: string, ctx: OpCtx) {
   if (!order) throw notFound('入库单不存在');
   if (order.status === 'CANCELLED') throw conflict('单据已作废，无需重复操作');
 
+  // 并发双击防线：原子地把单据置为 CANCELLED，抢不到的那次直接失败。
+  // 必须抢在冲销之前 —— 同一张单被并发撤销两次会写两批反向流水，余额被多扣一倍，
+  // 而这两批流水各自都合法，对账（不变量 A/C）都查不出来。
+  // 中途任何校验失败，本事务回滚，状态一起退回原样。
+  const claim = await tx.inboundOrder.updateMany({
+    where: { id: orderId, status: { not: 'CANCELLED' } },
+    data: { status: 'CANCELLED', cancelledAt: new Date(), operatorId: ctx.userId },
+  });
+  if (claim.count !== 1) throw conflict('单据已作废，无需重复操作');
+
   // 草稿直接作废，不涉及库存
   if (order.status === 'DRAFT') {
     return tx.inboundOrder.update({
@@ -445,8 +465,11 @@ async function cancelInboundTx(tx: any, orderId: string, ctx: OpCtx) {
 //  出库
 // ============================================================================
 
-export async function confirmOutboundOrder(orderId: string, ctx: OpCtx) {
-  return prisma.$transaction(async (tx) => {
+export async function confirmOutboundOrder(orderId: string, ctx: OpCtx, executor?: any) {
+  // executor 传入既有事务时，"建草稿 + 确认"原子完成 —— 与 confirmInboundOrder 同一条路子。
+  // 出库页原来是两次 HTTP 调用（POST /outbound 再 POST /:id/confirm），
+  // 后一步失败就留下一张孤儿草稿：机器没动、单据却挂着，界面上还看不见。
+  const body = async (tx: any): Promise<any> => {
     const order = await tx.outboundOrder.findUnique({
       where: { id: orderId },
       include: { lines: { include: { product: true } } },
@@ -456,6 +479,13 @@ export async function confirmOutboundOrder(orderId: string, ctx: OpCtx) {
       throw conflict(`单据当前为「${orderStatusLabel(order.status)}」状态，只有草稿才能确认`);
     }
     if (order.lines.length === 0) throw badRequest('单据没有明细行，无法确认');
+
+    // 与入库确认同一道防线：原子抢占草稿状态，不靠"读到的状态是 DRAFT"。
+    const claim = await tx.outboundOrder.updateMany({
+      where: { id: orderId, status: 'DRAFT' },
+      data: { status: 'CONFIRMED' },
+    });
+    if (claim.count !== 1) throw conflict('单据当前不是草稿状态，不能重复确认');
 
     const meta = OUTBOUND_TYPES[order.type];
     if (!meta) throw badRequest(`未知的出库类型：${order.type}`);
@@ -593,7 +623,10 @@ export async function confirmOutboundOrder(orderId: string, ctx: OpCtx) {
         totalAmountCents: totalAmount,
       },
     });
-  }, TX_OPTIONS);
+  };
+
+  if (executor) return body(executor);
+  return prisma.$transaction(body, TX_OPTIONS);
 }
 
 export async function cancelOutboundOrder(orderId: string, ctx: OpCtx) {
@@ -601,6 +634,17 @@ export async function cancelOutboundOrder(orderId: string, ctx: OpCtx) {
     const order = await tx.outboundOrder.findUnique({ where: { id: orderId } });
     if (!order) throw notFound('出库单不存在');
     if (order.status === 'CANCELLED') throw conflict('单据已作废，无需重复操作');
+
+    // 并发双击防线：原子地把单据置为 CANCELLED，抢不到的那次直接失败。
+    // 必须抢在冲销之前 —— 同一张单被并发撤销两次会写两批反向流水，余额被多扣一倍，
+    // 而这两批流水各自都合法，对账（不变量 A/C）都查不出来。
+    // 中途任何校验失败，本事务回滚，状态一起退回原样。
+    // 注意是 outboundOrder：这一段的守卫文本与入库撤销完全相同，改动时极易串台。
+    const claim = await tx.outboundOrder.updateMany({
+      where: { id: orderId, status: { not: 'CANCELLED' } },
+      data: { status: 'CANCELLED', cancelledAt: new Date(), operatorId: ctx.userId },
+    });
+    if (claim.count !== 1) throw conflict('单据已作废，无需重复操作');
 
     if (order.status === 'DRAFT') {
       return tx.outboundOrder.update({

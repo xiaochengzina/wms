@@ -22,6 +22,7 @@ import stocktakeRoutes from './routes/stocktakes.js';
 import systemRoutes from './routes/system.js';
 import { startBackupScheduler } from './services/backup.js';
 import { startMaintenance } from './services/maintenance.js';
+import { checkSchemaDrift, driftMessage } from './services/schema-check.js';
 import { ensureCertificate } from './services/https.js';
 import { syncAutostart } from './services/autostart.js';
 import { APP_VERSION } from './version.js';
@@ -280,7 +281,17 @@ async function selfCheck(): Promise<string[]> {
     throw new Error(`数据库不可写（${config.dbFile}）：${err?.message ?? err}。请检查文件权限，或是否被其它程序占用。`);
   }
 
-  // 2. 磁盘剩余空间（Node 20.12+ 提供 statfs）
+  // 2. 结构是否落后于代码：发版只覆盖程序、不动数据库，字段变更会让第一次写入直接
+  //    "no such column"，而绿色包用户没有命令行、看到的是一个打不开的界面。
+  //    这里在启动阶段就说清楚缺哪一列、下一步跑什么。
+  try {
+    const drift = await checkSchemaDrift();
+    if (!drift.ok) warnings.push(driftMessage(drift));
+  } catch (err: any) {
+    warnings.push(`结构自检未能完成（${err?.message ?? err}）—— 不影响启动，但请手工确认库结构`);
+  }
+
+  // 3. 磁盘剩余空间（Node 20.12+ 提供 statfs）
   try {
     if (typeof (fs as any).statfsSync === 'function') {
       const st: any = (fs as any).statfsSync(path.dirname(config.dbFile));

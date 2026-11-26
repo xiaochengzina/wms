@@ -25,6 +25,24 @@ const loginFailures = new Map<string, { count: number; until: number }>();
 const MAX_FAILURES = 10;
 const LOCK_MS = 5 * 60 * 1000;
 
+/**
+ * 防爆破用的假散列：用户名不存在时也要花同样的时间，
+ * 否则"用户名不存在"分支直接跳过 scrypt，响应快一截 —— 局域网内也能靠耗时枚举出有效用户名。
+ * 用一个固定 salt 的常量串即可，它的结果永远不会被当成密码通过。
+ */
+const DUMMY_HASH = hashPassword('__wms_nonexistent_user__');
+
+/**
+ * 清理过期的失败计数。
+ * 原来只在"该 IP 登录成功"时 delete，于是每个失败过的 IP 都永久留在 Map 里：
+ * 长跑的服务 + 扫描类客户端会让它只增不减。
+ */
+function pruneLoginFailures(now: number) {
+  for (const [ip, entry] of loginFailures) {
+    if (entry.until <= now) loginFailures.delete(ip);
+  }
+}
+
 export default async function authRoutes(app: FastifyInstance) {
   app.post('/login', async (req, reply) => {
     const body = parse(loginSchema, req.body);
@@ -36,12 +54,17 @@ export default async function authRoutes(app: FastifyInstance) {
     }
 
     const user = await prisma.user.findUnique({ where: { username: body.username } });
-    const ok = user && user.active && verifyPassword(body.password, user.passwordHash);
+    // 用户名不存在时也走一次真实散列比较（拿固定假散列，结果必假）：
+    // 原来的 `user && verifyPassword(...)` 会在缺用户时短路跳过 scrypt，
+    // 两条路径耗时差一截，靠响应时间就能枚举出哪些用户名是有效的。
+    const ok = verifyPassword(body.password, user?.passwordHash ?? DUMMY_HASH) && !!user?.active;
 
     if (!ok) {
+      const now = Date.now();
+      pruneLoginFailures(now);
       const entry = loginFailures.get(ip) ?? { count: 0, until: 0 };
       entry.count += 1;
-      entry.until = Date.now() + LOCK_MS;
+      entry.until = now + LOCK_MS;
       loginFailures.set(ip, entry);
       // 直接传 req：失败路径上 req.user 本来就是 undefined（requireLogin 没跑），
       // 别用 { ...req } 去"清除" —— 展开会丢掉 req.ip 这类原型 getter，审计 IP 会变 null

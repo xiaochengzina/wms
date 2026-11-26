@@ -25,6 +25,8 @@ const orderSchema = z.object({
   refNo: z.string().trim().max(60).optional().nullable(),
   remark: z.string().trim().max(500).optional().nullable(),
   lines: z.array(lineSchema).min(1, '至少需要一行明细'),
+  /** 仅 POST 生效：建单与确认同一个事务完成，避免留下孤儿草稿 */
+  confirm: z.boolean().optional(),
 });
 
 function normalizeLines(lines: z.infer<typeof lineSchema>[], type: string) {
@@ -171,7 +173,7 @@ export default async function outboundRoutes(app: FastifyInstance) {
 
     const order = await prisma.$transaction(async (tx) => {
       const orderNo = await nextOrderNo(tx as any, 'CK');
-      return tx.outboundOrder.create({
+      const created = await tx.outboundOrder.create({
         data: {
           orderNo,
           type: body.type,
@@ -190,6 +192,15 @@ export default async function outboundRoutes(app: FastifyInstance) {
         },
         include: { lines: true },
       });
+
+      // confirm=true：建单与确认放进同一个事务，中途失败整体回滚。
+      // 原来出库页要分两次调用（POST /outbound 再 POST /:id/confirm），
+      // 后一步失败就留下一张"机器没动、单据却挂着"的孤儿草稿，界面上还看不见。
+      if (body.confirm) {
+        await confirmOutboundOrder(created.id, { userId: user.id, username: user.username }, tx);
+        return tx.outboundOrder.findUniqueOrThrow({ where: { id: created.id }, include: { lines: true } });
+      }
+      return created;
     });
 
     await writeAudit(req, { action: 'OUTBOUND_CREATE', targetType: 'OutboundOrder', targetId: order.id, detail: { orderNo: order.orderNo, totalQty } });

@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { PrismaClient } from '@prisma/client';
 import { prisma } from '../db.js';
 import { ROOT_DIR } from '../env.js';
 
@@ -14,6 +15,29 @@ import { ROOT_DIR } from '../env.js';
 
 export const BACKUP_DIR = path.join(ROOT_DIR, 'backups');
 const FILE_PATTERN = /^wms-\d{8}-\d{6}\.db$/;
+
+/**
+ * 快照写完立刻验一遍。
+ *
+ * 备份的唯一价值是"出事那天打得开"，而坏快照平时看不出任何问题 ——
+ * 只 stat 一下文件大小，等于把"备份成功"当成了一句自我安慰。
+ * quick_check 比 integrity_check 快（不逐一校验索引 B 树），对这个量级是毫秒级。
+ * 验不过就删掉这份快照并报错：宁可让运维看到"备份失败"，也不能留一份假的安心。
+ */
+async function verifySnapshot(file: string): Promise<void> {
+  const probe = new PrismaClient({
+    datasources: { db: { url: `file:${file.replace(/\\/g, '/')}` } },
+  });
+  try {
+    const rows: any[] = await probe.$queryRawUnsafe('PRAGMA quick_check;');
+    const verdict = String(Object.values(rows[0] ?? {})[0] ?? '');
+    if (verdict !== 'ok') {
+      throw new Error(`备份快照自检未通过：${verdict.slice(0, 300)}`);
+    }
+  } finally {
+    await probe.$disconnect().catch(() => undefined);
+  }
+}
 
 const KEY = {
   enabled: 'backup.enabled',
@@ -108,6 +132,14 @@ export async function createBackup(reason: 'manual' | 'auto' = 'manual') {
 
   // VACUUM INTO 生成的是事务一致的快照，服务运行中调用也安全
   await prisma.$executeRawUnsafe(`VACUUM INTO '${target.replace(/\\/g, '/')}'`);
+
+  try {
+    await verifySnapshot(target);
+  } catch (err) {
+    // 验不过的快照留着只会占保留名额、还会被误当成"最近备份成功"
+    fs.rmSync(target, { force: true });
+    throw err;
+  }
 
   const size = fs.statSync(target).size;
   await writeSetting(KEY.lastRun, now.toISOString());

@@ -18,8 +18,14 @@ if (fs.existsSync(envFile)) {
     for (const [k, v] of Object.entries(process.env)) if (v !== undefined) injected[k] = v;
     process.loadEnvFile(envFile);
     for (const [k, v] of Object.entries(injected)) process.env[k] = v;
-  } catch {
-    // 忽略：环境变量可能已由外部注入
+  } catch (err: any) {
+    // 静默吞掉是最坏的处理：一个写坏的 .env 会让人以为 PORT/HTTPS 改了没生效。
+    // Node < 20.12 没有 loadEnvFile，这种情况不提；其余一律说出来。
+    if (typeof (process as any).loadEnvFile !== 'function') {
+      console.warn(`当前 Node ${process.version} 不支持 process.loadEnvFile（需 >= 20.12），.env 未被读取。`);
+    } else {
+      console.warn(`读取 .env 失败（${envFile}）：${err?.message ?? err} —— 其中的配置不会生效。`);
+    }
   }
 }
 

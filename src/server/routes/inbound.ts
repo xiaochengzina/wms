@@ -307,6 +307,102 @@ export default async function inboundRoutes(app: FastifyInstance) {
     };
   });
 
+  /**
+   * 退货入库（客户把已售出的机器退回来）。
+   *
+   * 这条路以前在界面上完全不存在：采购入库会因"SN 已存在"拒绝、借出归还要求状态是借出、
+   * 维修返库要求状态是维修中，一台 SOLD 的机器**没有任何入口能收回库**，只能去改数据库。
+   * 明细行的 productId 由 SN 反查，不需要操作员知道型号内部编码。
+   */
+  app.post('/return', { preHandler: requirePermission('inbound:write') }, async (req) => {
+    const user = currentUser(req);
+    const body = parse(
+      z.object({
+        sn: z.string().min(1, '请扫描或输入序列号'),
+        warehouseId: z.string().min(1, '请选择仓库'),
+        locationId: z.string().optional().nullable(),
+        /** 退回价格：留空沿用这台机器当初的入库成本 */
+        priceYuan: z.number().min(0).max(1_000_000).optional().nullable(),
+        handler: z.string().trim().max(60).optional().nullable(),
+        remark: z.string().trim().max(500).optional().nullable(),
+      }),
+      req.body,
+    );
+
+    const sns = parseSnList(body.sn);
+    if (sns.length !== 1) throw badRequest('退货入库一次只处理一台，请只填一个序列号');
+    const sn = sns[0];
+
+    const serial = await prisma.serialItem.findUnique({
+      where: { sn },
+      include: { product: { select: { id: true, name: true, sku: true } } },
+    });
+    if (!serial) {
+      throw notFound(`序列号 ${sn} 不在系统里 —— 新机器请走「采购入库」`);
+    }
+
+    const costCents = body.priceYuan != null ? Math.round(body.priceYuan * 100) : serial.costCents;
+
+    const order = await prisma.$transaction(
+      async (tx) => {
+        const orderNo = await nextOrderNo(tx as any, 'RK');
+        const draft = await tx.inboundOrder.create({
+          data: {
+            orderNo,
+            type: 'RETURN',
+            status: 'DRAFT',
+            warehouseId: body.warehouseId,
+            locationId: body.locationId || null,
+            bizDate: new Date(),
+            remark: body.remark || null,
+            extra: JSON.stringify({ source: 'return-ui', handler: body.handler || null }),
+            operatorId: user.id,
+            totalQty: 1,
+            totalAmountCents: costCents,
+            lines: {
+              create: [
+                {
+                  productId: serial.productId,
+                  qty: 1,
+                  unitCostCents: costCents,
+                  snList: JSON.stringify([sn]),
+                  remark: body.remark || null,
+                },
+              ],
+            },
+          },
+        });
+        // 建单 + 确认同一个事务：确认失败（状态不是已售等）整体回滚，不留孤儿草稿
+        await confirmInboundOrder(draft.id, { userId: user.id, username: user.username }, tx);
+        return tx.inboundOrder.findUniqueOrThrow({
+          where: { id: draft.id },
+          include: { lines: true },
+        });
+      },
+      TX_OPTIONS,
+    );
+
+    const location = order.locationId
+      ? await prisma.location.findUnique({ where: { id: order.locationId }, select: { code: true, name: true } })
+      : null;
+
+    await writeAudit(req, {
+      action: 'INBOUND_RETURN',
+      targetType: 'InboundOrder',
+      targetId: order.id,
+      detail: { orderNo: order.orderNo, sn, fromStatus: serial.status },
+    });
+
+    return {
+      orderNo: order.orderNo,
+      sn,
+      model: serial.product.name,
+      product: serial.product,
+      location,
+      costCents,
+    };
+  });
+
   app.put('/:id', { preHandler: requirePermission('inbound:write') }, async (req) => {
     const { id } = req.params as { id: string };
     const body = parse(orderSchema, req.body);
