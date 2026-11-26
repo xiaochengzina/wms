@@ -12,6 +12,7 @@
 |---|---|
 | `src/server/routes/**`、`src/shared/**`（新增/改名/删端点、改参数、改返回字段、改权限） | `docs/接口清单.md` 对应条目 |
 | 模块结构、库存引擎口径、数据模型、状态机、权限表、部署方式 | `docs/架构.md` |
+| `prisma/schema.prisma`（任何结构变更） | 必须**同时生成迁移**并更新 `docs/架构.md` 的数据模型节，见下方「结构变更的正确姿势」 |
 | 用户可见的功能、界面、操作步骤、运维方式 | `README.md` |
 | 任何有行为意义的改动 | `CHANGELOG.md` 对应版本条目 |
 
@@ -25,6 +26,27 @@ npm run test:docs      # 已并入 npm run check
 
 1. **覆盖率** —— 代码里注册的每个端点都必须在 `docs/接口清单.md` 里出现；文档里也不能残留代码中已删除的端点。历史事故：`/stock/loans` 早已改名 `/loans` 而文档没跟着改，托盘依赖的 `/system/shutdown`、`/system/backups/run-local`、`/system/health-report` 三个端点从来没进过文档。
 2. **同步性** —— 相对基线（默认 `origin/main`）改动落在 `src/server/**` 或 `src/shared/**` 却没有任何 `docs/**` 或 `README.md` 一起变，直接失败。
+
+### 结构变更的正确姿势（踩过一次，别再踩）
+
+改 `prisma/schema.prisma` 之后**只做 `db push` 是不够的**——必须留下迁移，并且重新生成客户端：
+
+```bash
+npm run prisma -- migrate dev --name 描述这次改了什么   # 开发期：生成 SQL + 应用 + 生成 client
+# 或者手工生成后走正规流程：
+npm run prisma -- migrate diff --from-url "file:.../data/wms.db" --to-schema-datamodel prisma/schema.prisma --script
+npm run db:migrate     # 已经包含 generate，见下
+```
+
+**为什么 `db:migrate` 后面必须跟 `prisma generate`**：`migrate deploy` **不会**重新生成 Client。
+2026-11-26 实际撞过一次：删掉几个没人用的 `extra` 列、迁移应用成功，但 Client 还按旧 schema 查询，
+于是每个接口都返回 `P2022: The column main.Product.extra does not exist` —— **整套系统 500，
+而模糊测试报的是"覆盖：出库 0 次"**（因为所有请求都失败了）。现在 `db:migrate` 已经串上 generate。
+
+**加列/删列以外的东西更要写迁移**：`db push` 是"把库算成和 schema 一致"，它可能选择
+建新表再搬数据这种你没预料的做法；迁移是"执行你写好的 SQL"，可 review、可回看、可带数据回填。
+
+老库第一次用迁移前，先 `npm run db:baseline`（只补迁移历史，不动业务数据）。
 
 ### 特例：循环里动态注册的端点
 
@@ -60,7 +82,7 @@ npm run test:docs      # 已并入 npm run check
 ## 四、自检命令
 
 ```bash
-npm run check          # 类型检查 + 解析 41 项 + 完整性模糊测试 + 接口回归 177 项 + 文档漂移
+npm run check          # 类型检查 + 解析 41 项 + 完整性模糊测试 + 接口回归 178 项 + 文档漂移
 npm run test:mobile    # 390×844 逐页查横向溢出（覆盖全部 14 页）
 npm run test:ui        # 桌面端全流程 + 截图
 ```

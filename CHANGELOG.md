@@ -288,6 +288,52 @@
 **核实后确认无需处理**：`docs/images/*.png` 里的客户名与序列号都来自 `prisma/seed.ts` 演示数据，
 已逐张核对并把结论写进 AGENTS.md。
 
+### 第五批：既然没上线，就把底子做正
+
+前提：系统尚未上线、库里全是测试数据、已授权破坏性变更。所以这一批不再为兼容部署绕路。
+
+**结构变更正式走迁移**
+
+- 线上开发库已基线化（`db:baseline`），`migrate status` 报 "up to date"。
+- 新增迁移 `20261126160000_drop_unused_extra_columns`：删掉 `Product` / `SerialItem` /
+  `InboundLine` / `OutboundLine` 上四个**全项目零读写**的 `extra` 占位列。
+  单据表（`InboundOrder` / `OutboundOrder`）的 `extra` 保留 —— 它真的在用
+  （`handler`、`source`、`targetWarehouseId`）。schema 顶部新增第 6 条约定：
+  档案要加字段就加列写迁移，别往 JSON 里塞。
+- 迁移是 Prisma 标准的 SQLite 重建表写法（建新表→拷列→删旧→改名→重建索引）。
+  执行前后逐表对过行数：Product 32 / SerialItem 67 / InboundLine 113 / OutboundLine 75 /
+  StockLedger 310 / InboundOrder 385 / OutboundOrder 184 / AuditLog 2175，一字不差。
+
+**过程中撞到的两个真问题，都已修 + 写进文档**
+
+- **`migrate deploy` 不重新生成 Prisma Client**。迁移应用成功、Client 仍按旧 schema 查询，
+  于是整套系统每个接口 500（`P2022: column main.Product.extra does not exist`）。
+  最讽刺的是模糊测试报出来的形式：「覆盖：出库 0 次」——所有请求都失败了，
+  而我上一轮刚加的覆盖面断言把它抓住了。`db:migrate` 现在串上 `generate`。
+- **优雅关闭可以卡住不退出**。实测那次：检查点已做完、端口已不再监听，进程却停在
+  `$disconnect()` 上，数据库一直被占着 → 后续 `migrate` 撞 `database is locked`，
+  而托盘显示"已停止"，两件事看起来毫无关系。`shutdown()` 加 8 秒看门狗强制退出
+  （检查点完成后，保住的是"进程一定退出"，不是"断开一定干净"）。
+
+**删掉死概念**
+
+- `INBOUND_TYPES.TRANSFER`（调拨入库）整个移除：它既没有创建入口也没有确认路径
+  （`RETURN_INBOUND_STATUS` 里没有它），以前建出来就是一张确认不了的死单。
+  `INBOUND_BIZ_TYPE.TRANSFER = 'TRANSFER_IN'` **保留**并加注释说明：那不是入库单据类型，
+  而是「调拨出库」那张单写的第二条腿（转入腿）的流水 bizType。
+  两处都写了"要恢复它请先回答什么问题"，免得下次又半加不加。
+
+**测试自身的环境依赖又清掉一处**
+
+- 接口回归里"作废盘点单"这一项偶尔假失败：第二张盘点单还建在 `locs[0]`，
+  那个库位常被本段前面的出入库/移位掏空 → 建单 400 → `id` 是 undefined →
+  cancel 打到 `/stocktakes/undefined` 变 404 → 报一条不带信息的失败。
+  改成复用"在库最多的库位"，并补一条"建第二张盘点单"的前置断言，让失败说得清。
+  回归 177 → 178 项。
+
+**自检结果**：`check` 全绿（41 / 八条不变量 / 178 / 文档 83 对 83）、
+`test:ui` 22 张无错、`test:mobile` 14 页无溢出。
+
 ### 已知缺口（本轮之后仍然存在的）
 
 到这里，四路审查列出的问题只剩这些：
