@@ -107,7 +107,7 @@ await step('screen-locate', async () => {
     return d.items?.[0]?.sn ?? '';
   });
   if (!sn) throw new Error('没有可用的在库序列号');
-  await page.getByPlaceholder('扫码或输入序列号').fill(sn);
+  await page.getByPlaceholder('输入序列号').fill(sn);
   await page.keyboard.press('Enter');
   await page.getByText('这台机器在库位').waitFor({ timeout: 10000 });
   await page.waitForTimeout(500);
@@ -193,6 +193,8 @@ if (!READONLY) await step('outbound-submit', async () => {
   await shot('08-outbound-resolved');
 
   await page.getByRole('button', { name: '确认出库' }).click();
+  // 新版规范：提交前 modal.confirm 二次确认
+  await page.locator('.ant-modal-confirm .ant-btn-primary').click();
   await page.getByText(/完成，共 \d+ 台/).first().waitFor({ timeout: 15000 });
   await page.waitForTimeout(600);
   await shot('09-outbound-success');
@@ -237,7 +239,15 @@ await step('locations', async () => {
 });
 
 await step('location-move', async () => {
-  await page.locator('.ant-table-row').first().locator('.ant-checkbox-input').check();
+  // 历次自检会把机器移走，动态找一个有在库机器的库位
+  const locCode = await page.evaluate(async () => {
+    const sc = await (await fetch('/api/stock/screen')).json();
+    return (sc.locations ?? []).find((l) => l.qty > 0)?.code ?? '';
+  });
+  if (!locCode) throw new Error('没有有机器的库位');
+  await page.getByText(locCode, { exact: true }).first().click();
+  await page.waitForTimeout(500);
+  await page.locator('.ant-table-row').first().locator('input[type="checkbox"]').check();
   await page.getByRole('button', { name: /移动 1 台/ }).click();
   await page.waitForTimeout(400);
 
@@ -248,7 +258,7 @@ await step('location-move', async () => {
     return;
   }
 
-  await page.locator('.ant-modal-content .ant-select-selector').click();
+  await page.locator('.ant-modal-container .ant-select-content').click();
   await page.locator('.ant-select-item-option').first().click();
   await shot('12-location-move');
   await page.getByRole('button', { name: '确定移动' }).click();
@@ -275,7 +285,7 @@ if (READONLY) await step('location-delete', async () => {
 
   await page.getByText(emptyLoc.code, { exact: true }).first().click();
   await page.waitForTimeout(500);
-  await page.getByRole('button', { name: '删除库位' }).click();
+  await page.getByRole('button', { name: /删除/ }).first().click();
   await page.waitForTimeout(700);
   await shot('12c-location-delete');
   await page.keyboard.press('Escape');
@@ -287,18 +297,18 @@ if (READONLY) await step('location-delete', async () => {
 // 写模式：通过界面新建一个库位，再删掉，验证整条链路
 const LOC_CODE = `T${stamp.slice(-4)}`;
 if (!READONLY) await step('location-crud', async () => {
-  await page.getByRole('button', { name: '新建库位' }).click();
+  await page.getByRole('button', { name: '新增库位' }).click();
   await page.waitForTimeout(500);
-  const inputs = page.locator('.ant-modal-content input');
+  const inputs = page.locator('.ant-modal-container input');
   await inputs.nth(0).fill(LOC_CODE);
   await inputs.nth(1).fill('自检临时库位');
   await page.getByRole('button', { name: '创 建' }).click();
-  await page.getByText('库位已创建').first().waitFor({ timeout: 10000 });
+  await page.getByText(/库位 \S+ 已创建/).first().waitFor({ timeout: 10000 });
   await page.waitForTimeout(800);
 
   await page.getByText(LOC_CODE, { exact: true }).first().click();
   await page.waitForTimeout(500);
-  await page.getByRole('button', { name: '删除库位' }).click();
+  await page.getByRole('button', { name: /删除/ }).first().click();
   await page.waitForTimeout(400);
   await page.getByRole('button', { name: '确定删除' }).click();
   await page.getByText(/已删除库位/).first().waitFor({ timeout: 10000 });
@@ -332,7 +342,7 @@ await step('loans', async () => {
 // ---------------------------------------------------------------- 盘点
 await step('stocktake', async () => {
   await page.locator('.ant-menu-item', { hasText: '盘点' }).first().click();
-  await page.getByText('只做对比，不改库存').waitFor({ timeout: 15000 });
+  await page.getByText('不改库存').waitFor({ timeout: 15000 });
   await page.waitForTimeout(700);
 
   if (READONLY) {
@@ -343,9 +353,9 @@ await step('stocktake', async () => {
   // 真建一张盘点单：A-01-01 这个库位
   await page.getByRole('button', { name: '新建盘点' }).click();
   await page.waitForTimeout(500);
-  await page.locator('.ant-modal-content .ant-select-selector').nth(0).click();
+  await page.locator('.ant-modal-container .ant-select-content').nth(0).click();
   await page.locator('.ant-select-item-option').first().click();
-  await page.locator('.ant-modal-content .ant-select-selector').nth(1).click();
+  await page.locator('.ant-modal-container .ant-select-content').nth(1).click();
   await page.locator('.ant-select-item-option').filter({ hasText: 'A-01-01' }).first().click();
   await page.getByRole('button', { name: '开始盘点' }).click();
   await page.getByText('应盘', { exact: true }).first().waitFor({ timeout: 15000 });
@@ -373,14 +383,14 @@ await step('stocktake', async () => {
 // ---------------------------------------------------------------- 系统设置
 await step('settings', async () => {
   await page.locator('.ant-menu-item', { hasText: '系统设置' }).first().click();
-  await page.getByText('自动备份和开机自动启动').waitFor({ timeout: 15000 });
+  await page.getByText('自动备份').first().waitFor({ timeout: 15000 });
   await page.waitForTimeout(1000);
   await shot('19-settings');
 });
 
 // ---------------------------------------------------------------- 历史记录
 await step('history', async () => {
-  await page.locator('.ant-menu-item', { hasText: '历史记录' }).first().click();
+  await page.locator('.ant-menu-item', { hasText: '出入库记录' }).first().click();
   await page.getByText('出入库记录').first().waitFor({ timeout: 15000 });
   await page.waitForTimeout(900);
   await shot('13-history');

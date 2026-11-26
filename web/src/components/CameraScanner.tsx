@@ -214,7 +214,7 @@ export default function CameraScanner({ open, onClose, onDetect, title = '相机
       }
       width={460}
       centered
-      destroyOnClose
+      destroyOnHidden
     >
       <div style={{ position: 'relative', marginTop: 4 }}>
         <video
@@ -246,7 +246,7 @@ export default function CameraScanner({ open, onClose, onDetect, title = '相机
         )}
       </div>
 
-      {error && <Alert type="warning" showIcon style={{ marginTop: 12 }} message="摄像头用不了" description={error} />}
+      {error && <Alert type="warning" showIcon style={{ marginTop: 12 }} title="摄像头用不了" description={error} />}
 
       {!error && (
         <div

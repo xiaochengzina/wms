@@ -1,32 +1,66 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+/**
+ * 收货入库（电脑入库）
+ *
+ * 操作员流程：从 Excel 复制一行 → 粘贴 → 核对/修正 → 选库位 → 确认入库。
+ * 一次入一台；成功后自动生成序列号标签（autoPrint 开关见 web/src/label.ts）。
+ * 另外展示系统里的草稿入库单（如借出归还生成的），可就地确认或作废。
+ */
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import {
-  Alert, App as AntApp, Button, Card, Col, DatePicker, Empty, Form, Input, InputNumber, Row, Space, Tag, Typography,
+  Alert, App as AntApp, Button, Card, Col, DatePicker, Empty, Flex, Form, Input, InputNumber, Row, Select, Table, Tag, Tooltip, Typography, theme,
 } from 'antd';
-import { CheckCircleFilled, ImportOutlined, PrinterOutlined, ScanOutlined } from '@ant-design/icons';
-import { useQuery } from '@tanstack/react-query';
+import { CameraOutlined, CheckCircleFilled, PrinterOutlined, ReloadOutlined, ScanOutlined } from '@ant-design/icons';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import dayjs from 'dayjs';
 import { api, fmtDate } from '../api';
 import { parsePastedRow, type PastedRow } from '@shared/pastedRow';
-import { qtyColor } from '../utils';
+import { INBOUND_TYPES } from '@shared/constants';
+import { parseSn, qtyColor } from '../utils';
 import SerialLabel, { PrintLabel, type LabelData } from '../components/SerialLabel';
+import CameraScanner from '../components/CameraScanner';
 import { LABEL } from '../label';
-import type { Options, ScreenData } from '../types';
+import { useAuth } from '../auth';
+import PageContainer from '../ui/PageContainer';
+import { EmptyCell, Money, SerialStatusTag, SnText } from '../ui/Bits';
+import type { Options, Order, Paged, ScreenData } from '../types';
 
+/** POST /inbound/quick 的返回（costYuan / inboundAt / handler 为前端补齐，仅用于打标签） */
 interface QuickResult {
+  orderId?: string;
   orderNo: string;
   sn: string;
   model: string;
-  product: { sku: string; name: string; cpu?: string; gpu?: string; ram?: string; disk?: string };
+  product: { sku: string; name: string; cpu?: string | null; gpu?: string | null; ram?: string | null; disk?: string | null };
   location: { code: string; name: string };
   createdProduct: boolean;
-  /** 入库价（元），前端补上，用于打标签 */
   costYuan?: number | null;
-  /** 下面两个是前端补上的，用于打标签 */
   inboundAt?: string;
-  handler?: string;
+  handler?: string | null;
 }
 
-const COLUMN_HINT = [
+/** POST /stock/resolve 的单条结果 */
+interface ResolveItem {
+  sn: string;
+  found: boolean;
+  status?: string;
+  location?: { code: string } | null;
+}
+
+interface InboundForm {
+  date?: dayjs.Dayjs | null;
+  model: string;
+  cpu?: string;
+  gpu?: string;
+  ram?: string;
+  disk?: string;
+  costYuan?: number | null;
+  sn: string;
+  handler?: string;
+  remark?: string;
+}
+
+/** Excel 行 → 列序说明（与 @shared/pastedRow 的解析规则一一对应） */
+const COLUMN_HINT: [string, string][] = [
   ['1', '入库日期'],
   ['2', '型号'],
   ['3', 'CPU'],
@@ -39,24 +73,26 @@ const COLUMN_HINT = [
   ['12', '备注'],
 ];
 
+const MONO: CSSProperties = { fontFamily: "'JetBrains Mono', Consolas, 'Courier New', monospace" };
+
 export default function Inbound() {
-  const { message } = AntApp.useApp();
-  const [form] = Form.useForm();
+  const { message, modal } = AntApp.useApp();
+  const { token } = theme.useToken();
+  const { can } = useAuth();
+  const queryClient = useQueryClient();
+
+  const [form] = Form.useForm<InboundForm>();
   const pasteRef = useRef<any>(null);
   const [rawText, setRawText] = useState('');
   const [parsed, setParsed] = useState<PastedRow | null>(null);
-  const [warehouseId, setWarehouseId] = useState<string>();
-  const [locationId, setLocationId] = useState<string>();
-  const [saving, setSaving] = useState(false);
+  const [warehouseId, setWarehouseId] = useState<string | undefined>();
+  const [locationId, setLocationId] = useState<string | undefined>();
   const [result, setResult] = useState<QuickResult | null>(null);
+  const [scanOpen, setScanOpen] = useState(false);
 
-  // 入库成功后自动调起标签打印（可在 label.ts 里关闭 autoPrint）
-  useEffect(() => {
-    if (!result || !LABEL.autoPrint) return;
-    const t = setTimeout(() => window.print(), 300);
-    return () => clearTimeout(t);
-  }, [result]);
+  const canWrite = can('inbound:write');
 
+  // ---------------------------------------------------------------- 数据
   const options = useQuery({ queryKey: ['options'], queryFn: () => api.get<Options>('/options') });
   const screen = useQuery({
     queryKey: ['screen'],
@@ -75,17 +111,56 @@ export default function Inbound() {
   );
   const selectedLocation = locations.find((l) => l.id === locationId);
 
-  // 手输 SN 时顺便查一下有没有重复
+  // 手输 / 扫码的 SN 实时查重（≥4 位才查，避免每个按键打一次接口）
   const snValue = Form.useWatch('sn', form) as string | undefined;
   const dupCheck = useQuery({
     queryKey: ['sn-check', snValue],
-    queryFn: () => api.post<{ items: any[] }>('/stock/resolve', { sns: [String(snValue).trim().toUpperCase()] }),
+    queryFn: () => api.post<{ items: ResolveItem[] }>('/stock/resolve', { sns: [String(snValue).trim().toUpperCase()] }),
     enabled: !!snValue && String(snValue).trim().length >= 4,
     staleTime: 5_000,
   });
   const dupHit = dupCheck.data?.items?.[0];
 
-  // 标签数据：屏幕上用来预览，打印时由 PrintLabel 渲染到 body 上
+  // 草稿入库单（借出归还等流程留下），可确认 / 作废
+  const drafts = useQuery({
+    queryKey: ['inbound-drafts'],
+    queryFn: () => api.get<Paged<Order>>('/inbound', { status: 'DRAFT', page: 1, pageSize: 20 }),
+    refetchInterval: 60_000,
+  });
+  const draftRows = drafts.data?.items ?? [];
+
+  const confirmDraft = useMutation({
+    mutationFn: (id: string) => api.post<Order>(`/inbound/${id}/confirm`),
+    onSuccess: (order) => {
+      message.success(`入库单 ${order.orderNo} 已确认，共 ${order.totalQty} 台`);
+      queryClient.invalidateQueries({ queryKey: ['inbound-drafts'] });
+      queryClient.invalidateQueries({ queryKey: ['screen'] });
+    },
+    onError: (err) => message.error((err as Error).message),
+  });
+
+  const cancelDraft = useMutation({
+    mutationFn: (id: string) => api.post<Order>(`/inbound/${id}/cancel`),
+    onSuccess: (order) => {
+      message.success(`入库单 ${order.orderNo} 已作废`);
+      queryClient.invalidateQueries({ queryKey: ['inbound-drafts'] });
+      queryClient.invalidateQueries({ queryKey: ['screen'] });
+    },
+    onError: (err) => message.error((err as Error).message),
+  });
+
+  const askCancelDraft = (order: Order) => {
+    modal.confirm({
+      title: '作废这张入库单？',
+      content: `单据 ${order.orderNo}（${order.totalQty} 台）作废后不能恢复，需要重新建单。`,
+      okText: '确认作废',
+      okButtonProps: { danger: true },
+      cancelText: '再想想',
+      onOk: () => cancelDraft.mutateAsync(order.id),
+    });
+  };
+
+  // 标签数据：屏幕上预览，打印时由 PrintLabel 渲染到 body 独立容器
   const labelData: LabelData | null = result
     ? {
         sn: result.sn,
@@ -100,6 +175,14 @@ export default function Inbound() {
       }
     : null;
 
+  // 入库成功后自动调起标签打印（可在 label.ts 里关闭 autoPrint）
+  useEffect(() => {
+    if (!result || !LABEL.autoPrint) return;
+    const timer = setTimeout(() => window.print(), 300);
+    return () => clearTimeout(timer);
+  }, [result]);
+
+  // ---------------------------------------------------------------- 交互
   const handleRaw = (text: string) => {
     setRawText(text);
     const p = parsePastedRow(text);
@@ -120,13 +203,9 @@ export default function Inbound() {
     }
   };
 
-  const submit = async () => {
-    const values = await form.validateFields();
-    if (!locationId) return message.warning('请选择机器放在哪个库位');
-
-    setSaving(true);
-    try {
-      const res = await api.post<QuickResult>('/inbound/quick', {
+  const quick = useMutation({
+    mutationFn: (values: InboundForm) =>
+      api.post<QuickResult>('/inbound/quick', {
         raw: rawText,
         date: values.date ? dayjs(values.date).format('YYYY-MM-DD') : null,
         model: values.model,
@@ -140,89 +219,101 @@ export default function Inbound() {
         remark: values.remark,
         warehouseId: activeWarehouseId,
         locationId,
-      });
+      }),
+    onSuccess: (res, values) => {
+      // 今天的单子带上时刻（打标签用）；补录的历史单只有日期
+      const isToday = !values.date || dayjs(values.date).isSame(dayjs(), 'day');
       setResult({
         ...res,
-        // 今天的单子带上时刻（打标签用）；补录的历史单只有日期
-        inboundAt: values.date && !dayjs(values.date).isSame(dayjs(), 'day')
-          ? dayjs(values.date).format('YYYY-MM-DD')
-          : new Date().toISOString(),
+        inboundAt: isToday ? new Date().toISOString() : dayjs(values.date).format('YYYY-MM-DD'),
         handler: values.handler,
         costYuan: values.costYuan ?? null,
       });
       setRawText('');
       setParsed(null);
       form.resetFields();
-      screen.refetch();
+      queryClient.invalidateQueries({ queryKey: ['screen'] });
       message.success(`已入库，请放到 ${res.location.code}`);
       // 连续入库：焦点回到粘贴框，可以直接粘下一行
       setTimeout(() => pasteRef.current?.focus(), 120);
-    } catch (err: any) {
-      message.error(err.message);
-    } finally {
-      setSaving(false);
-    }
+    },
+    onError: (err) => message.error((err as Error).message),
+  });
+
+  const submit = async () => {
+    const values = await form.validateFields();
+    if (!activeWarehouseId) return message.warning('请先选择仓库');
+    if (!locationId) return message.warning('请选择机器放在哪个库位');
+    quick.mutate(values);
   };
 
+  // ---------------------------------------------------------------- 渲染
   return (
-    <div style={{ maxWidth: 1180, margin: '0 auto' }}>
-      <div style={{ marginBottom: 14, display: 'flex', alignItems: 'baseline', gap: 12, flexWrap: 'wrap' }}>
-        <Typography.Title level={4} style={{ margin: 0 }}>
-          <ImportOutlined style={{ color: '#1668dc', marginRight: 8 }} />
-          电脑入库
-        </Typography.Title>
-        <Typography.Text type="secondary">从 Excel 复制一行 → 核对 → 选库位，一次入一台</Typography.Text>
-      </div>
-
+    <PageContainer title="电脑入库" desc="从 Excel 复制一行 → 核对 → 选库位，一次入一台">
       {result && (
-        <Card style={{ marginBottom: 14, borderColor: '#b7eb8f', background: '#f6ffed' }} styles={{ body: { padding: '16px 22px' } }}>
-          <Row gutter={16} align="middle">
-            <Col flex="auto">
-              <Space align="start" size={16}>
-                <CheckCircleFilled style={{ color: '#52c41a', fontSize: 32, marginTop: 2 }} />
-                <div>
-                  <div style={{ fontSize: 15, fontWeight: 600 }}>
-                    已入库 · 单据 {result.orderNo}
-                    {result.createdProduct && <Tag color="blue" style={{ marginLeft: 8 }}>新建了型号</Tag>}
+        <Card
+          className="wms-card"
+          style={{ border: `1px solid ${token.colorSuccessBorder}`, background: token.colorSuccessBg, marginBottom: 16 }}
+          styles={{ body: { padding: 20 } }}
+        >
+          <Row gutter={[16, 16]} align="middle">
+            <Col xs={24} lg={16}>
+              <Flex align="flex-start" gap={14}>
+                <CheckCircleFilled style={{ color: token.colorSuccess, fontSize: 30, marginTop: 2 }} />
+                <Flex vertical gap={6} style={{ flex: 1, minWidth: 0 }}>
+                  <Typography.Text strong style={{ fontSize: 15 }}>
+                    已入库 · 单据 <span className="wms-num">{result.orderNo}</span>
+                    {result.createdProduct && (
+                      <Tag color="blue" style={{ marginLeft: 8 }}>
+                        新建了型号
+                      </Tag>
+                    )}
+                  </Typography.Text>
+                  <div>
+                    <Typography.Text>请放到库位</Typography.Text>
+                    <span
+                      className="wms-num"
+                      style={{ fontSize: 26, fontWeight: 800, color: token.colorPrimary, margin: '0 8px', verticalAlign: -2 }}
+                    >
+                      {result.location.code}
+                    </span>
+                    <Typography.Text type="secondary">（{result.location.name}）</Typography.Text>
                   </div>
-                  <div style={{ marginTop: 6, fontSize: 15 }}>
-                    请放到库位
-                    <span style={{ fontSize: 26, fontWeight: 800, color: '#1668dc', margin: '0 8px' }}>{result.location.code}</span>
-                    <span style={{ color: '#666' }}>（{result.location.name}）</span>
-                  </div>
-                  <div style={{ marginTop: 4, color: '#666', fontSize: 13 }}>
-                    {result.model} · <span style={{ fontFamily: 'Consolas, monospace' }}>{result.sn}</span>
-                  </div>
-                  <Space style={{ marginTop: 12 }}>
+                  <Typography.Text type="secondary">
+                    {result.model} · <SnText value={result.sn} />
+                  </Typography.Text>
+                  <Flex gap={12} align="center" wrap style={{ marginTop: 6 }}>
                     <Button icon={<PrinterOutlined />} onClick={() => window.print()}>
                       重新打印标签
                     </Button>
                     <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                      标签纸 {LABEL.widthMm}×{LABEL.heightMm}mm 热敏（打印时纸张选
-                      {LABEL.widthMm}×{LABEL.heightMm}mm，方向会自动横向；显示纵向说明纸张还没选对）
+                      标签纸 {LABEL.widthMm}×{LABEL.heightMm}mm 热敏（打印时纸张选 {LABEL.widthMm}×{LABEL.heightMm}
+                      mm，方向会自动横向；显示纵向说明纸张还没选对）
                     </Typography.Text>
-                  </Space>
-                </div>
-              </Space>
+                  </Flex>
+                </Flex>
+              </Flex>
             </Col>
-            <Col flex="none">
-              <SerialLabel data={labelData!} />
+            <Col xs={24} lg={8}>
+              <Flex justify="center">
+                <SerialLabel data={labelData!} />
+              </Flex>
             </Col>
           </Row>
         </Card>
       )}
 
-      <Row gutter={16}>
+      <Row gutter={[16, 16]}>
         <Col xs={24} lg={16}>
           <Card
-            size="small"
+            className="wms-card"
             title="① 粘贴 Excel 里的一整行"
             extra={
-              rawText && (
+              rawText ? (
                 <Button size="small" type="link" onClick={() => handleRaw('')}>
                   清空
                 </Button>
-              )
+              ) : null
             }
           >
             <Input.TextArea
@@ -231,44 +322,44 @@ export default function Inbound() {
               value={rawText}
               onChange={(e) => handleRaw(e.target.value)}
               autoSize={{ minRows: 3, maxRows: 6 }}
-              placeholder={'在这里按 Ctrl+V 粘贴（整行一起复制，包含制表符）\n格式：日期 → 型号 → CPU → 显卡 → 内存/硬盘 → 价格 → SN → 入库人 → 空 → 空 → 空 → 备注'}
-              style={{ fontFamily: 'Consolas, monospace', fontSize: 14 }}
+              placeholder={
+                '在这里按 Ctrl+V 粘贴（整行一起复制，包含制表符）\n格式：日期 → 型号 → CPU → 显卡 → 内存/硬盘 → 价格 → SN → 入库人 → 空 → 空 → 空 → 备注'
+              }
+              style={{ ...MONO, fontSize: 14 }}
             />
-            {parsed && parsed.issues.length > 0 && (
-              <Alert
-                type="warning"
-                showIcon
-                style={{ marginTop: 10 }}
-                message="这行数据有问题"
-                description={parsed.issues.join('；')}
-              />
+            {parsed && parsed.issues.length > 0 && rawText.trim() && (
+              <Alert type="warning" showIcon style={{ marginTop: 10 }} title="这行数据有问题" description={parsed.issues.join('；')} />
             )}
             {dupHit?.found && (
               <Alert
                 type="error"
                 showIcon
                 style={{ marginTop: 10 }}
-                message={`序列号 ${dupHit.sn} 已经在系统里了`}
-                description="这台机器之前已经入过库，不能重复入库。"
+                title={`序列号 ${dupHit.sn} 已经在系统里了`}
+                description={
+                  <Flex align="center" gap={6} wrap>
+                    <span>这台机器之前已经入过库，不能重复入库。</span>
+                    <SerialStatusTag status={dupHit.status} />
+                    {dupHit.location?.code && <Tag variant="filled">库位 {dupHit.location.code}</Tag>}
+                  </Flex>
+                }
               />
             )}
           </Card>
 
-          <Card size="small" title="② 核对信息（可直接修改）" style={{ marginTop: 14 }}>
-            <Form form={form} layout="vertical" requiredMark={false}>
-              <Row gutter={12}>
-                <Col xs={12} md={8}>
+          <Card className="wms-card" title="② 核对信息（可直接修改）">
+            <Form form={form} layout="vertical">
+              <Row gutter={[12, 0]}>
+                <Col xs={12} md={8} lg={6}>
                   <Form.Item name="date" label="入库日期">
                     <DatePicker style={{ width: '100%' }} placeholder="选择日期" />
                   </Form.Item>
                 </Col>
-                <Col xs={24} md={16}>
+                <Col xs={24} md={16} lg={18}>
                   <Form.Item name="model" label="型号" rules={[{ required: true, message: '型号不能为空' }]}>
-                    <Input placeholder="例如 ThinkPad X1 Carbon Gen 12" />
+                    <Input placeholder="例如 ThinkPad X1 Carbon Gen 12" onPressEnter={submit} />
                   </Form.Item>
                 </Col>
-              </Row>
-              <Row gutter={12}>
                 <Col xs={12} md={6}>
                   <Form.Item name="cpu" label="CPU">
                     <Input placeholder="i7-1365U" />
@@ -291,12 +382,10 @@ export default function Inbound() {
                 </Col>
                 <Col xs={8} md={4}>
                   <Form.Item name="costYuan" label="入库价（元）">
-                    <InputNumber min={0} precision={2} style={{ width: '100%' }} />
+                    <InputNumber min={0} precision={2} style={{ width: '100%' }} className="wms-num" placeholder="3800" />
                   </Form.Item>
                 </Col>
-              </Row>
-              <Row gutter={12}>
-                <Col xs={24} md={10}>
+                <Col xs={24} md={14} lg={12}>
                   <Form.Item
                     name="sn"
                     label="序列号 SN"
@@ -305,15 +394,24 @@ export default function Inbound() {
                       { pattern: /^[A-Za-z0-9\-_.]+$/, message: '只允许字母数字和 - _ .' },
                     ]}
                   >
-                    <Input placeholder="扫码或粘贴" style={{ fontFamily: 'Consolas, monospace' }} />
+                    <Input
+                      style={MONO}
+                      placeholder="扫码枪扫描或粘贴，也可相机扫码"
+                      onPressEnter={submit}
+                      suffix={
+                        <Tooltip title="相机扫码">
+                          <Button type="text" size="small" icon={<CameraOutlined />} onClick={() => setScanOpen(true)} />
+                        </Tooltip>
+                      }
+                    />
                   </Form.Item>
                 </Col>
-                <Col xs={12} md={6}>
+                <Col xs={12} md={5}>
                   <Form.Item name="handler" label="入库人">
                     <Input placeholder="从表格带入" />
                   </Form.Item>
                 </Col>
-                <Col xs={12} md={8}>
+                <Col xs={12} md={5}>
                   <Form.Item name="remark" label="备注">
                     <Input placeholder="可选" />
                   </Form.Item>
@@ -323,23 +421,38 @@ export default function Inbound() {
           </Card>
 
           <Card
-            size="small"
+            className="wms-card"
             title="③ 选择库位"
-            style={{ marginTop: 14 }}
             extra={
-              selectedLocation ? (
-                <Typography.Text>
-                  已选 <b style={{ color: '#1668dc', fontSize: 16 }}>{selectedLocation.code}</b>
-                </Typography.Text>
-              ) : (
-                <Typography.Text type="warning">尚未选择</Typography.Text>
-              )
+              <Flex gap={10} align="center" wrap>
+                <Select
+                  size="small"
+                  style={{ minWidth: 140 }}
+                  value={activeWarehouseId}
+                  onChange={(v) => {
+                    setWarehouseId(v);
+                    setLocationId(undefined);
+                  }}
+                  placeholder="选择仓库"
+                  options={(options.data?.warehouses ?? []).map((w) => ({ value: w.id, label: `${w.name}（${w.code}）` }))}
+                />
+                {selectedLocation ? (
+                  <Typography.Text>
+                    已选{' '}
+                    <b className="wms-num" style={{ color: token.colorPrimary, fontSize: 16 }}>
+                      {selectedLocation.code}
+                    </b>
+                  </Typography.Text>
+                ) : (
+                  <Typography.Text type="warning">尚未选择</Typography.Text>
+                )}
+              </Flex>
             }
           >
             {locations.length === 0 ? (
               <Empty description="该仓库还没有库位，请先到「系统维护 → 仓库/库位」添加" />
             ) : (
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(100px, 1fr))', gap: 8 }}>
+              <Flex wrap gap={8}>
                 {locations.map((l) => {
                   const st = qtyColor(l.qty);
                   const active = l.id === locationId;
@@ -349,80 +462,171 @@ export default function Inbound() {
                       onClick={() => setLocationId(l.id)}
                       style={{
                         ...st,
-                        borderRadius: 8,
-                        padding: '8px 10px',
+                        border: `1px solid ${active ? token.colorPrimary : st.border.replace(/^1px solid /, '')}`,
+                        borderRadius: 10,
+                        padding: '8px 12px',
+                        minWidth: 96,
                         cursor: 'pointer',
-                        outline: active ? '2px solid #1668dc' : 'none',
+                        outline: active ? `2px solid ${token.colorPrimary}` : 'none',
                         outlineOffset: 1,
                       }}
                     >
-                      <div style={{ fontSize: 12 }}>{l.code}</div>
-                      <div style={{ fontSize: 18, fontWeight: 700, lineHeight: 1.2 }}>
+                      <div className="wms-num" style={{ fontSize: 12 }}>
+                        {l.code}
+                      </div>
+                      <div className="wms-num" style={{ fontSize: 18, fontWeight: 700, lineHeight: 1.2 }}>
                         {l.qty}
                         <span style={{ fontSize: 11, fontWeight: 400, marginLeft: 2 }}>台</span>
                       </div>
                     </div>
                   );
                 })}
-              </div>
+              </Flex>
             )}
           </Card>
 
-          <Button
-            type="primary"
-            size="large"
-            block
-            icon={<ScanOutlined />}
-            loading={saving}
-            disabled={!!dupHit?.found}
-            onClick={submit}
-            style={{ height: 50, fontSize: 16, marginTop: 14 }}
-          >
-            确认入库
-          </Button>
+          <Flex vertical gap={6} style={{ marginTop: 16 }}>
+            <Button
+              type="primary"
+              size="large"
+              block
+              icon={<ScanOutlined />}
+              loading={quick.isPending}
+              disabled={!!dupHit?.found}
+              onClick={submit}
+              style={{ height: 48, fontSize: 16 }}
+            >
+              确认入库
+            </Button>
+            <Typography.Text type="secondary" style={{ fontSize: 12, textAlign: 'center' }}>
+              入库成功后{LABEL.autoPrint ? '自动' : '需手动'}打印序列号标签，贴到机器上即可上架
+            </Typography.Text>
+          </Flex>
         </Col>
 
         <Col xs={24} lg={8}>
-          <Card size="small" title="这行数据按这个顺序读取" style={{ position: 'sticky', top: 0 }}>
-            <Space direction="vertical" size={6} style={{ width: '100%' }}>
+          <Card className="wms-card" title="这行数据按这个顺序读取">
+            <Flex vertical gap={6}>
               {COLUMN_HINT.map(([n, label]) => (
-                <div key={n} style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13 }}>
-                  <span style={{ color: '#999' }}>第 {n} 列</span>
+                <Flex key={n} justify="space-between" style={{ fontSize: 13 }}>
+                  <Typography.Text type="secondary">第 {n} 列</Typography.Text>
                   <span>{label}</span>
-                </div>
+                </Flex>
               ))}
-            </Space>
-            <div style={{ marginTop: 14, paddingTop: 12, borderTop: '1px solid #f0f0f0', color: '#999', fontSize: 12, lineHeight: 1.7 }}>
-              型号不用提前建档：系统会按「型号 + CPU + 显卡 + 内存 + 硬盘」自动匹配，没有就创建一个新型号。
-              同一型号再次入库会复用原型号并更新成本价。
-            </div>
+            </Flex>
+            <Typography.Paragraph
+              type="secondary"
+              style={{ fontSize: 12, marginTop: 14, marginBottom: 0, lineHeight: 1.7 }}
+            >
+              型号不用提前建档：系统按「型号 + CPU + 显卡 + 内存 + 硬盘」自动匹配，没有就创建一个新型号；同一型号再次入库会复用原型号并更新成本价。
+            </Typography.Paragraph>
           </Card>
 
-          {parsed?.date && (
-            <Card size="small" title="上次解析结果" style={{ marginTop: 14 }}>
-              <Space direction="vertical" size={4} style={{ width: '100%', fontSize: 13 }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                  <span style={{ color: '#999' }}>入库日期</span>
-                  <span>{fmtDate(parsed.date)}</span>
-                </div>
-                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                  <span style={{ color: '#999' }}>配置</span>
-                  <span>
-                    {[parsed.cpu, parsed.gpu, parsed.ram, parsed.disk].filter(Boolean).join(' / ')}
-                  </span>
-                </div>
-                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                  <span style={{ color: '#999' }}>序列号</span>
-                  <span style={{ fontFamily: 'Consolas, monospace' }}>{parsed.sn || '—'}</span>
-                </div>
-              </Space>
+          {parsed && rawText.trim() && (
+            <Card className="wms-card" title="Excel 行解析结果">
+              <Flex vertical gap={6} style={{ fontSize: 13 }}>
+                <Flex justify="space-between" gap={12}>
+                  <Typography.Text type="secondary">入库日期</Typography.Text>
+                  <span className="wms-num">{parsed.date ? fmtDate(parsed.date) : '—'}</span>
+                </Flex>
+                <Flex justify="space-between" gap={12}>
+                  <Typography.Text type="secondary">型号</Typography.Text>
+                  <Typography.Text ellipsis style={{ maxWidth: '60%' }}>
+                    {parsed.model || '—'}
+                  </Typography.Text>
+                </Flex>
+                <Flex justify="space-between" gap={12}>
+                  <Typography.Text type="secondary">配置</Typography.Text>
+                  <span>{[parsed.cpu, parsed.gpu, parsed.ram, parsed.disk].filter(Boolean).join(' / ') || '—'}</span>
+                </Flex>
+                <Flex justify="space-between" gap={12}>
+                  <Typography.Text type="secondary">入库价</Typography.Text>
+                  <span className="wms-num">{parsed.costYuan != null ? `¥${parsed.costYuan.toLocaleString('zh-CN')}` : '—'}</span>
+                </Flex>
+                <Flex justify="space-between" gap={12}>
+                  <Typography.Text type="secondary">序列号</Typography.Text>
+                  <SnText value={parsed.sn} />
+                </Flex>
+                <Flex justify="space-between" gap={12}>
+                  <Typography.Text type="secondary">入库人</Typography.Text>
+                  <span>{parsed.handler || '—'}</span>
+                </Flex>
+              </Flex>
+            </Card>
+          )}
+
+          {draftRows.length > 0 && (
+            <Card
+              className="wms-card"
+              title={
+                <span>
+                  待确认入库单
+                  <Typography.Text type="secondary" style={{ fontSize: 13, marginLeft: 10, fontWeight: 400 }}>
+                    共 <b className="wms-num">{drafts.data?.total ?? draftRows.length}</b> 张草稿
+                  </Typography.Text>
+                </span>
+              }
+              extra={
+                <Tooltip title="刷新">
+                  <Button size="small" type="text" icon={<ReloadOutlined />} loading={drafts.isFetching} onClick={() => drafts.refetch()} />
+                </Tooltip>
+              }
+              styles={{ body: { padding: 0 } }}
+            >
+              <Table<Order>
+                rowKey="id"
+                size="small"
+                loading={drafts.isLoading}
+                dataSource={draftRows}
+                pagination={false}
+                scroll={{ x: 620 }}
+                columns={[
+                  { title: '单号', width: 120, render: (_, o) => <span className="wms-num">{o.orderNo}</span> },
+                  { title: '类型', width: 100, render: (_, o) => INBOUND_TYPES[o.type]?.label ?? o.type },
+                  { title: '日期', width: 100, render: (_, o) => <span className="wms-num">{fmtDate(o.bizDate)}</span> },
+                  { title: '数量', width: 70, align: 'right', render: (_, o) => <span className="wms-num">{o.totalQty}</span> },
+                  { title: '金额', width: 110, align: 'right', render: (_, o) => <Money cents={o.totalAmountCents} /> },
+                  { title: '仓库', width: 110, render: (_, o) => o.warehouse?.name ?? <EmptyCell /> },
+                  {
+                    title: '操作',
+                    width: 130,
+                    fixed: 'right',
+                    render: (_, o) =>
+                      canWrite ? (
+                        <Flex gap={8}>
+                          <Typography.Link
+                            onClick={() => confirmDraft.mutate(o.id)}
+                            style={{ opacity: confirmDraft.isPending && confirmDraft.variables === o.id ? 0.5 : 1 }}
+                          >
+                            确认入库
+                          </Typography.Link>
+                          <Typography.Link type="danger" onClick={() => askCancelDraft(o)}>
+                            作废
+                          </Typography.Link>
+                        </Flex>
+                      ) : (
+                        <EmptyCell />
+                      ),
+                  },
+                ]}
+              />
             </Card>
           )}
         </Col>
       </Row>
 
+      <CameraScanner
+        open={scanOpen}
+        onClose={() => setScanOpen(false)}
+        title="相机扫码（序列号）"
+        onDetect={(code) => {
+          const sn = parseSn(code)[0];
+          if (sn) form.setFieldsValue({ sn });
+        }}
+      />
+
       {/* 打印时只渲染这一张，屏幕上那张预览不参与打印 */}
       <PrintLabel data={labelData} />
-    </div>
+    </PageContainer>
   );
 }

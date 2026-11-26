@@ -1,20 +1,196 @@
+/**
+ * 库位管理 —— 按 DESIGN.md 从零重写。
+ *
+ * Tab「库位总览」：旧页核心动线（仓库切换 / 统计 / 库位分布 / 库位机器明细 / 批量移位 / 删除 / 补打标签）。
+ * Tab「仓库与库位档案」：仓库新建与编辑、停用/启用，以及每个仓库全部库位（含已停用）的增删改与启停。
+ */
 import { useEffect, useMemo, useState } from 'react';
-import PageHeader from '../components/PageHeader';
 import {
-  App as AntApp, Button, Card, Col, Empty, Form, Input, Modal, Row, Select, Space, Statistic, Table, Tag, Tooltip, Typography,
+  App as AntApp,
+  Button,
+  Card,
+  Col,
+  Empty,
+  Flex,
+  Form,
+  Input,
+  Modal,
+  Row,
+  Select,
+  Table,
+  Tabs,
+  Tag,
+  Tooltip,
+  Typography,
+  theme,
 } from 'antd';
-import { AppstoreAddOutlined, DeleteOutlined, PrinterOutlined, SwapOutlined } from '@ant-design/icons';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, fmtDate, yuan } from '../api';
+import {
+  AppstoreAddOutlined,
+  DeleteOutlined,
+  EditOutlined,
+  PlusOutlined,
+  PrinterOutlined,
+  ReloadOutlined,
+  SwapOutlined,
+} from '@ant-design/icons';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { api, ApiError, fmtDate, fmtDateTime } from '../api';
 import { useAuth } from '../auth';
+import type { Location, Paged, ScreenData, SerialItem, Warehouse } from '../types';
+import { BRAND } from '../theme';
 import { qtyColor } from '../utils';
+import PageContainer from '../ui/PageContainer';
+import { EmptyCell, Money, SerialStatusTag, SnText, StatCard } from '../ui/Bits';
 import { buildSpec, PrintLabel, type LabelData } from '../components/SerialLabel';
-import { LABEL } from '../label';import type { ScreenData, SerialItem } from '../types';
-import { SERIAL_STATUS } from '@shared/constants';
+import { LABEL } from '../label';
+
+interface LocFormValues {
+  code: string;
+  name: string;
+}
+
+interface WhFormValues {
+  code: string;
+  name: string;
+  address?: string;
+  manager?: string;
+}
+
+/** 新建 / 编辑库位弹窗的目标（新建时 id 为空） */
+interface LocEditing {
+  warehouseId: string;
+  id?: string;
+  code?: string;
+  name?: string;
+}
+
+/** 新建 / 编辑仓库弹窗的目标 */
+interface WhEditing {
+  id?: string;
+  code?: string;
+  name?: string;
+  address?: string | null;
+  manager?: string | null;
+}
+
+/** 危险操作只需要的库位最小信息（总览 tile 与档案行都满足） */
+interface LocRef {
+  id: string;
+  code: string;
+  warehouseId: string;
+}
+
+/** 仓库档案展开后：该仓库的全部库位（含已停用），在这里做编辑 / 停用 / 启用 / 删除 */
+function WarehouseLocations({
+  warehouse,
+  qtyMap,
+  canWrite,
+  onEdit,
+  onToggle,
+  onDelete,
+}: {
+  warehouse: Warehouse;
+  qtyMap: Map<string, number>;
+  canWrite: boolean;
+  onEdit: (loc: Location) => void;
+  onToggle: (loc: Location) => void;
+  onDelete: (loc: LocRef) => void;
+}) {
+  const { message } = AntApp.useApp();
+
+  const { data, isLoading } = useQuery({
+    queryKey: ['warehouse-locations', warehouse.id],
+    queryFn: () =>
+      api
+        .get<Location[]>(`/warehouses/${warehouse.id}/locations`)
+        .catch((err) => {
+          message.error((err as ApiError).message);
+          throw err;
+        }),
+  });
+
+  const rows = data ?? [];
+
+  return (
+    <Table<Location>
+      rowKey="id"
+      size="small"
+      loading={isLoading}
+      dataSource={rows}
+      pagination={false}
+      locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="该仓库还没有库位" /> }}
+      columns={[
+        { title: '库位编码', dataIndex: 'code', width: 150, render: (v) => <span className="wms-num" style={{ fontWeight: 500 }}>{v}</span> },
+        { title: '库位名称', dataIndex: 'name', render: (v) => v || <EmptyCell /> },
+        {
+          title: '状态',
+          dataIndex: 'active',
+          width: 90,
+          render: (v: boolean) => (
+            <Tag color={v ? 'success' : 'default'} variant="filled">
+              {v ? '启用' : '停用'}
+            </Tag>
+          ),
+        },
+        {
+          title: '在库机器',
+          width: 100,
+          align: 'right',
+          render: (_, r) => {
+            const qty = qtyMap.get(r.id);
+            if (qty === undefined) return <EmptyCell />;
+            return <span className="wms-num">{qty} 台</span>;
+          },
+        },
+        ...(canWrite
+          ? [
+              {
+                title: '操作',
+                width: 190,
+                render: (_: unknown, r: Location) => {
+                  const qty = qtyMap.get(r.id) ?? 0;
+                  return (
+                    <Flex gap={4} wrap>
+                      <Button type="link" size="small" onClick={() => onEdit(r)}>
+                        编辑
+                      </Button>
+                      <Button type="link" size="small" onClick={() => onToggle(r)}>
+                        {r.active ? '停用' : '启用'}
+                      </Button>
+                      <Tooltip
+                        title={
+                          r.active && qty > 0
+                            ? `库位上还有 ${qty} 台机器，先移走才能删除`
+                            : `删除库位 ${r.code}`
+                        }
+                      >
+                        <span>
+                          <Button
+                            type="link"
+                            size="small"
+                            danger
+                            disabled={r.active && qty > 0}
+                            onClick={() => onDelete(r)}
+                          >
+                            删除
+                          </Button>
+                        </span>
+                      </Tooltip>
+                    </Flex>
+                  );
+                },
+              },
+            ]
+          : []),
+      ]}
+    />
+  );
+}
 
 export default function Locations() {
-  const { can } = useAuth();
   const { message, modal } = AntApp.useApp();
+  const { token } = theme.useToken();
+  const { can } = useAuth();
   const qc = useQueryClient();
 
   const [warehouseId, setWarehouseId] = useState<string>();
@@ -22,206 +198,385 @@ export default function Locations() {
   const [selected, setSelected] = useState<string[]>([]);
   const [moveOpen, setMoveOpen] = useState(false);
   const [targetId, setTargetId] = useState<string>();
-  const [moving, setMoving] = useState(false);
-  const [createOpen, setCreateOpen] = useState(false);
-  const [createForm] = Form.useForm();
+  const [locModal, setLocModal] = useState<LocEditing | null>(null);
+  const [whModal, setWhModal] = useState<WhEditing | null>(null);
   const [printData, setPrintData] = useState<LabelData | null>(null);
+  const [ledgerWhId, setLedgerWhId] = useState<string>();
+
+  const [locForm] = Form.useForm<LocFormValues>();
+  const [whForm] = Form.useForm<WhFormValues>();
+
+  /* ---------------- 数据 ---------------- */
 
   const screen = useQuery({
     queryKey: ['screen'],
-    queryFn: () => api.get<ScreenData>('/stock/screen'),
+    queryFn: () =>
+      api.get<ScreenData>('/stock/screen').catch((err) => {
+        message.error((err as ApiError).message);
+        throw err;
+      }),
     refetchInterval: 30_000,
   });
 
-  const allLocations = screen.data?.locations ?? [];
-  const activeWarehouseId = warehouseId ?? screen.data?.warehouses?.[0]?.id;
+  const warehouses = useQuery({
+    queryKey: ['warehouses'],
+    queryFn: () =>
+      api.get<Warehouse[]>('/warehouses').catch((err) => {
+        message.error((err as ApiError).message);
+        throw err;
+      }),
+  });
+
+  const screenWarehouses = screen.data?.warehouses ?? [];
+  const activeWarehouseId = useMemo(() => {
+    const list = screen.data?.warehouses ?? [];
+    if (warehouseId && list.some((w) => w.id === warehouseId)) return warehouseId;
+    return list[0]?.id;
+  }, [screen.data, warehouseId]);
+
   const locations = useMemo(
-    () => allLocations.filter((l) => l.warehouseId === activeWarehouseId),
-    [allLocations, activeWarehouseId],
+    () => (screen.data?.locations ?? []).filter((l) => l.warehouseId === activeWarehouseId),
+    [screen.data, activeWarehouseId],
   );
+
   const active = locations.find((l) => l.id === activeId);
 
+  const qtyMap = useMemo(
+    () => new Map((screen.data?.locations ?? []).map((l) => [l.id, l.qty])),
+    [screen.data],
+  );
+
   useEffect(() => {
-    if (!activeId && locations.length > 0) setActiveId(locations[0].id);
+    if (locations.length === 0) {
+      if (activeId !== undefined) setActiveId(undefined);
+    } else if (!activeId || !locations.some((l) => l.id === activeId)) {
+      setActiveId(locations[0].id);
+    }
   }, [locations, activeId]);
+
+  useEffect(() => {
+    setSelected([]);
+  }, [activeId]);
 
   const machines = useQuery({
     queryKey: ['loc-machines', activeId],
-    queryFn: () => api.get<{ items: SerialItem[] }>('/stock/serials', { locationId: activeId, pageSize: 300 }),
+    queryFn: () =>
+      api
+        .get<Paged<SerialItem>>('/stock/serials', { locationId: activeId, pageSize: 300 })
+        .catch((err) => {
+          message.error((err as ApiError).message);
+          throw err;
+        }),
     enabled: !!activeId,
   });
 
+  /* ---------------- 变更 ---------------- */
+
+  const invalidateAll = () => {
+    qc.invalidateQueries({ queryKey: ['screen'] });
+    qc.invalidateQueries({ queryKey: ['warehouses'] });
+    qc.invalidateQueries({ queryKey: ['loc-machines'] });
+    qc.invalidateQueries({ queryKey: ['warehouse-locations'] });
+  };
+
+  const saveLocation = useMutation({
+    mutationFn: (v: LocFormValues & LocEditing) =>
+      v.id
+        ? api.put<Location>(`/warehouses/${v.warehouseId}/locations/${v.id}`, { code: v.code, name: v.name })
+        : api.post<Location>(`/warehouses/${v.warehouseId}/locations`, { code: v.code, name: v.name }),
+    onSuccess: (loc, v) => {
+      message.success(v.id ? `库位 ${loc.code} 已保存` : `库位 ${loc.code} 已创建`);
+      setLocModal(null);
+      invalidateAll();
+    },
+    onError: (err) => message.error((err as ApiError).message),
+  });
+
+  const toggleLocation = useMutation({
+    mutationFn: (v: LocRef & { active: boolean }) =>
+      api.put<Location>(`/warehouses/${v.warehouseId}/locations/${v.id}`, { active: v.active }),
+    onSuccess: (_d, v) => {
+      message.success(v.active ? `已启用库位 ${v.code}` : `已停用库位 ${v.code}`);
+      invalidateAll();
+    },
+    onError: (err) => message.error((err as ApiError).message),
+  });
+
+  const removeLocation = useMutation({
+    mutationFn: (v: LocRef) => api.del(`/warehouses/${v.warehouseId}/locations/${v.id}`),
+    onSuccess: (_d, v) => {
+      message.success(`已删除库位 ${v.code}`);
+      setActiveId((id) => (id === v.id ? undefined : id));
+      setSelected([]);
+      invalidateAll();
+    },
+    onError: (err) => message.error((err as ApiError).message),
+  });
+
+  const moveMachines = useMutation({
+    mutationFn: (v: { serialIds: string[]; locationId: string }) =>
+      api.post<{ moved: number; location: { code: string } }>('/stock/move-location', {
+        serialIds: v.serialIds,
+        locationId: v.locationId,
+      }),
+    onSuccess: (res) => {
+      message.success(`已把 ${res.moved} 台移到库位 ${res.location.code}`);
+      setMoveOpen(false);
+      setSelected([]);
+      setTargetId(undefined);
+      invalidateAll();
+    },
+    onError: (err) => message.error((err as ApiError).message),
+  });
+
+  const saveWarehouse = useMutation({
+    mutationFn: (v: WhFormValues & { id?: string }) => {
+      const body = {
+        code: v.code,
+        name: v.name,
+        address: v.address?.trim() || null,
+        manager: v.manager?.trim() || null,
+      };
+      return v.id
+        ? api.put<Warehouse>(`/warehouses/${v.id}`, body)
+        : api.post<Warehouse>('/warehouses', body);
+    },
+    onSuccess: (_d, v) => {
+      message.success(v.id ? `仓库 ${v.name} 已保存` : `仓库 ${v.name} 已创建`);
+      setWhModal(null);
+      invalidateAll();
+    },
+    onError: (err) => message.error((err as ApiError).message),
+  });
+
+  const toggleWarehouse = useMutation({
+    mutationFn: (v: { id: string; name: string; active: boolean }) =>
+      api.put<Warehouse>(`/warehouses/${v.id}`, { active: v.active }),
+    onSuccess: (_d, v) => {
+      message.success(v.active ? `已启用仓库 ${v.name}` : `已停用仓库 ${v.name}`);
+      invalidateAll();
+    },
+    onError: (err) => message.error((err as ApiError).message),
+  });
+
+  /* ---------------- 危险操作确认 ---------------- */
+
+  const confirmDeleteLocation = (loc: LocRef) => {
+    modal.confirm({
+      title: `删除库位 ${loc.code}？`,
+      content: (
+        <Flex vertical gap={6}>
+          <Typography.Text>删除后它会从库位分布里消失，编码「{loc.code}」可以重新使用。</Typography.Text>
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            库位上还有机器时不允许删除，请先把机器移到别的库位。
+          </Typography.Text>
+        </Flex>
+      ),
+      okText: '确定删除',
+      okButtonProps: { danger: true },
+      cancelText: '取消',
+      onOk: () => removeLocation.mutateAsync(loc).catch(() => undefined),
+    });
+  };
+
+  const confirmToggleLocation = (loc: Location) => {
+    if (!loc.active) {
+      toggleLocation.mutate({ id: loc.id, code: loc.code, warehouseId: loc.warehouseId, active: true });
+      return;
+    }
+    modal.confirm({
+      title: `停用库位 ${loc.code}？`,
+      content: '停用后它会从库位分布和仓库下拉口径里隐藏；机器归属保留，可随时重新启用。',
+      okText: '确定停用',
+      okButtonProps: { danger: true },
+      cancelText: '取消',
+      onOk: () =>
+        toggleLocation
+          .mutateAsync({ id: loc.id, code: loc.code, warehouseId: loc.warehouseId, active: false })
+          .catch(() => undefined),
+    });
+  };
+
+  const confirmToggleWarehouse = (w: Warehouse) => {
+    if (!w.active) {
+      toggleWarehouse.mutate({ id: w.id, name: w.name, active: true });
+      return;
+    }
+    modal.confirm({
+      title: `停用仓库 ${w.name}？`,
+      content: '停用后它不再出现在库位分布、出入库等仓库选择里；库位与机器数据都保留，可随时重新启用。',
+      okText: '确定停用',
+      okButtonProps: { danger: true },
+      cancelText: '取消',
+      onOk: () => toggleWarehouse.mutateAsync({ id: w.id, name: w.name, active: false }).catch(() => undefined),
+    });
+  };
+
+  /* ---------------- 弹窗打开入口 ---------------- */
+
+  const openCreateLocation = () => {
+    if (!activeWarehouseId) {
+      message.warning('还没有仓库，请先到「仓库与库位档案」新建仓库');
+      return;
+    }
+    setLocModal({ warehouseId: activeWarehouseId });
+  };
+
+  const openEditLocation = (loc: { id: string; code: string; name: string; warehouseId: string }) => {
+    setLocModal({ id: loc.id, code: loc.code, name: loc.name, warehouseId: loc.warehouseId });
+  };
+
+  const openCreateWarehouse = () => setWhModal({});
+  const openEditWarehouse = (w: Warehouse) =>
+    setWhModal({ id: w.id, code: w.code, name: w.name, address: w.address, manager: w.manager });
+
+  const printLabel = (r: SerialItem) => {
+    setPrintData({
+      sn: r.sn,
+      model: r.product?.name ?? '',
+      cpu: r.product?.cpu,
+      gpu: r.product?.gpu,
+      ram: r.product?.ram,
+      disk: r.product?.disk,
+      inboundAt: r.inboundAt,
+      // 用这台机器自己的入库成本（标签要的是单台价，档案价只是参考）
+      priceYuan: r.costCents != null ? r.costCents / 100 : null,
+    });
+  };
+
+  // 补打标签：渲染到独立打印容器后自动调起打印，只打这一张
   useEffect(() => {
     if (!printData) return;
     const t = setTimeout(() => window.print(), 250);
     return () => clearTimeout(t);
   }, [printData]);
 
-  const refresh = () => {
-    screen.refetch();
-    qc.invalidateQueries({ queryKey: ['loc-machines'] });
-  };
-
-  const submitMove = async () => {
-    if (!targetId) return message.warning('请选择要移到的库位');
-    setMoving(true);
-    try {
-      const res = await api.post<{ moved: number; location: { code: string } }>('/stock/move-location', {
-        serialIds: selected,
-        locationId: targetId,
-      });
-      message.success(`已把 ${res.moved} 台移到 ${res.location.code}`);
-      setMoveOpen(false);
-      setSelected([]);
-      setTargetId(undefined);
-      refresh();
-    } catch (err: any) {
-      message.error(err.message);
-    } finally {
-      setMoving(false);
-    }
-  };
-
-  const confirmDelete = () => {
-    if (!active) return;
-    modal.confirm({
-      title: `删除库位 ${active.code}？`,
-      content: (
-        <div>
-          <div>删除后它会从库位分布里消失，编号「{active.code}」可以重新使用。</div>
-          <div style={{ marginTop: 6, color: '#999', fontSize: 12 }}>
-            库位上还有机器时不允许删除，请先把机器移到别的库位。
-          </div>
-        </div>
-      ),
-      okText: '确定删除',
-      okButtonProps: { danger: true },
-      cancelText: '取消',
-      onOk: async () => {
-        try {
-          await api.del(`/warehouses/${active.warehouseId}/locations/${active.id}`);
-          message.success(`已删除库位 ${active.code}`);
-          setActiveId(undefined);
-          setSelected([]);
-          screen.refetch();
-        } catch (err: any) {
-          message.error(err.message);
-        }
-      },
-    });
-  };
-
-  const submitCreate = async () => {    const values = await createForm.validateFields();
-    try {
-      await api.post(`/warehouses/${activeWarehouseId}/locations`, values);
-      message.success('库位已创建');
-      setCreateOpen(false);
-      createForm.resetFields();
-      screen.refetch();
-    } catch (err: any) {
-      message.error(err.message);
-    }
-  };
+  /* ---------------- 派生统计 ---------------- */
 
   const rows = machines.data?.items ?? [];
   const totalQty = locations.reduce((s, l) => s + l.qty, 0);
+  const busyCount = locations.filter((l) => l.qty > 0).length;
+  const freeCount = locations.length - busyCount;
 
-  return (
-    <div>
-      <PageHeader
-        title="库位管理"
-        extra={
-          <>
+  /* ---------------- Tab 1：库位总览 ---------------- */
+
+  const overview = (
+    <Flex vertical gap={16}>
+      <Card className="wms-card">
+        <Flex align="center" justify="space-between" gap={12} wrap>
+          <Flex align="center" gap={12} wrap>
+            <Typography.Text type="secondary">仓库</Typography.Text>
             <Select
-              style={{ width: 180 }}
+              style={{ width: 220 }}
               value={activeWarehouseId}
-              onChange={(v) => {
-                setWarehouseId(v);
-                setActiveId(undefined);
-                setSelected([]);
-              }}
-              options={(screen.data?.warehouses ?? []).map((w) => ({ value: w.id, label: `${w.name}（${w.qty} 台）` }))}
+              onChange={(v) => setWarehouseId(v)}
+              placeholder="选择仓库"
+              options={screenWarehouses.map((w) => ({ value: w.id, label: `${w.name}（${w.qty} 台）` }))}
             />
-            <Tag>{locations.length} 个库位 · {totalQty} 台在库</Tag>
+            <Typography.Text type="secondary">
+              共 <b className="wms-num" style={{ color: BRAND.primary }}>{locations.length}</b> 个库位 ·{' '}
+              <b className="wms-num" style={{ color: BRAND.primary }}>{totalQty}</b> 台在库
+            </Typography.Text>
+          </Flex>
+          <Flex gap={8}>
+            <Button icon={<ReloadOutlined />} loading={screen.isFetching} onClick={invalidateAll}>
+              刷新
+            </Button>
             {can('warehouse:write') && (
-              <Button icon={<AppstoreAddOutlined />} onClick={() => setCreateOpen(true)}>
-                新建库位
+              <Button type="primary" icon={<AppstoreAddOutlined />} onClick={openCreateLocation}>
+                新增库位
               </Button>
             )}
-          </>
-        }
-      />
+          </Flex>
+        </Flex>
+      </Card>
 
-      <Row gutter={[16, 16]} style={{ marginBottom: 4 }}>
+      <Row gutter={[16, 16]}>
         <Col xs={12} md={6}>
-          <Card size="small">
-            <Statistic title="库位总数" value={locations.length} suffix="个" />
-          </Card>
+          <StatCard title="库位总数" value={locations.length} suffix="个" loading={screen.isLoading} />
         </Col>
         <Col xs={12} md={6}>
-          <Card size="small">
-            <Statistic title="在用库位" value={locations.filter((l) => l.qty > 0).length} suffix="个" />
-          </Card>
+          <StatCard
+            title="在用库位"
+            value={busyCount}
+            suffix="个"
+            hint="有机器在架"
+            loading={screen.isLoading}
+          />
         </Col>
         <Col xs={12} md={6}>
-          <Card size="small">
-            <Statistic
-              title="空闲库位"
-              value={locations.filter((l) => l.qty === 0).length}
-              suffix="个"
-              valueStyle={{ color: locations.some((l) => l.qty === 0) ? '#52c41a' : undefined }}
-            />
-          </Card>
+          <StatCard
+            title="空闲库位"
+            value={freeCount}
+            suffix="个"
+            accent={freeCount > 0 ? token.colorSuccess : undefined}
+            loading={screen.isLoading}
+          />
         </Col>
         <Col xs={12} md={6}>
-          <Card size="small">
-            <Statistic title="在库机器" value={totalQty} suffix="台" />
-          </Card>
+          <StatCard
+            title="在库机器"
+            value={totalQty}
+            suffix="台"
+            hint={screen.data ? `更新于 ${fmtDateTime(screen.data.updatedAt)}` : undefined}
+            loading={screen.isLoading}
+          />
         </Col>
       </Row>
 
       <Row gutter={[16, 16]}>
         <Col xs={24} lg={12}>
-          <Card size="small" title="库位分布" extra={<Typography.Text type="secondary" style={{ fontSize: 12 }}>点库位查看机器</Typography.Text>}>
-            {locations.length === 0 && <Empty description="还没有库位" />}
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(112px, 1fr))', gap: 8 }}>
-              {locations.map((l) => {
-                const st = qtyColor(l.qty);
-                const isActive = l.id === activeId;
-                return (
-                  <div
-                    key={l.id}
-                    onClick={() => {
-                      setActiveId(l.id);
-                      setSelected([]);
-                    }}
-                    style={{
-                      ...st,
-                      borderRadius: 8,
-                      padding: '8px 10px',
-                      cursor: 'pointer',
-                      outline: isActive ? '2px solid #1668dc' : 'none',
-                      outlineOffset: 1,
-                    }}
-                  >
-                    <div style={{ fontSize: 12 }}>{l.code}</div>
-                    <div style={{ fontSize: 20, fontWeight: 700, lineHeight: 1.2 }}>
-                      {l.qty}
-                      <span style={{ fontSize: 11, fontWeight: 400, marginLeft: 2 }}>台</span>
+          <Card
+            className="wms-card"
+            title="库位分布"
+            extra={<Typography.Text type="secondary" style={{ fontSize: 12 }}>点库位查看机器</Typography.Text>}
+          >
+            {locations.length === 0 ? (
+              <Empty description={screen.isLoading ? '加载中…' : '这个仓库还没有库位'}>
+                {can('warehouse:write') && !screen.isLoading && (
+                  <Button type="primary" icon={<PlusOutlined />} onClick={openCreateLocation}>
+                    新增库位
+                  </Button>
+                )}
+              </Empty>
+            ) : (
+              <Flex gap={8} wrap>
+                {locations.map((l) => {
+                  const st = qtyColor(l.qty);
+                  const isActive = l.id === activeId;
+                  return (
+                    <div
+                      key={l.id}
+                      onClick={() => setActiveId(l.id)}
+                      style={{
+                        ...st,
+                        width: 116,
+                        borderRadius: token.borderRadius,
+                        padding: '8px 12px',
+                        cursor: 'pointer',
+                        outline: isActive ? `2px solid ${BRAND.primary}` : 'none',
+                        outlineOffset: 1,
+                      }}
+                    >
+                      <div style={{ fontSize: 12 }}>{l.code}</div>
+                      <div className="wms-num" style={{ fontSize: 20, fontWeight: 700, lineHeight: 1.2 }}>
+                        {l.qty}
+                        <span style={{ fontSize: 11, fontWeight: 400, marginLeft: 2 }}>台</span>
+                      </div>
                     </div>
-                  </div>
-                );
-              })}
-            </div>
+                  );
+                })}
+              </Flex>
+            )}
           </Card>
         </Col>
 
         <Col xs={24} lg={12}>
           <Card
-            size="small"
+            className="wms-card"
             title={active ? `库位 ${active.code}` : '库位明细'}
             extra={
-              <Space>
+              <Flex gap={8} align="center" wrap>
                 {can('stock:adjust') && (
                   <Button
                     size="small"
@@ -234,6 +589,11 @@ export default function Locations() {
                   </Button>
                 )}
                 {can('warehouse:write') && active && (
+                  <Button size="small" icon={<EditOutlined />} onClick={() => openEditLocation(active)}>
+                    编辑
+                  </Button>
+                )}
+                {can('warehouse:write') && active && (
                   <Tooltip
                     title={
                       active.qty > 0
@@ -241,110 +601,216 @@ export default function Locations() {
                         : `删除库位 ${active.code}`
                     }
                   >
-                    <Button
-                      size="small"
-                      danger
-                      type="text"
-                      icon={<DeleteOutlined />}
-                      disabled={active.qty > 0}
-                      onClick={confirmDelete}
-                    >
-                      删除库位
-                    </Button>
+                    <span>
+                      <Button
+                        size="small"
+                        danger
+                        type="text"
+                        icon={<DeleteOutlined />}
+                        disabled={active.qty > 0}
+                        onClick={() => confirmDeleteLocation(active)}
+                      >
+                        删除
+                      </Button>
+                    </span>
                   </Tooltip>
                 )}
-              </Space>
+              </Flex>
             }
           >
-            {!active && <Empty description="请先选择库位" />}
-            {active && (
-              <>
-                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                  {active.name} · 当前 {active.qty} 台
-                </Typography.Text>
-                <Table<SerialItem>
-                  rowKey="id"
-                  size="small"
-                  style={{ marginTop: 8 }}
-                  loading={machines.isLoading}
-                  dataSource={rows}
-                  pagination={false}
-                  scroll={{ x: 760, y: 420 }}
-                  rowSelection={{
-                    selectedRowKeys: selected,
-                    onChange: (keys) => setSelected(keys as string[]),
-                  }}
-                  locale={{ emptyText: '这个库位是空的' }}
-                  columns={[
-                    {
-                      title: '序列号',
-                      dataIndex: 'sn',
-                      width: 150,
-                      render: (v) => <span style={{ fontFamily: 'Consolas, monospace', fontSize: 12 }}>{v}</span>,
-                    },
-                    {
-                      title: '型号',
-                      render: (_, r) => (
+            {!active ? (
+              <Empty description="请先在左侧选择库位" />
+            ) : rows.length === 0 && !machines.isLoading ? (
+              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="这个库位是空的" />
+            ) : (
+              <Table<SerialItem>
+                rowKey="id"
+                size="middle"
+                loading={machines.isLoading}
+                dataSource={rows}
+                pagination={false}
+                scroll={{ x: 760, y: 400 }}
+                rowSelection={{
+                  selectedRowKeys: selected,
+                  onChange: (keys) => setSelected(keys as string[]),
+                }}
+                columns={[
+                  { title: '序列号', dataIndex: 'sn', width: 150, render: (v) => <SnText value={v} /> },
+                  {
+                    title: '型号',
+                    render: (_, r) =>
+                      r.product ? (
                         <Tooltip title={buildSpec(r.product)}>
-                          <div style={{ fontSize: 12 }}>{r.product?.name}</div>
+                          <span>{r.product.name}</span>
                         </Tooltip>
+                      ) : (
+                        <EmptyCell />
                       ),
-                    },
-                    { title: '入库', dataIndex: 'inboundAt', width: 92, render: (v) => fmtDate(v).slice(5) },
-                    {
-                      title: '入库价',
-                      dataIndex: 'costCents',
-                      width: 88,
-                      align: 'right',
-                      render: (v) => <span style={{ fontSize: 12 }}>{v ? yuan(v) : '-'}</span>,
-                    },
-                    {
-                      title: '备注',
-                      dataIndex: 'remark',
-                      width: 140,
-                      ellipsis: true,
-                      render: (v) =>
-                        v ? (
-                          <Tooltip title={v}>
-                            <span style={{ fontSize: 12 }}>{v}</span>
-                          </Tooltip>
-                        ) : (
-                          <span style={{ color: '#ddd' }}>—</span>
-                        ),
-                    },
-                    {
-                      title: '',
-                      width: 56,
-                      render: (_, r) => (
-                        <Tooltip title={`打印 ${LABEL.widthMm}×${LABEL.heightMm}mm 标签`}>
-                          <Button
-                            size="small"
-                            type="text"
-                            icon={<PrinterOutlined />}
-                            onClick={() =>
-                              setPrintData({
-                                sn: r.sn,
-                                model: r.product?.name ?? '',
-                                cpu: r.product?.cpu,
-                                gpu: r.product?.gpu,
-                                ram: r.product?.ram,
-                                disk: r.product?.disk,
-                                inboundAt: r.inboundAt,
-                                priceYuan:
-                                  r.product?.costCents != null ? r.product.costCents / 100 : null,
-                              })
-                            }
-                          />
+                  },
+                  { title: '状态', dataIndex: 'status', width: 90, render: (v) => <SerialStatusTag status={v} /> },
+                  {
+                    title: '入库日期',
+                    dataIndex: 'inboundAt',
+                    width: 110,
+                    render: (v) => <span className="wms-num">{fmtDate(v)}</span>,
+                  },
+                  { title: '入库价', dataIndex: 'costCents', width: 100, align: 'right', render: (v) => <Money cents={v} /> },
+                  {
+                    title: '备注',
+                    dataIndex: 'remark',
+                    width: 120,
+                    ellipsis: { showTitle: false },
+                    render: (v) =>
+                      v ? (
+                        <Tooltip title={v}>
+                          <span>{v}</span>
                         </Tooltip>
+                      ) : (
+                        <EmptyCell />
                       ),
-                    },
-                  ]}
-                />
-              </>
+                  },
+                  {
+                    title: '',
+                    width: 48,
+                    render: (_, r) => (
+                      <Tooltip title={`打印 ${LABEL.widthMm}×${LABEL.heightMm}mm 标签`}>
+                        <Button size="small" type="text" icon={<PrinterOutlined />} onClick={() => printLabel(r)} />
+                      </Tooltip>
+                    ),
+                  },
+                ]}
+              />
             )}
           </Card>
         </Col>
       </Row>
+    </Flex>
+  );
+
+  /* ---------------- Tab 2：仓库与库位档案 ---------------- */
+
+  const ledger = (
+    <Card
+      className="wms-card"
+      title={
+        <Flex align="baseline" gap={10} wrap>
+          <span>仓库档案</span>
+          <Typography.Text type="secondary" style={{ fontSize: 12, fontWeight: 400 }}>
+            展开一行即可管理该仓库的全部库位（含已停用）
+          </Typography.Text>
+        </Flex>
+      }
+      extra={
+        can('warehouse:write') && (
+          <Button type="primary" icon={<PlusOutlined />} onClick={openCreateWarehouse}>
+            新建仓库
+          </Button>
+        )
+      }
+      styles={{ body: { padding: 0 } }}
+    >
+      <Table<Warehouse>
+        rowKey="id"
+        size="middle"
+        loading={warehouses.isLoading}
+        dataSource={warehouses.data ?? []}
+        pagination={false}
+        scroll={{ x: 920 }}
+        expandable={{
+          expandedRowKeys: ledgerWhId ? [ledgerWhId] : [],
+          onExpand: (expanded, record) => setLedgerWhId(expanded ? record.id : undefined),
+          expandedRowRender: (w) => (
+            <WarehouseLocations
+              warehouse={w}
+              qtyMap={qtyMap}
+              canWrite={can('warehouse:write')}
+              onEdit={openEditLocation}
+              onToggle={confirmToggleLocation}
+              onDelete={confirmDeleteLocation}
+            />
+          ),
+        }}
+        locale={{ emptyText: <Empty description="还没有仓库，先点右上角「新建仓库」" /> }}
+        columns={[
+          { title: '仓库编码', dataIndex: 'code', width: 120, render: (v) => <span className="wms-num">{v}</span> },
+          { title: '仓库名称', dataIndex: 'name', width: 180 },
+          {
+            title: '地址',
+            dataIndex: 'address',
+            ellipsis: true,
+            render: (v) => v || <EmptyCell />,
+          },
+          { title: '负责人', dataIndex: 'manager', width: 110, render: (v) => v || <EmptyCell /> },
+          {
+            title: '库位数',
+            dataIndex: 'locationCount',
+            width: 90,
+            align: 'right',
+            render: (v) => <span className="wms-num">{v ?? 0}</span>,
+          },
+          {
+            title: '机器数',
+            dataIndex: 'serialCount',
+            width: 90,
+            align: 'right',
+            render: (v) => <span className="wms-num">{v ?? 0}</span>,
+          },
+          {
+            title: '状态',
+            dataIndex: 'active',
+            width: 90,
+            render: (v: boolean) => (
+              <Tag color={v ? 'success' : 'default'} variant="filled">
+                {v ? '启用' : '停用'}
+              </Tag>
+            ),
+          },
+          ...(can('warehouse:write')
+            ? [
+                {
+                  title: '操作',
+                  width: 140,
+                  render: (_: unknown, w: Warehouse) => (
+                    <Flex gap={4}>
+                      <Button type="link" size="small" onClick={() => openEditWarehouse(w)}>
+                        编辑
+                      </Button>
+                      <Button
+                        type="link"
+                        size="small"
+                        danger={!w.active ? undefined : true}
+                        onClick={() => confirmToggleWarehouse(w)}
+                      >
+                        {w.active ? '停用' : '启用'}
+                      </Button>
+                    </Flex>
+                  ),
+                },
+              ]
+            : []),
+        ]}
+      />
+    </Card>
+  );
+
+  const tabItems = [
+    { key: 'overview', label: '库位总览', children: overview, destroyOnHidden: true },
+    { key: 'ledger', label: '仓库与库位档案', children: ledger, destroyOnHidden: true },
+  ];
+
+  /* ---------------- 弹窗 ---------------- */
+
+  const submitMove = () => {
+    if (!targetId) {
+      message.warning('请选择要移到的库位');
+      return;
+    }
+    moveMachines.mutate({ serialIds: selected, locationId: targetId });
+  };
+
+  return (
+    <PageContainer title="库位管理" desc="维护仓库与库位档案，查看库位上的机器、移位并补打标签">
+      <Tabs items={tabItems} />
 
       {/* 移动库位 */}
       <Modal
@@ -352,15 +818,16 @@ export default function Locations() {
         open={moveOpen}
         onCancel={() => setMoveOpen(false)}
         onOk={submitMove}
-        confirmLoading={moving}
+        confirmLoading={moveMachines.isPending}
         okText="确定移动"
-        destroyOnClose
+        cancelText="取消"
+        destroyOnHidden
       >
-        <div style={{ marginBottom: 12 }}>
-          <Typography.Text type="secondary">从</Typography.Text>{' '}
-          <Typography.Text strong>{active?.code}</Typography.Text>{' '}
+        <Flex gap={8} align="center" style={{ marginBottom: 12 }}>
+          <Typography.Text type="secondary">从</Typography.Text>
+          <Typography.Text strong>{active?.code}</Typography.Text>
           <Typography.Text type="secondary">移到</Typography.Text>
-        </div>
+        </Flex>
         <Select
           style={{ width: '100%' }}
           placeholder="选择目标库位"
@@ -370,37 +837,87 @@ export default function Locations() {
             .filter((l) => l.id !== activeId)
             .map((l) => ({ value: l.id, label: `${l.code}　${l.name}（现有 ${l.qty} 台）` }))}
         />
-        <div style={{ marginTop: 12, color: '#999', fontSize: 12 }}>
-          只改库位归属，不影响库存数量，也不需要重新入库。
-        </div>
+        <Typography.Text type="secondary" style={{ display: 'block', marginTop: 12, fontSize: 12 }}>
+          只改库位归属，不影响库存数量，也不需要重新入库；跨仓请走出库里的「调拨」。
+        </Typography.Text>
       </Modal>
 
-      {/* 新建库位 */}
+      {/* 新建 / 编辑库位 */}
       <Modal
-        title="新建库位"
-        open={createOpen}
-        onCancel={() => setCreateOpen(false)}
-        onOk={() => createForm.submit()}
-        okText="创建"
-        destroyOnClose
+        title={locModal?.id ? '编辑库位' : '新建库位'}
+        open={!!locModal}
+        onCancel={() => setLocModal(null)}
+        onOk={() => locForm.submit()}
+        okText={locModal?.id ? '保存' : '创建'}
+        cancelText="取消"
+        confirmLoading={saveLocation.isPending}
+        destroyOnHidden
       >
-        <Form form={createForm} layout="vertical" onFinish={submitCreate} style={{ marginTop: 12 }}>
+        <Form<LocFormValues>
+          key={`${locModal?.id ?? 'new'}-${locModal?.warehouseId ?? ''}`}
+          form={locForm}
+          layout="vertical"
+          style={{ marginTop: 12 }}
+          initialValues={{ code: locModal?.code ?? '', name: locModal?.name ?? '' }}
+          onFinish={(v) =>
+            locModal && saveLocation.mutate({ ...v, warehouseId: locModal.warehouseId, id: locModal.id })
+          }
+        >
           <Form.Item
             name="code"
             label="库位编码"
             rules={[{ required: true, message: '请输入编码' }]}
             extra="建议用 区-架-层，如 A-03-01"
           >
-            <Input placeholder="A-03-01" />
+            <Input placeholder="A-03-01" onPressEnter={() => locForm.submit()} />
           </Form.Item>
           <Form.Item name="name" label="库位名称" rules={[{ required: true, message: '请输入名称' }]}>
-            <Input placeholder="A区 3号架 1层" />
+            <Input placeholder="A区 3号架 1层" onPressEnter={() => locForm.submit()} />
           </Form.Item>
         </Form>
       </Modal>
 
-      {/* 补打标签：渲染到 body 下的打印容器，打印时只打这一张 */}
+      {/* 新建 / 编辑仓库 */}
+      <Modal
+        title={whModal?.id ? '编辑仓库' : '新建仓库'}
+        open={!!whModal}
+        onCancel={() => setWhModal(null)}
+        onOk={() => whForm.submit()}
+        okText={whModal?.id ? '保存' : '创建'}
+        cancelText="取消"
+        confirmLoading={saveWarehouse.isPending}
+        destroyOnHidden
+      >
+        <Form<WhFormValues>
+          key={`${whModal?.id ?? 'new'}`}
+          form={whForm}
+          layout="vertical"
+          style={{ marginTop: 12 }}
+          initialValues={{
+            code: whModal?.code ?? '',
+            name: whModal?.name ?? '',
+            address: whModal?.address ?? '',
+            manager: whModal?.manager ?? '',
+          }}
+          onFinish={(v) => whModal && saveWarehouse.mutate({ ...v, id: whModal.id })}
+        >
+          <Form.Item name="code" label="仓库编码" rules={[{ required: true, message: '请输入编码' }]} extra="如 WH-01，全站唯一">
+            <Input placeholder="WH-01" onPressEnter={() => whForm.submit()} />
+          </Form.Item>
+          <Form.Item name="name" label="仓库名称" rules={[{ required: true, message: '请输入名称' }]}>
+            <Input placeholder="中心仓" onPressEnter={() => whForm.submit()} />
+          </Form.Item>
+          <Form.Item name="address" label="地址">
+            <Input placeholder="选填，如 高新区天府二街 88 号" />
+          </Form.Item>
+          <Form.Item name="manager" label="负责人">
+            <Input placeholder="选填" />
+          </Form.Item>
+        </Form>
+      </Modal>
+
+      {/* 补打标签：渲染到 body 下的独立打印容器，打印时只打这一张 */}
       <PrintLabel data={printData} />
-    </div>
+    </PageContainer>
   );
 }

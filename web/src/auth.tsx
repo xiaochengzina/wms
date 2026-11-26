@@ -74,8 +74,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   if (loading) {
     return (
-      <div style={{ height: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-        <Spin size="large" tip="正在加载…" />
+      <div style={{ height: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 12 }}>
+        <Spin size="large" />
+        <span style={{ color: 'rgba(0,0,0,0.45)' }}>正在加载…</span>
       </div>
     );
   }

@@ -1,13 +1,13 @@
 import { useMemo, useState } from 'react';
-import PageHeader from '../components/PageHeader';
-import {
-  App as AntApp, Button, Card, Col, Empty, Form, Input, Row, Select, Space, Table, Tag, Tooltip, Typography,
-} from 'antd';
+import { App as AntApp, Button, Card, Col, Empty, Flex, Form, Input, Row, Select, Table, Tag, Tooltip, Typography } from 'antd';
 import { ReloadOutlined, SearchOutlined } from '@ant-design/icons';
 import { useQuery } from '@tanstack/react-query';
-import { api, fmtDate, yuan } from '../api';
+import { api, fmtDate } from '../api';
 import type { Paged, SerialItem } from '../types';
 import { SERIAL_STATUS } from '@shared/constants';
+import { BRAND } from '../theme';
+import PageContainer from '../ui/PageContainer';
+import { EmptyCell, Money, SerialStatusTag, SnText } from '../ui/Bits';
 
 interface Filters {
   sn?: string;
@@ -18,14 +18,16 @@ interface Filters {
   status?: string;
 }
 
+const INITIAL: Filters = { status: 'IN_STOCK' };
+
 export default function Query() {
   const { message } = AntApp.useApp();
-  const [form] = Form.useForm();
-  const [filters, setFilters] = useState<Filters>({ status: 'IN_STOCK' });
+  const [form] = Form.useForm<Filters>();
+  const [filters, setFilters] = useState<Filters>(INITIAL);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
 
-  /** 把「内存/硬盘」一栏拆成两个条件：16+512 → 内存 16、硬盘 512 */
+  /** 「内存/硬盘」合写一栏：16+512 → 内存 16、硬盘 512 */
   const params = useMemo(() => {
     const mem = (filters.memDisk ?? '').trim();
     let ram = mem;
@@ -51,7 +53,13 @@ export default function Query() {
 
   const { data, isLoading, isFetching } = useQuery({
     queryKey: ['query-serials', params],
-    queryFn: () => api.get<Paged<SerialItem>>('/stock/serials', params),
+    queryFn: () =>
+      api
+        .get<Paged<SerialItem>>('/stock/serials', params)
+        .catch((err) => {
+          message.error((err as Error).message);
+          throw err;
+        }),
   });
 
   const submit = (values: Filters) => {
@@ -60,56 +68,46 @@ export default function Query() {
   };
 
   const reset = () => {
-    form.resetFields();
-    form.setFieldsValue({ status: 'IN_STOCK' });
+    form.setFieldsValue(INITIAL);
     setPage(1);
-    setFilters({ status: 'IN_STOCK' });
+    setFilters(INITIAL);
   };
 
   const rows = data?.items ?? [];
   const locCount = new Set(rows.map((r) => r.location?.code ?? '未归位')).size;
 
   return (
-    <div>
-      <PageHeader
-        title="库位查询"
-        desc={
-          <span>
-            按型号、配置或序列号查机器放在哪个库位；不填条件就是查看全部在库机器
-          </span>
-        }
-      />
-
-      <Card size="small" style={{ marginBottom: 14 }}>
-        <Form form={form} layout="vertical" onFinish={submit} initialValues={{ status: 'IN_STOCK' }}>
-          <Row gutter={12}>
-            <Col xs={24} md={7}>
-              <Form.Item name="model" label="型号" style={{ marginBottom: 8 }}>
+    <PageContainer title="库位查询" desc="按型号、配置或序列号查机器放在哪个库位，不填条件即查看全部在库机器">
+      <Card className="wms-card" styles={{ body: { paddingBottom: 12 } }}>
+        <Form form={form} layout="vertical" initialValues={INITIAL} onFinish={submit}>
+          <Row gutter={[16, 0]}>
+            <Col xs={24} md={12} lg={6}>
+              <Form.Item name="model" label="型号">
                 <Input allowClear placeholder="如 ThinkPad X1 Carbon" onPressEnter={() => form.submit()} />
               </Form.Item>
             </Col>
-            <Col xs={12} md={4}>
-              <Form.Item name="cpu" label="CPU" style={{ marginBottom: 8 }}>
+            <Col xs={12} md={5} lg={4}>
+              <Form.Item name="cpu" label="CPU">
                 <Input allowClear placeholder="如 i7-1365U" onPressEnter={() => form.submit()} />
               </Form.Item>
             </Col>
-            <Col xs={12} md={3}>
-              <Form.Item name="gpu" label="显卡" style={{ marginBottom: 8 }}>
+            <Col xs={12} md={3} lg={3}>
+              <Form.Item name="gpu" label="显卡">
                 <Input allowClear placeholder="如 核显" onPressEnter={() => form.submit()} />
               </Form.Item>
             </Col>
-            <Col xs={12} md={4}>
-              <Form.Item name="memDisk" label="内存 / 硬盘" style={{ marginBottom: 8 }} tooltip="可以只填一个，也可以填 16+512 同时匹配">
+            <Col xs={12} md={4} lg={4}>
+              <Form.Item name="memDisk" label="内存 / 硬盘" tooltip="可以只填一个，也可以填 16+512 同时匹配">
                 <Input allowClear placeholder="16+512" onPressEnter={() => form.submit()} />
               </Form.Item>
             </Col>
-            <Col xs={12} md={3}>
-              <Form.Item name="sn" label="序列号" style={{ marginBottom: 8 }}>
+            <Col xs={12} md={5} lg={4}>
+              <Form.Item name="sn" label="序列号">
                 <Input allowClear placeholder="扫码或输入" onPressEnter={() => form.submit()} />
               </Form.Item>
             </Col>
-            <Col xs={24} md={3}>
-              <Form.Item name="status" label="状态" style={{ marginBottom: 8 }}>
+            <Col xs={12} md={5} lg={3}>
+              <Form.Item name="status" label="状态">
                 <Select
                   options={[
                     { value: 'IN_STOCK', label: '在库' },
@@ -122,35 +120,50 @@ export default function Query() {
               </Form.Item>
             </Col>
           </Row>
-          <Space>
-            <Button type="primary" htmlType="submit" icon={<SearchOutlined />} loading={isFetching}>
+          <Flex gap={12} align="center" wrap>
+            <Button type="primary" htmlType="submit" icon={<SearchOutlined />} loading={isFetching && !isLoading}>
               查询
             </Button>
             <Button icon={<ReloadOutlined />} onClick={reset}>
               重置
             </Button>
-            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              共 <b>{data?.total ?? 0}</b> 台{rows.length > 0 && `，本页涉及 ${locCount} 个库位`}
-            </Typography.Text>
-          </Space>
+            {data && rows.length > 0 && (
+              <Typography.Text type="secondary" style={{ fontSize: 13 }}>
+                本页涉及 <b style={{ color: BRAND.primary }}>{locCount}</b> 个库位
+              </Typography.Text>
+            )}
+          </Flex>
         </Form>
       </Card>
 
-      <Card size="small" styles={{ body: { padding: rows.length ? 0 : 24 } }}>
+      <Card
+        className="wms-card"
+        style={{ marginTop: 16 }}
+        title={
+          <span>
+            查询结果
+            <Typography.Text type="secondary" style={{ fontSize: 13, marginLeft: 10, fontWeight: 400 }}>
+              共 <b className="wms-num">{data?.total ?? 0}</b> 台
+            </Typography.Text>
+          </span>
+        }
+        styles={{ body: rows.length || isLoading ? { padding: 0 } : { padding: 32 } }}
+      >
         {!isLoading && rows.length === 0 ? (
-          <Empty description="没有符合条件的机器" />
+          <Empty description="没有符合条件的机器，试试放宽状态或清空条件" />
         ) : (
           <Table<SerialItem>
             rowKey="id"
             size="middle"
             loading={isLoading}
             dataSource={rows}
-            scroll={{ x: 1400 }}
+            scroll={{ x: 1280 }}
             pagination={{
               current: page,
               pageSize,
               total: data?.total ?? 0,
               showSizeChanger: true,
+              pageSizeOptions: [20, 50, 100, 200],
               showTotal: (t) => `共 ${t} 台`,
               onChange: (p, ps) => {
                 setPage(p);
@@ -160,61 +173,41 @@ export default function Query() {
             columns={[
               {
                 title: '库位',
-                dataIndex: 'location',
-                width: 120,
+                width: 110,
                 render: (_, r) =>
                   r.location ? (
-                    <Tag color="blue" style={{ fontSize: 14, fontWeight: 600, padding: '2px 8px' }}>
+                    <Tag color="blue" variant="filled" className="wms-num" style={{ fontSize: 14, fontWeight: 600, padding: '2px 10px' }}>
                       {r.location.code}
                     </Tag>
                   ) : (
-                    <Tag>未归位</Tag>
+                    <Tag variant="filled">未归位</Tag>
                   ),
               },
-              {
-                title: '序列号',
-                dataIndex: 'sn',
-                width: 170,
-                render: (v) => <span style={{ fontFamily: 'Consolas, monospace' }}>{v}</span>,
-              },
-              {
-                title: '型号',
-                width: 220,
-                render: (_, r) => <div>{r.product?.name}</div>,
-              },
-              { title: 'CPU', width: 130, render: (_, r) => r.product?.cpu || '-' },
-              { title: '显卡', width: 100, render: (_, r) => r.product?.gpu || '-' },
+              { title: '序列号', width: 170, render: (_, r) => <SnText value={r.sn} /> },
+              { title: '型号', width: 220, ellipsis: true, render: (_, r) => r.product?.name ?? <EmptyCell /> },
+              { title: 'CPU', width: 130, render: (_, r) => r.product?.cpu || <EmptyCell /> },
+              { title: '显卡', width: 100, render: (_, r) => r.product?.gpu || <EmptyCell /> },
               {
                 title: '内存 / 硬盘',
-                width: 130,
-                render: (_, r) => [r.product?.ram, r.product?.disk].filter(Boolean).join(' / ') || '-',
+                width: 120,
+                render: (_, r) =>
+                  [r.product?.ram, r.product?.disk].filter(Boolean).join(' / ') || <EmptyCell />,
               },
-              {
-                title: '状态',
-                dataIndex: 'status',
-                width: 90,
-                render: (v) => <Tag color={SERIAL_STATUS[v]?.color}>{SERIAL_STATUS[v]?.label ?? v}</Tag>,
-              },
-              { title: '入库日期', dataIndex: 'inboundAt', width: 110, render: (v) => fmtDate(v) },
-              {
-                title: '入库价',
-                dataIndex: 'costCents',
-                width: 100,
-                align: 'right',
-                render: (v) => (v ? yuan(v) : '-'),
-              },
+              { title: '状态', dataIndex: 'status', width: 90, render: (v) => <SerialStatusTag status={v} /> },
+              { title: '入库日期', dataIndex: 'inboundAt', width: 110, render: (v) => <span className="wms-num">{fmtDate(v)}</span> },
+              { title: '入库价', dataIndex: 'costCents', width: 110, align: 'right', render: (v) => <Money cents={v} /> },
               {
                 title: '备注',
                 dataIndex: 'remark',
-                width: 200,
-                ellipsis: true,
-                render: (v) => (v ? <Tooltip title={v}>{v}</Tooltip> : <span style={{ color: '#ccc' }}>—</span>),
+                width: 180,
+                ellipsis: { showTitle: false },
+                render: (v) => (v ? <Tooltip title={v}>{v}</Tooltip> : <EmptyCell />),
               },
-              { title: '所在仓库', width: 110, render: (_, r) => r.warehouse?.name ?? '-' },
+              { title: '仓库', width: 110, render: (_, r) => r.warehouse?.name ?? <EmptyCell /> },
             ]}
           />
         )}
       </Card>
-    </div>
+    </PageContainer>
   );
 }

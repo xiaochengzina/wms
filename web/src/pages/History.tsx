@@ -1,17 +1,26 @@
-import { useState } from 'react';
-import PageHeader from '../components/PageHeader';
+import { useMemo, useState } from 'react';
 import {
-  App as AntApp, Button, Card, DatePicker, Dropdown, Input, Select, Space, Table, Tabs, Tag, Tooltip, Typography,
+  App as AntApp, Button, Card, Col, DatePicker, Descriptions, Drawer, Dropdown, Empty, Flex, Form,
+  Input, Row, Select, Space, Table, Tabs, Tag, Tooltip, Typography,
 } from 'antd';
-import { DownloadOutlined, StopOutlined } from '@ant-design/icons';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import dayjs from 'dayjs';
-import { api, downloadFile, fmtDateTime, yuan } from '../api';
+import { DownOutlined, DownloadOutlined, ReloadOutlined, SearchOutlined, StopOutlined } from '@ant-design/icons';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import dayjs, { type Dayjs } from 'dayjs';
+import { api, downloadFile, fmtDate, fmtDateTime } from '../api';
+import type { ApiError } from '../api';
 import { useAuth } from '../auth';
-import { INBOUND_TYPES, ORDER_STATUS, OUTBOUND_TYPES } from '@shared/constants';
-import type { Paged } from '../types';
+import { INBOUND_TYPES, OUTBOUND_TYPES, PAGINATION } from '@shared/constants';
+import type { InboundLine, Order, Paged } from '../types';
+import PageContainer from '../ui/PageContainer';
+import { EmptyCell, Money, OrderStatusTag, SnText } from '../ui/Bits';
 
-interface HistoryRow {
+/** 后端导出接口的条数上限（超过只给最近的一部分） */
+const EXPORT_MAX = 20000;
+
+type MsgApi = ReturnType<typeof AntApp.useApp>['message'];
+
+/** 出入库记录行（/history 聚合入库单 + 出库单后的形状） */
+interface FlowRow {
   id: string;
   direction: 'IN' | 'OUT';
   orderNo: string;
@@ -31,6 +40,7 @@ interface HistoryRow {
   remark: string;
 }
 
+/** 库位移动记录行（/history/moves，来自审计日志的 MOVE_LOCATION） */
 interface MoveRow {
   id: string;
   at: string;
@@ -42,450 +52,729 @@ interface MoveRow {
   warehouse: string;
 }
 
-/** 状态筛选：全部 / 排除已作废 / 只看已作废 */
+interface FlowForm {
+  direction: string;
+  status: string;
+  type: string;
+  keyword: string;
+  range: [Dayjs | null, Dayjs | null] | null;
+}
+
+interface MoveForm {
+  keyword: string;
+  range: [Dayjs | null, Dayjs | null] | null;
+}
+
+const INITIAL_FLOW: FlowForm = { direction: 'ALL', status: 'ALL', type: 'ALL', keyword: '', range: null };
+const INITIAL_MOVE: MoveForm = { keyword: '', range: null };
+
+/** 状态筛选：后端支持 ALL / VALID（排除作废）/ CANCELLED（只看作废） */
 const STATUS_OPTIONS = [
   { value: 'ALL', label: '全部状态' },
   { value: 'VALID', label: '排除已作废' },
   { value: 'CANCELLED', label: '只看已作废' },
 ];
 
-/** 类型下拉：入库类型 + 出库类型 */
+/** 类型下拉：入库类型 + 出库类型，前缀区分避免 TRANSFER 等重名 */
 const TYPE_OPTIONS = [
   { value: 'ALL', label: '全部类型' },
-  ...Object.entries(INBOUND_TYPES).map(([value, v]) => ({ value, label: `入库·${v.label}` })),
-  ...Object.entries(OUTBOUND_TYPES).map(([value, v]) => ({ value, label: `出库·${v.label}` })),
+  ...Object.entries(INBOUND_TYPES).map(([value, meta]) => ({ value, label: `入库·${meta.label}` })),
+  ...Object.entries(OUTBOUND_TYPES).map(([value, meta]) => ({ value, label: `出库·${meta.label}` })),
 ];
 
-function HistoryTab() {
+const EXPORT_MENU = {
+  items: [
+    { key: 'xlsx', label: '导出 Excel（.xlsx，推荐）' },
+    { key: 'csv', label: '导出 CSV（给脚本或别的软件用）' },
+  ],
+};
+
+/** 调导出接口并按结果提示（truncated 单独警告，成功提示行数） */
+async function downloadSheet(
+  opts: { base: string; kind: 'xlsx' | 'csv'; query: Record<string, string | undefined>; filename: string },
+  message: MsgApi,
+) {
+  const search = new URLSearchParams();
+  for (const [k, v] of Object.entries(opts.query)) {
+    if (v !== undefined && v !== '') search.set(k, v);
+  }
+  const path = opts.kind === 'xlsx' ? `${opts.base}.xlsx` : opts.base;
+  const name = `${opts.filename}-${dayjs().format('YYYYMMDD-HHmm')}.${opts.kind}`;
+  const { rows, truncated } = await downloadFile(`${path}?${search.toString()}`, name);
+  if (truncated) {
+    message.warning(`记录超过 ${EXPORT_MAX} 条，本次只导出了最近的 ${EXPORT_MAX} 条 —— 请缩小日期范围分批导出`, 6);
+  } else {
+    message.success(rows != null ? `已导出 ${rows} 条记录` : '已导出');
+  }
+}
+
+/** 把表单里的日期范围换成接口要的 from/to 字符串 */
+function rangeQuery(range: MoveForm['range']) {
+  const [from, to] = range ?? [];
+  return { from: from?.format('YYYY-MM-DD'), to: to?.format('YYYY-MM-DD') };
+}
+
+// ------------------------------------------------------------------ 单据详情抽屉
+
+function OrderDrawer({ row, onClose }: { row: FlowRow; onClose: () => void }) {
+  const isIn = row.direction === 'IN';
+
+  const { data, isLoading } = useQuery({
+    queryKey: ['history-order', row.direction, row.id],
+    queryFn: () => api.get<Order>(`/${isIn ? 'inbound' : 'outbound'}/${row.id}`),
+  });
+
+  const typeLabel = (isIn ? INBOUND_TYPES : OUTBOUND_TYPES)[data?.type ?? row.type]?.label ?? data?.type ?? row.typeLabel;
+
+  return (
+    <Drawer
+      open
+      onClose={onClose}
+      destroyOnHidden
+      width={760}
+      title={
+        <Flex align="center" gap={10} wrap>
+          <span>单据详情</span>
+          <Typography.Text type="secondary" className="wms-num" style={{ fontWeight: 400 }}>
+            {row.orderNo}
+          </Typography.Text>
+        </Flex>
+      }
+    >
+      {data ? (
+        <Flex vertical gap={16}>
+          <Descriptions
+            bordered
+            size="small"
+            column={2}
+            items={[
+              { key: 'type', label: '类型', children: typeLabel },
+              { key: 'status', label: '状态', children: <OrderStatusTag status={data.status} /> },
+              { key: 'biz', label: '业务日期', children: <span className="wms-num">{fmtDate(data.bizDate)}</span> },
+              { key: 'confirm', label: '确认时间', children: data.confirmedAt ? <span className="wms-num">{fmtDateTime(data.confirmedAt)}</span> : <EmptyCell /> },
+              { key: 'wh', label: '仓库', children: data.warehouse?.name ?? <EmptyCell /> },
+              { key: 'op', label: '操作人', children: data.operator?.displayName ?? <EmptyCell /> },
+              { key: 'partner', label: '往来单位', children: data.partner?.name || <EmptyCell /> },
+              { key: 'ref', label: '参考单号', children: data.refNo || <EmptyCell /> },
+              { key: 'qty', label: '总数量', children: <span className="wms-num">{data.totalQty} 台</span> },
+              { key: 'amt', label: '总金额', children: <Money cents={data.totalAmountCents} /> },
+              { key: 'remark', label: '备注', span: 2, children: data.remark || <EmptyCell /> },
+            ]}
+          />
+          <Table<InboundLine>
+            rowKey={(l) => l.id ?? `${l.productId}-${l.qty}`}
+            size="small"
+            pagination={false}
+            dataSource={data.lines ?? []}
+            scroll={{ x: 680 }}
+            columns={[
+              {
+                title: '型号',
+                width: 220,
+                ellipsis: { showTitle: false },
+                render: (_, l) => (
+                  <Tooltip title={l.product?.name}>
+                    <span>
+                      {l.product?.name ?? <EmptyCell />}
+                      {l.product?.sku && (
+                        <Typography.Text type="secondary" style={{ fontSize: 12, marginLeft: 6 }}>
+                          {l.product.sku}
+                        </Typography.Text>
+                      )}
+                    </span>
+                  </Tooltip>
+                ),
+              },
+              { title: '数量', dataIndex: 'qty', width: 70, align: 'right', render: (v: number) => <span className="wms-num">{v} 台</span> },
+              {
+                title: '单价',
+                width: 100,
+                align: 'right',
+                render: (_, l) => <Money cents={l.unitPriceCents ?? l.unitCostCents} />,
+              },
+              {
+                title: '序列号',
+                width: 200,
+                ellipsis: { showTitle: false },
+                render: (_, l) =>
+                  l.sns?.length ? (
+                    <Tooltip title={l.sns.join('、')}>
+                      <span className="wms-sn">
+                        {l.sns.slice(0, 2).join('、')}
+                        {l.sns.length > 2 && (
+                          <Typography.Text type="secondary"> 等 {l.sns.length} 台</Typography.Text>
+                        )}
+                      </span>
+                    </Tooltip>
+                  ) : (
+                    <EmptyCell />
+                  ),
+              },
+              {
+                title: '备注',
+                dataIndex: 'remark',
+                width: 120,
+                ellipsis: { showTitle: false },
+                render: (v: string | null | undefined) => (v ? <Tooltip title={v}>{v}</Tooltip> : <EmptyCell />),
+              },
+            ]}
+          />
+        </Flex>
+      ) : (
+        <Card loading={isLoading} className="wms-card">
+          <Empty description={isLoading ? undefined : '单据加载失败，请稍后重试'} />
+        </Card>
+      )}
+    </Drawer>
+  );
+}
+
+// ------------------------------------------------------------------ Tab 1：出入库记录
+
+function FlowTab() {
   const { can } = useAuth();
   const { message, modal } = AntApp.useApp();
   const qc = useQueryClient();
 
+  const [form] = Form.useForm<FlowForm>();
+  const [filters, setFilters] = useState<FlowForm>(INITIAL_FLOW);
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
-  const [direction, setDirection] = useState('ALL');
-  const [status, setStatus] = useState('ALL');
-  const [type, setType] = useState('ALL');
-  const [keyword, setKeyword] = useState('');
-  const [range, setRange] = useState<[string, string] | null>(null);
+  const [pageSize, setPageSize] = useState(PAGINATION.defaultPageSize);
   const [exporting, setExporting] = useState(false);
+  const [detail, setDetail] = useState<FlowRow | null>(null);
 
-  const filters = {
-    direction,
-    status,
-    type: type === 'ALL' ? undefined : type,
-    q: keyword || undefined,
-    from: range?.[0],
-    to: range?.[1],
-  };
+  const baseQuery = useMemo(
+    () => ({
+      direction: filters.direction,
+      status: filters.status,
+      type: filters.type === 'ALL' ? undefined : filters.type,
+      q: filters.keyword?.trim() || undefined,
+      ...rangeQuery(filters.range),
+    }),
+    [filters],
+  );
 
-  const { data, isLoading } = useQuery({
-    queryKey: ['history', page, pageSize, filters],
-    queryFn: () => api.get<Paged<HistoryRow>>('/history', { page, pageSize, ...filters }),
+  const params = useMemo(() => ({ page, pageSize, ...baseQuery }), [page, pageSize, baseQuery]);
+
+  const { data, isLoading, isFetching } = useQuery({
+    queryKey: ['history', params],
+    queryFn: () =>
+      api
+        .get<Paged<FlowRow>>('/history', params)
+        .catch((err) => {
+          message.error((err as ApiError).message);
+          throw err;
+        }),
   });
 
-  const exportFile = async (kind: 'xlsx' | 'csv') => {
-    setExporting(true);
-    try {
-      const params = new URLSearchParams();
-      params.set('direction', direction);
-      params.set('status', status);
-      if (type !== 'ALL') params.set('type', type);
-      if (keyword) params.set('q', keyword);
-      if (range?.[0]) params.set('from', range[0]);
-      if (range?.[1]) params.set('to', range[1]);
-
-      const path = kind === 'xlsx' ? '/api/history/export.xlsx' : '/api/history/export';
-      const { rows: n, truncated } = await downloadFile(
-        `${path}?${params.toString()}`,
-        `出入库记录-${dayjs().format('YYYYMMDD-HHmm')}.${kind}`,
-      );
-      if (truncated) {
-        message.warning(`记录超过 2 万条，本次只导出了最近的 2 万条 —— 请缩小日期范围分批导出`, 6);
-      } else {
-        message.success(n != null ? `已导出 ${n} 条记录` : '已导出');
-      }
-    } catch (err: any) {
-      message.error(err?.message ?? '导出失败');
-    } finally {
-      setExporting(false);
-    }
-  };
-
-  const cancel = async (row: HistoryRow) => {
-    const url = `/${row.direction === 'IN' ? 'inbound' : 'outbound'}/${row.id}/cancel`;
-    try {
-      await api.post(url);
+  const cancelMut = useMutation({
+    mutationFn: (row: FlowRow) => api.post(`/${row.direction === 'IN' ? 'inbound' : 'outbound'}/${row.id}/cancel`),
+    onSuccess: () => {
       message.success('已作废，库存已自动回滚');
       qc.invalidateQueries({ queryKey: ['history'] });
       qc.invalidateQueries({ queryKey: ['screen'] });
-    } catch (err: any) {
-      message.error(err.message);
-    }
-  };
-
-  const resetPage = () => setPage(1);
-
-  return (
-    <Card
-      size="small"
-      title="出入库记录"
-      extra={
-        <Space wrap>
-          <Tooltip title="按业务方向筛选">
-            <Select
-              style={{ width: 108 }}
-              value={direction}
-              onChange={(v) => {
-                resetPage();
-                setDirection(v);
-              }}
-              options={[
-                { value: 'ALL', label: '全部方向' },
-                { value: 'IN', label: '只看入库' },
-                { value: 'OUT', label: '只看出库' },
-              ]}
-            />
-          </Tooltip>
-          <Tooltip title="作废的单据默认也算在内，可以在这里排除掉">
-            <Select
-              style={{ width: 120 }}
-              value={status}
-              onChange={(v) => {
-                resetPage();
-                setStatus(v);
-              }}
-              options={STATUS_OPTIONS}
-            />
-          </Tooltip>
-          <Select
-            style={{ width: 130 }}
-            value={type}
-            onChange={(v) => {
-              resetPage();
-              setType(v);
-            }}
-            options={TYPE_OPTIONS}
-          />
-          <Input
-            allowClear
-            prefix={<span style={{ color: '#bbb' }}>🔍</span>}
-            placeholder="单号 / SN / 型号"
-            style={{ width: 180 }}
-            onPressEnter={(e) => {
-              resetPage();
-              setKeyword((e.target as HTMLInputElement).value);
-            }}
-            onChange={(e) => {
-              if (!e.target.value) {
-                setKeyword('');
-                resetPage();
-              }
-            }}
-          />
-          <DatePicker.RangePicker
-            style={{ width: 230 }}
-            onChange={(v) => {
-              resetPage();
-              setRange(v && v[0] && v[1] ? [v[0].format('YYYY-MM-DD'), v[1].format('YYYY-MM-DD')] : null);
-            }}
-          />
-          <Tooltip title="把当前筛选条件下的全部记录导出（不受分页影响）">
-            <Dropdown.Button
-              icon={<DownloadOutlined />}
-              loading={exporting}
-              onClick={() => exportFile('xlsx')}
-              menu={{
-                items: [
-                  { key: 'xlsx', label: '导出 Excel（.xlsx，推荐）' },
-                  { key: 'csv', label: '导出 CSV（给脚本或别的软件用）' },
-                ],
-                onClick: ({ key }) => exportFile(key as 'xlsx' | 'csv'),
-              }}
-            >
-              导出 Excel
-            </Dropdown.Button>
-          </Tooltip>
-        </Space>
-      }
-    >
-      <Table<HistoryRow>
-        rowKey="id"
-        size="middle"
-        loading={isLoading}
-        dataSource={data?.items ?? []}
-        scroll={{ x: 1480 }}
-        pagination={{
-          current: page,
-          pageSize,
-          total: data?.total ?? 0,
-          showSizeChanger: true,
-          showTotal: (t) => `共 ${t} 条`,
-          onChange: (p, ps) => {
-            setPage(p);
-            setPageSize(ps);
-          },
-        }}
-        columns={[
-          {
-            title: '业务日期',
-            dataIndex: 'bizDate',
-            width: 140,
-            // 主显业务日期（补录的历史单靠它才是正确的时间顺序），
-            // 下面小字是真正录入系统的时间 —— 批量导入时全都一样，这是正常的
-            render: (_v, r) => (
-              <div>
-                <div style={{ fontWeight: 600 }}>{String(r.bizDate).slice(0, 10)}</div>
-                <div style={{ fontSize: 11, color: '#999' }}>
-                  录入 {fmtDateTime(r.confirmedAt ?? r.createdAt).slice(5)}
-                </div>
-              </div>
-            ),
-          },
-          {
-            title: '方向',
-            dataIndex: 'direction',
-            width: 70,
-            render: (v) => (v === 'IN' ? <Tag color="green">入库</Tag> : <Tag color="orange">出库</Tag>),
-          },
-          // 状态放在前面：已作废的单据是重点要看的，不能藏在右边要横向滚动才看见
-          {
-            title: '状态',
-            dataIndex: 'status',
-            width: 90,
-            render: (v) => <Tag color={ORDER_STATUS[v]?.color}>{ORDER_STATUS[v]?.label ?? v}</Tag>,
-          },
-          { title: '单号', dataIndex: 'orderNo', width: 160 },
-          { title: '类型', dataIndex: 'typeLabel', width: 95 },
-          {
-            title: '型号',
-            width: 180,
-            render: (_, r) => (
-              <Tooltip title={r.productNames.join('、')}>
-                <div style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                  {r.productNames[0] ?? '-'}
-                  {r.productNames.length > 1 && <span style={{ color: '#999' }}> 等 {r.productNames.length} 种</span>}
-                </div>
-              </Tooltip>
-            ),
-          },
-          {
-            title: '序列号',
-            width: 170,
-            render: (_, r) => {
-              const first = r.sns[0];
-              if (!first) return <span style={{ color: '#ccc' }}>—</span>;
-              return (
-                <Tooltip title={r.sns.join('、')}>
-                  <span style={{ fontFamily: 'Consolas, monospace', fontSize: 12 }}>
-                    {first}
-                    {r.sns.length > 1 && <span style={{ color: '#999' }}> +{r.sns.length - 1}</span>}
-                  </span>
-                </Tooltip>
-              );
-            },
-          },
-          { title: '数量', dataIndex: 'totalQty', width: 60, align: 'right', render: (v) => `${v} 台` },
-          {
-            title: '金额',
-            dataIndex: 'totalAmountCents',
-            width: 100,
-            align: 'right',
-            render: (v) => (v ? yuan(v) : '-'),
-          },
-          { title: '仓库', dataIndex: 'warehouse', width: 80 },
-          { title: '操作人', dataIndex: 'operator', width: 90 },
-          {
-            title: '备注',
-            dataIndex: 'remark',
-            width: 200,
-            ellipsis: true,
-            render: (v) => (v ? <Tooltip title={v}>{v}</Tooltip> : <span style={{ color: '#ccc' }}>—</span>),
-          },
-          {
-            title: '操作',
-            width: 70,
-            fixed: 'right',
-            render: (_, r) =>
-              r.status !== 'CANCELLED' && can('inbound:write') ? (
-                <Button
-                  size="small"
-                  type="link"
-                  danger
-                  icon={<StopOutlined />}
-                  onClick={() =>
-                    modal.confirm({
-                      title: r.status === 'DRAFT' ? '作废这张单据？' : '撤销这条记录？',
-                      content:
-                        r.status === 'CONFIRMED'
-                          ? '系统会自动反向冲销库存，并把机器恢复原状。如果这些机器之后又发生过别的业务，作废会被拒绝。'
-                          : '作废后不可恢复。',
-                      okText: '确定作废',
-                      okButtonProps: { danger: true },
-                      cancelText: '取消',
-                      onOk: () => cancel(r),
-                    })
-                  }
-                >
-                  作废
-                </Button>
-              ) : null,
-          },
-        ]}
-      />
-    </Card>
-  );
-}
-
-function MoveTab() {
-  const { message } = AntApp.useApp();
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
-  const [keyword, setKeyword] = useState('');
-  const [range, setRange] = useState<[string, string] | null>(null);
-  const [exporting, setExporting] = useState(false);
-
-  const { data, isLoading } = useQuery({
-    queryKey: ['history-moves', page, pageSize, keyword, range],
-    queryFn: () =>
-      api.get<Paged<MoveRow>>('/history/moves', {
-        page,
-        pageSize,
-        q: keyword || undefined,
-        from: range?.[0],
-        to: range?.[1],
-      }),
+    },
+    onError: (err) => message.error((err as ApiError).message),
   });
 
-  const exportFile = async (kind: 'xlsx' | 'csv') => {
+  const submit = (values: FlowForm) => {
+    setPage(1);
+    setFilters(values);
+  };
+
+  const reset = () => {
+    form.setFieldsValue(INITIAL_FLOW);
+    setPage(1);
+    setFilters(INITIAL_FLOW);
+  };
+
+  const exportNow = async (kind: 'xlsx' | 'csv') => {
     setExporting(true);
     try {
-      const params = new URLSearchParams();
-      if (keyword) params.set('q', keyword);
-      if (range?.[0]) params.set('from', range[0]);
-      if (range?.[1]) params.set('to', range[1]);
-      const path = kind === 'xlsx' ? '/api/history/moves/export.xlsx' : '/api/history/moves/export';
-      const { truncated } = await downloadFile(
-        `${path}?${params.toString()}`,
-        `库位移动记录-${dayjs().format('YYYYMMDD-HHmm')}.${kind}`,
+      await downloadSheet(
+        { base: '/api/history/export', kind, query: baseQuery, filename: '出入库记录' },
+        message,
       );
-      if (truncated) message.warning('移动记录超过 2 万条，只导出了最近的 2 万条 —— 请缩小日期范围', 6);
-      else message.success('已导出');
-    } catch (err: any) {
-      message.error(err?.message ?? '导出失败');
+    } catch (err) {
+      message.error((err as Error).message || '导出失败');
     } finally {
       setExporting(false);
     }
   };
 
+  const askCancel = (row: FlowRow) => {
+    modal.confirm({
+      title: row.status === 'DRAFT' ? '作废这张单据？' : '撤销这条记录？',
+      content:
+        row.status === 'CONFIRMED'
+          ? '系统会自动反向冲销库存（红冲），并把机器恢复原状。如果这些机器之后又发生过别的业务，作废会被拒绝。'
+          : '作废后不可恢复。',
+      okText: '确定作废',
+      okButtonProps: { danger: true },
+      cancelText: '取消',
+      onOk: () => cancelMut.mutateAsync(row),
+    });
+  };
+
+  const rows = data?.items ?? [];
+
   return (
-    <Card
-      size="small"
-      title="库位移动记录"
-      extra={
-        <Space wrap>
-          <Input
-            allowClear
-            placeholder="按 SN 或操作人搜索"
-            style={{ width: 180 }}
-            onPressEnter={(e) => {
-              setPage(1);
-              setKeyword((e.target as HTMLInputElement).value);
+    <Flex vertical>
+      <Card className="wms-card" styles={{ body: { paddingBottom: 12 } }}>
+        <Form
+          form={form}
+          layout="vertical"
+          initialValues={INITIAL_FLOW}
+          onFinish={submit}
+          onValuesChange={(changed) => {
+            // 下拉 / 日期一改即查；关键字仍靠回车或「查询」触发
+            if (!('keyword' in changed)) form.submit();
+          }}
+        >
+          <Row gutter={[16, 0]}>
+            <Col xs={12} md={6} lg={4}>
+              <Form.Item name="direction" label="方向" tooltip="按业务方向筛选">
+                <Select
+                  options={[
+                    { value: 'ALL', label: '全部方向' },
+                    { value: 'IN', label: '只看入库' },
+                    { value: 'OUT', label: '只看出库' },
+                  ]}
+                />
+              </Form.Item>
+            </Col>
+            <Col xs={12} md={6} lg={4}>
+              <Form.Item name="status" label="状态" tooltip="作废的单据默认也算在内，可以在这里排除掉">
+                <Select options={STATUS_OPTIONS} />
+              </Form.Item>
+            </Col>
+            <Col xs={12} md={6} lg={4}>
+              <Form.Item name="type" label="业务类型">
+                <Select options={TYPE_OPTIONS} />
+              </Form.Item>
+            </Col>
+            <Col xs={12} md={6} lg={5}>
+              <Form.Item name="keyword" label="关键字">
+                <Input
+                  allowClear
+                  prefix={<SearchOutlined style={{ color: 'rgba(0,0,0,0.25)' }} />}
+                  placeholder="单号 / SN / 型号"
+                  onPressEnter={() => form.submit()}
+                />
+              </Form.Item>
+            </Col>
+            <Col xs={24} md={12} lg={7}>
+              <Form.Item name="range" label="业务日期">
+                <DatePicker.RangePicker style={{ width: '100%' }} />
+              </Form.Item>
+            </Col>
+          </Row>
+          <Flex gap={12} align="center" wrap>
+            <Button type="primary" htmlType="submit" icon={<SearchOutlined />} loading={isFetching && !isLoading}>
+              查询
+            </Button>
+            <Button icon={<ReloadOutlined />} onClick={reset}>
+              重置
+            </Button>
+            <Tooltip title="把当前筛选条件下的全部记录导出（不受分页影响，最多 2 万条）">
+              <Space.Compact>
+                <Button
+                  icon={<DownloadOutlined />}
+                  loading={exporting}
+                  onClick={() => void exportNow('xlsx')}
+                >
+                  导出 Excel
+                </Button>
+                <Dropdown
+                  menu={{ ...EXPORT_MENU, onClick: ({ key }) => void exportNow(key as 'xlsx' | 'csv') }}
+                >
+                  <Button loading={exporting} icon={<DownOutlined />} style={{ paddingInline: 8 }} />
+                </Dropdown>
+              </Space.Compact>
+            </Tooltip>
+            {data && (
+              <Typography.Text type="secondary" style={{ fontSize: 13 }}>
+                共 <b className="wms-num">{data.total}</b> 单
+              </Typography.Text>
+            )}
+          </Flex>
+        </Form>
+      </Card>
+
+      <Card
+        className="wms-card"
+        style={{ marginTop: 16 }}
+        title={
+          <span>
+            出入库流水
+            <Typography.Text type="secondary" style={{ fontSize: 13, marginLeft: 10, fontWeight: 400 }}>
+              按业务日期倒序，补录单据以单据上的日期为准
+            </Typography.Text>
+          </span>
+        }
+        styles={{ body: rows.length || isLoading ? { padding: 0 } : { padding: 32 } }}
+      >
+        {!isLoading && rows.length === 0 ? (
+          <Empty description="没有符合条件的出入库记录，试试放宽状态或日期范围" />
+        ) : (
+          <Table<FlowRow>
+            rowKey="id"
+            size="middle"
+            loading={isLoading}
+            dataSource={rows}
+            scroll={{ x: 1630 }}
+            pagination={{
+              current: page,
+              pageSize,
+              total: data?.total ?? 0,
+              showSizeChanger: true,
+              pageSizeOptions: PAGINATION.pageSizes,
+              showTotal: (t) => `共 ${t} 条`,
+              onChange: (p, ps) => {
+                setPage(p);
+                setPageSize(ps);
+              },
             }}
-            onChange={(e) => {
-              if (!e.target.value) {
-                setKeyword('');
-                setPage(1);
-              }
-            }}
+            columns={[
+              {
+                title: '业务日期',
+                dataIndex: 'bizDate',
+                width: 150,
+                // 主显业务日期；小字是真正录入系统的时间（批量导入时全都一样，属正常）
+                render: (_, r) => (
+                  <Flex vertical gap={0}>
+                    <span className="wms-num" style={{ fontWeight: 600 }}>
+                      {fmtDate(r.bizDate)}
+                    </span>
+                    <Typography.Text type="secondary" className="wms-num" style={{ fontSize: 12 }}>
+                      录入 {fmtDateTime(r.confirmedAt ?? r.createdAt).slice(5)}
+                    </Typography.Text>
+                  </Flex>
+                ),
+              },
+              {
+                title: '方向',
+                dataIndex: 'direction',
+                width: 70,
+                render: (v: FlowRow['direction']) =>
+                  v === 'IN' ? <Tag color="green" variant="filled">入库</Tag> : <Tag color="orange" variant="filled">出库</Tag>,
+              },
+              // 状态放前面：已作废是重点核对项，不该藏在横向滚动之后
+              { title: '状态', dataIndex: 'status', width: 90, render: (v: string) => <OrderStatusTag status={v} /> },
+              {
+                title: '单号',
+                dataIndex: 'orderNo',
+                width: 170,
+                render: (v: string) => (
+                  <Typography.Text className="wms-num" copyable={{ text: v }}>
+                    {v}
+                  </Typography.Text>
+                ),
+              },
+              { title: '类型', dataIndex: 'typeLabel', width: 110 },
+              {
+                title: '型号',
+                width: 200,
+                ellipsis: { showTitle: false },
+                render: (_, r) =>
+                  r.productNames.length ? (
+                    <Tooltip title={r.productNames.join('、')}>
+                      <span>
+                        {r.productNames[0]}
+                        {r.productNames.length > 1 && (
+                          <Typography.Text type="secondary"> 等 {r.productNames.length} 种</Typography.Text>
+                        )}
+                      </span>
+                    </Tooltip>
+                  ) : (
+                    <EmptyCell />
+                  ),
+              },
+              {
+                title: '序列号',
+                width: 180,
+                ellipsis: { showTitle: false },
+                render: (_, r) =>
+                  r.sns.length ? (
+                    <Tooltip title={r.sns.join('、')}>
+                      <span>
+                        <SnText value={r.sns[0]} />
+                        {r.sns.length > 1 && <Typography.Text type="secondary"> +{r.sns.length - 1}</Typography.Text>}
+                      </span>
+                    </Tooltip>
+                  ) : (
+                    <EmptyCell />
+                  ),
+              },
+              {
+                title: '数量',
+                dataIndex: 'totalQty',
+                width: 70,
+                align: 'right',
+                render: (v: number) => <span className="wms-num">{v} 台</span>,
+              },
+              {
+                title: '金额',
+                dataIndex: 'totalAmountCents',
+                width: 110,
+                align: 'right',
+                render: (v: number) => <Money cents={v} />,
+              },
+              { title: '仓库', dataIndex: 'warehouse', width: 90, render: (v: string) => v || <EmptyCell /> },
+              { title: '操作人', dataIndex: 'operator', width: 90 },
+              {
+                title: '备注',
+                dataIndex: 'remark',
+                width: 180,
+                ellipsis: { showTitle: false },
+                render: (v: string) => (v ? <Tooltip title={v}>{v}</Tooltip> : <EmptyCell />),
+              },
+              {
+                title: '操作',
+                width: 120,
+                fixed: 'right',
+                render: (_, r) => (
+                  <Flex gap={4} wrap={false}>
+                    {can(r.direction === 'IN' ? 'inbound:read' : 'outbound:read') && (
+                      <Typography.Link onClick={() => setDetail(r)}>详情</Typography.Link>
+                    )}
+                    {r.status !== 'CANCELLED' &&
+                      can(r.direction === 'IN' ? 'inbound:write' : 'outbound:write') && (
+                        <Tooltip title={r.status === 'CONFIRMED' ? '作废并反向冲销库存（红冲）' : '作废这张草稿单'}>
+                          <Typography.Link type="danger" onClick={() => askCancel(r)}>
+                            <StopOutlined /> 作废
+                          </Typography.Link>
+                        </Tooltip>
+                      )}
+                  </Flex>
+                ),
+              },
+            ]}
           />
-          <DatePicker.RangePicker
-            style={{ width: 230 }}
-            onChange={(v) => {
-              setPage(1);
-              setRange(v && v[0] && v[1] ? [v[0].format('YYYY-MM-DD'), v[1].format('YYYY-MM-DD')] : null);
-            }}
-          />
-          <Dropdown.Button
-            icon={<DownloadOutlined />}
-            loading={exporting}
-            onClick={() => exportFile('xlsx')}
-            menu={{
-              items: [
-                { key: 'xlsx', label: '导出 Excel（.xlsx，推荐）' },
-                { key: 'csv', label: '导出 CSV（给脚本或别的软件用）' },
-              ],
-              onClick: ({ key }) => exportFile(key as 'xlsx' | 'csv'),
-            }}
-          >
-            导出 Excel
-          </Dropdown.Button>
-        </Space>
-      }
-    >
-      <Table<MoveRow>
-        rowKey="id"
-        size="middle"
-        loading={isLoading}
-        dataSource={data?.items ?? []}
-        scroll={{ x: 900 }}
-        pagination={{
-          current: page,
-          pageSize,
-          total: data?.total ?? 0,
-          showSizeChanger: true,
-          showTotal: (t) => `共 ${t} 次`,
-          onChange: (p, ps) => {
-            setPage(p);
-            setPageSize(ps);
-          },
-        }}
-        columns={[
-          { title: '时间', dataIndex: 'at', width: 160, render: (v) => fmtDateTime(v) },
-          { title: '操作人', dataIndex: 'operator', width: 110 },
-          { title: '从', dataIndex: 'from', width: 150 },
-          {
-            title: '',
-            width: 40,
-            render: () => <span style={{ color: '#bbb' }}>→</span>,
-          },
-          { title: '到', dataIndex: 'to', width: 150 },
-          { title: '台数', dataIndex: 'count', width: 70, align: 'right', render: (v) => `${v} 台` },
-          {
-            title: '序列号',
-            render: (_, r) => (
-              <Tooltip title={r.sns.join('、')}>
-                <span style={{ fontFamily: 'Consolas, monospace', fontSize: 12 }}>
-                  {r.sns.slice(0, 3).join('、')}
-                  {r.sns.length > 3 && <span style={{ color: '#999' }}> 等 {r.sns.length} 台</span>}
-                </span>
-              </Tooltip>
-            ),
-          },
-          { title: '仓库', dataIndex: 'warehouse', width: 100 },
-        ]}
-      />
-    </Card>
+        )}
+      </Card>
+
+      {detail && (
+        <OrderDrawer
+          row={detail}
+          onClose={() => {
+            setDetail(null);
+            qc.invalidateQueries({ queryKey: ['history'] });
+          }}
+        />
+      )}
+    </Flex>
   );
 }
 
-export default function History() {
+// ------------------------------------------------------------------ Tab 2：库位移动记录
+
+function MoveTab() {
+  const { message } = AntApp.useApp();
+
+  const [form] = Form.useForm<MoveForm>();
+  const [filters, setFilters] = useState<MoveForm>(INITIAL_MOVE);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(PAGINATION.defaultPageSize);
+  const [exporting, setExporting] = useState(false);
+
+  const baseQuery = useMemo(
+    () => ({ q: filters.keyword?.trim() || undefined, ...rangeQuery(filters.range) }),
+    [filters],
+  );
+
+  const params = useMemo(() => ({ page, pageSize, ...baseQuery }), [page, pageSize, baseQuery]);
+
+  const { data, isLoading, isFetching } = useQuery({
+    queryKey: ['history-moves', params],
+    queryFn: () =>
+      api
+        .get<Paged<MoveRow>>('/history/moves', params)
+        .catch((err) => {
+          message.error((err as ApiError).message);
+          throw err;
+        }),
+  });
+
+  const submit = (values: MoveForm) => {
+    setPage(1);
+    setFilters(values);
+  };
+
+  const reset = () => {
+    form.setFieldsValue(INITIAL_MOVE);
+    setPage(1);
+    setFilters(INITIAL_MOVE);
+  };
+
+  const exportNow = async (kind: 'xlsx' | 'csv') => {
+    setExporting(true);
+    try {
+      await downloadSheet(
+        { base: '/api/history/moves/export', kind, query: baseQuery, filename: '库位移动记录' },
+        message,
+      );
+    } catch (err) {
+      message.error((err as Error).message || '导出失败');
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const rows = data?.items ?? [];
+
   return (
-    <div>
-      <PageHeader
-        title="历史记录"
-        desc={
+    <Flex vertical>
+      <Card className="wms-card" styles={{ body: { paddingBottom: 12 } }}>
+        <Form
+          form={form}
+          layout="vertical"
+          initialValues={INITIAL_MOVE}
+          onFinish={submit}
+          onValuesChange={(changed) => {
+            if (!('keyword' in changed)) form.submit();
+          }}
+        >
+          <Row gutter={[16, 0]}>
+            <Col xs={24} md={12} lg={7}>
+              <Form.Item name="keyword" label="关键字">
+                <Input
+                  allowClear
+                  prefix={<SearchOutlined style={{ color: 'rgba(0,0,0,0.25)' }} />}
+                  placeholder="按 SN 或操作人搜索"
+                  onPressEnter={() => form.submit()}
+                />
+              </Form.Item>
+            </Col>
+            <Col xs={24} md={12} lg={7}>
+              <Form.Item name="range" label="发生日期">
+                <DatePicker.RangePicker style={{ width: '100%' }} />
+              </Form.Item>
+            </Col>
+          </Row>
+          <Flex gap={12} align="center" wrap>
+            <Button type="primary" htmlType="submit" icon={<SearchOutlined />} loading={isFetching && !isLoading}>
+              查询
+            </Button>
+            <Button icon={<ReloadOutlined />} onClick={reset}>
+              重置
+            </Button>
+            <Tooltip title="导出当前筛选下的全部移动记录（不受分页影响，最多 2 万条）">
+              <Space.Compact>
+                <Button
+                  icon={<DownloadOutlined />}
+                  loading={exporting}
+                  onClick={() => void exportNow('xlsx')}
+                >
+                  导出 Excel
+                </Button>
+                <Dropdown
+                  menu={{ ...EXPORT_MENU, onClick: ({ key }) => void exportNow(key as 'xlsx' | 'csv') }}
+                >
+                  <Button loading={exporting} icon={<DownOutlined />} style={{ paddingInline: 8 }} />
+                </Dropdown>
+              </Space.Compact>
+            </Tooltip>
+            {data && (
+              <Typography.Text type="secondary" style={{ fontSize: 13 }}>
+                共 <b className="wms-num">{data.total}</b> 次
+              </Typography.Text>
+            )}
+          </Flex>
+        </Form>
+      </Card>
+
+      <Card
+        className="wms-card"
+        style={{ marginTop: 16 }}
+        title={
           <span>
-            每一次入出库和库位移动都在这里，可按单号、SN、型号、日期、状态查；筛选完点「导出」可以拿 Excel 打开
+            库位移动流水
+            <Typography.Text type="secondary" style={{ fontSize: 13, marginLeft: 10, fontWeight: 400 }}>
+              机器在库位之间的搬移轨迹
+            </Typography.Text>
           </span>
         }
-      />
+        styles={{ body: rows.length || isLoading ? { padding: 0 } : { padding: 32 } }}
+      >
+        {!isLoading && rows.length === 0 ? (
+          <Empty description="没有符合条件的库位移动记录" />
+        ) : (
+          <Table<MoveRow>
+            rowKey="id"
+            size="middle"
+            loading={isLoading}
+            dataSource={rows}
+            scroll={{ x: 1000 }}
+            pagination={{
+              current: page,
+              pageSize,
+              total: data?.total ?? 0,
+              showSizeChanger: true,
+              pageSizeOptions: PAGINATION.pageSizes,
+              showTotal: (t) => `共 ${t} 次`,
+              onChange: (p, ps) => {
+                setPage(p);
+                setPageSize(ps);
+              },
+            }}
+            columns={[
+              { title: '时间', dataIndex: 'at', width: 160, render: (v: string) => <span className="wms-num">{fmtDateTime(v)}</span> },
+              { title: '操作人', dataIndex: 'operator', width: 110 },
+              {
+                title: '移动路径',
+                width: 300,
+                render: (_, r) => (
+                  <Flex align="center" gap={8} wrap={false}>
+                    <Typography.Text className="wms-num" ellipsis={{ tooltip: r.from }} style={{ maxWidth: 130 }}>
+                      {r.from}
+                    </Typography.Text>
+                    <Typography.Text type="secondary">→</Typography.Text>
+                    <Typography.Text className="wms-num" ellipsis={{ tooltip: r.to }} style={{ maxWidth: 130 }}>
+                      {r.to}
+                    </Typography.Text>
+                  </Flex>
+                ),
+              },
+              { title: '台数', dataIndex: 'count', width: 80, align: 'right', render: (v: number) => <span className="wms-num">{v} 台</span> },
+              {
+                title: '序列号',
+                width: 240,
+                ellipsis: { showTitle: false },
+                render: (_, r) =>
+                  r.sns.length ? (
+                    <Tooltip title={r.sns.join('、')}>
+                      <span className="wms-sn">
+                        {r.sns.slice(0, 3).join('、')}
+                        {r.sns.length > 3 && (
+                          <Typography.Text type="secondary"> 等 {r.sns.length} 台</Typography.Text>
+                        )}
+                      </span>
+                    </Tooltip>
+                  ) : (
+                    <EmptyCell />
+                  ),
+              },
+              { title: '仓库', dataIndex: 'warehouse', width: 110, render: (v: string) => v || <EmptyCell /> },
+            ]}
+          />
+        )}
+      </Card>
+    </Flex>
+  );
+}
+
+// ------------------------------------------------------------------ 页面
+
+export default function History() {
+  return (
+    <PageContainer title="出入库记录" desc="每一次出入库和库位移动都在这里，可按单号、SN、型号、日期筛选并导出">
       <Tabs
         items={[
-          { key: 'flows', label: '出入库记录', children: <HistoryTab /> },
-          { key: 'moves', label: '库位移动记录', children: <MoveTab /> },
+          { key: 'flows', label: '出入库记录', children: <FlowTab />, destroyOnHidden: true },
+          { key: 'moves', label: '库位移动记录', children: <MoveTab />, destroyOnHidden: true },
         ]}
       />
-    </div>
+    </PageContainer>
   );
 }

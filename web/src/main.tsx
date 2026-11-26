@@ -7,9 +7,11 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import dayjs from 'dayjs';
 import 'dayjs/locale/zh-cn';
 import 'antd/dist/reset.css';
+import './global.css';
 import './print.css';
 import App from './App';
 import { AuthProvider } from './auth';
+import { themeConfig } from './theme';
 
 dayjs.locale('zh-cn');
 
@@ -25,20 +27,7 @@ const queryClient = new QueryClient({
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
-    <ConfigProvider
-      locale={zhCN}
-      theme={{
-        token: {
-          colorPrimary: '#1668dc',
-          borderRadius: 6,
-          fontSize: 14,
-        },
-        components: {
-          Layout: { siderBg: '#001529', headerBg: '#fff' },
-          Table: { headerBg: '#fafafa' },
-        },
-      }}
-    >
+    <ConfigProvider locale={zhCN} theme={themeConfig}>
       <AntApp>
         <QueryClientProvider client={queryClient}>
           <BrowserRouter>

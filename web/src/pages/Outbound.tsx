@@ -1,143 +1,290 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { App as AntApp, Alert, Button, Card, Col, Empty, Input, Radio, Row, Space, Tag, Typography } from 'antd';
-import { CheckCircleFilled, ExportOutlined, ScanOutlined, CameraOutlined } from '@ant-design/icons';
-import { useQuery } from '@tanstack/react-query';
+import {
+  App as AntApp,
+  Alert,
+  Button,
+  Card,
+  Col,
+  Divider,
+  Empty,
+  Flex,
+  Input,
+  Radio,
+  Row,
+  Select,
+  Table,
+  Tag,
+  theme,
+  Typography,
+} from 'antd';
+import type { InputRef } from 'antd';
+import { CameraOutlined, ClearOutlined, ScanOutlined } from '@ant-design/icons';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api';
+import { useAuth } from '../auth';
+import { OUTBOUND_TYPES, SERIAL_STATUS } from '@shared/constants';
+import type { Options, SerialItem } from '../types';
 import { parseSn } from '../utils';
 import { useIsMobile } from '../hooks/useIsMobile';
 import CameraScanner from '../components/CameraScanner';
-import { SERIAL_STATUS } from '@shared/constants';
-import type { SerialItem } from '../types';
+import PageContainer from '../ui/PageContainer';
+import { EmptyCell, Money, SerialStatusTag, SnText } from '../ui/Bits';
 
-type Resolved = (SerialItem & { found: boolean }) | { sn: string; found: false };
+/** /stock/resolve 的单条结果：找到则带完整序列号档案，找不到只有 sn */
+type ResolvedHit = SerialItem & { found: true };
+type Resolved = ResolvedHit | { sn: string; found: false };
 
-const TYPES = [
-  { value: 'SALE', label: '出库', desc: '正常卖出' },
-  { value: 'LOAN', label: '借出', desc: '' },
-  { value: 'REPAIR', label: '送修', desc: '修好后要入库' },
-];
+/**
+ * 出库原因收敛为三种（借出、送修都算「外借未还」，走对应入库类型归还）。
+ * 文案全部取自共享常量 OUTBOUND_TYPES，后端加字段前端自动跟上。
+ */
+const TYPE_KEYS = ['SALE', 'LOAN', 'REPAIR'] as const;
+
+/** 后端 /stock/resolve 一次最多核对 500 个，超了先拦住，别发注定失败的请求 */
+const MAX_RESOLVE = 500;
+
+/** 按商品分组后的出库明细行 */
+interface SnGroup {
+  name: string;
+  priceCents: number;
+  sns: string[];
+}
+
+interface DoneResult {
+  orderNo: string;
+  label: string;
+  count: number;
+}
 
 export default function Outbound() {
-  const { message } = AntApp.useApp();
+  const { message, modal } = AntApp.useApp();
+  const { token } = theme.useToken();
+  const { can } = useAuth();
+  const queryClient = useQueryClient();
+  const isMobile = useIsMobile();
+
   const [snText, setSnText] = useState('');
   const [debounced, setDebounced] = useState('');
-  const [type, setType] = useState('SALE');
+  const [type, setType] = useState<string>('SALE');
+  const [partnerId, setPartnerId] = useState<string | undefined>();
   const [remark, setRemark] = useState('');
-  const [saving, setSaving] = useState(false);
-  const [result, setResult] = useState<{ orderNo: string; count: number; label: string } | null>(null);
-  const snRef = useRef<any>(null);
-  const isMobile = useIsMobile();
   const [scanOpen, setScanOpen] = useState(false);
+  const [result, setResult] = useState<DoneResult | null>(null);
+  const snRef = useRef<InputRef>(null);
 
+  // 扫码枪连扫时防抖，避免每敲一个字符就打一次核对请求
   useEffect(() => {
     const t = setTimeout(() => setDebounced(snText), 350);
     return () => clearTimeout(t);
   }, [snText]);
 
   const sns = useMemo(() => parseSn(debounced), [debounced]);
-
-  // 后端一次最多核对 500 个序列号，超了先在界面上说清楚，别发一个注定失败的请求
-  const MAX_RESOLVE = 500;
   const tooMany = sns.length > MAX_RESOLVE;
 
+  const typeMeta = OUTBOUND_TYPES[type];
+  const typeLabel = typeMeta?.label ?? type;
+  const needPartner = typeMeta?.partner === 'CUSTOMER';
+  const canWrite = can('outbound:write');
+
+  /** 往来单位下拉：出库 / 借出要挂客户，只列客户类单位 */
+  const options = useQuery({
+    queryKey: ['options'],
+    queryFn: () => api.get<Options>('/options'),
+    enabled: needPartner,
+    staleTime: 60_000,
+  });
+  const partnerOptions = useMemo(
+    () =>
+      (options.data?.partners ?? [])
+        .filter((p) => p.type === 'CUSTOMER' || p.type === 'BOTH')
+        .map((p) => ({ value: p.id, label: p.name })),
+    [options.data],
+  );
+  const partnerName = partnerOptions.find((p) => p.value === partnerId)?.label;
+
   const resolve = useQuery({
-    queryKey: ['resolve', sns.join('|')],
+    queryKey: ['outbound', 'resolve', sns],
     queryFn: () => api.post<{ items: Resolved[] }>('/stock/resolve', { sns }),
     enabled: sns.length > 0 && !tooMany,
     staleTime: 0,
   });
 
-  const items = (resolve.data?.items ?? []) as any[];
-  const problems = items.filter((i) => !i.found || i.status !== 'IN_STOCK');
-  const warehouses = [...new Set(items.filter((i) => i.found).map((i) => i.warehouse?.id))];
-  const mixedWarehouse = warehouses.length > 1;
-  const ready = items.length > 0 && sns.length === items.length && problems.length === 0 && !mixedWarehouse;
+  const items = useMemo(() => resolve.data?.items ?? [], [resolve.data]);
+  const hits = useMemo(() => items.filter((i): i is ResolvedHit => i.found), [items]);
 
+  /** 不能出库的：系统里没有，或状态不是「在库」 */
+  const problems = useMemo(
+    () => items.filter((i) => !i.found || i.status !== 'IN_STOCK'),
+    [items],
+  );
+  const problemLines = useMemo(
+    () =>
+      problems.map((p) =>
+        p.found
+          ? `${p.sn}：当前状态为「${SERIAL_STATUS[p.status]?.label ?? p.status}」，不可出库`
+          : `${p.sn}：系统中不存在，请先入库存档`,
+      ),
+    [problems],
+  );
+
+  /** 一张出库单只能出同一个仓库的货 */
+  const warehouseNames = useMemo(
+    () => [...new Set(hits.map((h) => h.warehouse?.name).filter((n): n is string => !!n))],
+    [hits],
+  );
+  const mixedWarehouse = new Set(hits.map((h) => h.warehouse?.id)).size > 1;
+  const warehouseId = hits[0]?.warehouse?.id;
+
+  /** 按商品分组，生成出库明细行 */
   const grouped = useMemo(() => {
-    const map = new Map<string, { name: string; price: number; sns: string[] }>();
-    for (const i of items) {
-      if (!i.found || i.status !== 'IN_STOCK') continue;
-      const g = map.get(i.product.id) ?? { name: i.product.name, price: i.product.priceCents ?? 0, sns: [] as string[] };
+    const map = new Map<string, SnGroup>();
+    for (const i of hits) {
+      if (i.status !== 'IN_STOCK') continue;
+      const g = map.get(i.productId) ?? {
+        name: i.product?.name ?? '未知型号',
+        priceCents: i.product?.priceCents ?? 0,
+        sns: [] as string[],
+      };
       g.sns.push(i.sn);
-      map.set(i.product.id, g);
+      map.set(i.productId, g);
     }
     return map;
-  }, [items]);
+  }, [hits]);
 
-  const submit = async () => {
-    if (!ready) return;
-    setSaving(true);
-    try {
-      const warehouseId = items[0].warehouse.id;
+  const totalAmountCents = useMemo(() => {
+    let sum = 0;
+    for (const g of grouped.values()) sum += g.priceCents * g.sns.length;
+    return sum;
+  }, [grouped]);
+
+  const ready =
+    !tooMany &&
+    sns.length > 0 &&
+    items.length > 0 &&
+    items.length === sns.length &&
+    problems.length === 0 &&
+    !mixedWarehouse &&
+    !!warehouseId;
+
+  /** 核对结果上方的提示条（全绿时不占位，让表格通栏） */
+  const showWaiting = !tooMany && sns.length > 0 && items.length === 0 && resolve.isFetching;
+  const hasNotices = tooMany || resolve.isError || problemLines.length > 0 || mixedWarehouse || showWaiting;
+
+  /** 单据确认流程：先建草稿单（POST /outbound），再确认（POST /outbound/:id/confirm）落库存流水 */
+  const submit = useMutation({
+    mutationFn: async (): Promise<DoneResult> => {
+      if (!warehouseId) throw new Error('未能确定发出仓库，请重新扫描');
       const lines = Array.from(grouped.entries()).map(([productId, g]) => ({
         productId,
         qty: g.sns.length,
-        unitPriceCents: type === 'SALE' ? g.price : 0,
+        unitPriceCents: type === 'SALE' ? g.priceCents : 0,
         snList: g.sns,
       }));
-
       const draft = await api.post<{ id: string; orderNo: string }>('/outbound', {
         type,
+        partnerId: needPartner ? partnerId ?? null : null,
         warehouseId,
-        remark: remark || null,
+        remark: remark.trim() || null,
         lines,
       });
       await api.post(`/outbound/${draft.id}/confirm`);
-
-      setResult({
-        orderNo: draft.orderNo,
-        count: items.length,
-        label: TYPES.find((t) => t.value === type)?.label ?? type,
-      });
+      return { orderNo: draft.orderNo, label: typeLabel, count: items.length };
+    },
+    onSuccess: (res) => {
+      setResult(res);
       setSnText('');
       setDebounced('');
       setRemark('');
-      resolve.refetch();
-      message.success('出库完成');
+      setPartnerId(undefined);
+      queryClient.invalidateQueries({ queryKey: ['outbound'] });
+      queryClient.invalidateQueries({ queryKey: ['query-serials'] });
+      message.success(`${res.label}完成，共 ${res.count} 台`);
       setTimeout(() => snRef.current?.focus(), 100);
-    } catch (err: any) {
-      message.error(err.message);
-    } finally {
-      setSaving(false);
-    }
+    },
+    onError: (err) => {
+      message.error((err as Error).message);
+    },
+  });
+
+  const askConfirm = () => {
+    if (!ready || submit.isPending) return;
+    modal.confirm({
+      title: `确认${typeLabel} ${items.length} 台？`,
+      content: (
+        <Flex vertical gap={4}>
+          <Typography.Text>
+            发出仓库：<b>{warehouseNames.join('、') || '—'}</b>
+          </Typography.Text>
+          {needPartner && (
+            <Typography.Text>
+              往来单位：<b>{partnerName ?? '未选（可不填）'}</b>
+            </Typography.Text>
+          )}
+          {type === 'SALE' && (
+            <Typography.Text>
+              出库金额：<Money cents={totalAmountCents} />
+            </Typography.Text>
+          )}
+        </Flex>
+      ),
+      okText: '确认出库',
+      cancelText: '再想想',
+      onOk: () => submit.mutateAsync(),
+    });
+  };
+
+  const changeType = (next: string) => {
+    setType(next);
+    if (OUTBOUND_TYPES[next]?.partner !== 'CUSTOMER') setPartnerId(undefined);
+  };
+
+  const clearInput = () => {
+    setSnText('');
+    setDebounced('');
+    snRef.current?.focus();
   };
 
   return (
-    <div style={{ maxWidth: 1180, margin: '0 auto' }}>
-      <div style={{ marginBottom: 16, display: 'flex', alignItems: 'baseline', gap: 12, flexWrap: 'wrap' }}>
-        <Typography.Title level={4} style={{ margin: 0 }}>
-          <ExportOutlined style={{ color: '#fa8c16', marginRight: 8 }} />
-          电脑出库
-        </Typography.Title>
-        <Typography.Text type="secondary">扫序列号即可，系统自动识别型号和所在库位</Typography.Text>
-      </div>
-
+    <PageContainer title="发货出库" desc="逐台扫描序列号，系统自动识别型号与库位，核对无误后一键出库">
       {result && (
-        <Card style={{ marginBottom: 16, borderColor: '#b7eb8f', background: '#f6ffed' }} styles={{ body: { padding: '16px 22px' } }}>
-          <Space size={14}>
-            <CheckCircleFilled style={{ color: '#52c41a', fontSize: 30 }} />
-            <div>
-              <div style={{ fontSize: 16, fontWeight: 600 }}>
-                {result.label}完成，共 {result.count} 台
-              </div>
-              <div style={{ color: '#666', fontSize: 13, marginTop: 2 }}>单据号 {result.orderNo}</div>
-            </div>
-          </Space>
-        </Card>
+        <Alert
+          type="success"
+          showIcon
+          closable
+          onClose={() => setResult(null)}
+          style={{ marginBottom: 16 }}
+          title={`${result.label}完成，共 ${result.count} 台`}
+          description={
+            <Typography.Text type="secondary" style={{ fontSize: 13 }}>
+              单据号{' '}
+              <Typography.Text copyable className="wms-num">
+                {result.orderNo}
+              </Typography.Text>
+              ，可在「出入库记录」中查询
+            </Typography.Text>
+          }
+        />
       )}
 
-      <Row gutter={16}>
+      <Row gutter={[16, 16]}>
         <Col xs={24} lg={15}>
           <Card
-            size="small"
+            className="wms-card"
             title="① 扫描要出库的机器"
             extra={
-              <Space size={8}>
+              <Flex align="center" gap={8}>
+                {snText && (
+                  <Button size="small" type="text" icon={<ClearOutlined />} onClick={clearInput}>
+                    清空
+                  </Button>
+                )}
                 <Button size="small" icon={<CameraOutlined />} onClick={() => setScanOpen(true)}>
                   相机扫码
                 </Button>
-                <Tag color={sns.length > 0 ? 'orange' : 'default'}>{sns.length} 台</Tag>
-              </Space>
+                <Tag color={sns.length > 0 ? 'blue' : 'default'} className="wms-num">
+                  {sns.length} 台
+                </Tag>
+              </Flex>
             }
           >
             <Input.TextArea
@@ -147,163 +294,242 @@ export default function Outbound() {
               onChange={(e) => setSnText(e.target.value)}
               autoSize={{ minRows: 4, maxRows: 10 }}
               placeholder={'把光标放在这里，逐台扫码\n系统会立刻显示这是哪台机器、当前在哪个库位'}
-              style={{ fontFamily: 'Consolas, monospace', fontSize: 15 }}
+              className="wms-sn"
+              style={{ fontSize: 14 }}
             />
           </Card>
 
-          <Card size="small" title="② 核对机器" style={{ marginTop: 14 }} styles={{ body: { padding: items.length ? 0 : 16 } }}>
-            {sns.length === 0 && <div style={{ color: '#999', textAlign: 'center', padding: '16px 0' }}>等待扫描…</div>}
+          <Card
+            className="wms-card"
+            style={{ marginTop: 16 }}
+            title="② 核对机器"
+            styles={{ body: { padding: items.length ? 0 : 32 } }}
+          >
+            <Flex vertical gap={12} style={items.length && hasNotices ? { padding: '12px 16px 8px' } : undefined}>
+              {sns.length === 0 && (
+                <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="等待扫描…把光标放在上方输入框逐台扫码即可" />
+              )}
 
-            {tooMany && (
-              <Alert
-                type="warning"
-                showIcon
-                style={{ margin: 12 }}
-                message={`一次最多核对 ${MAX_RESOLVE} 台，现在是 ${sns.length} 台`}
-                description="请分批出库：把其中一部分提交后，再扫剩下的。"
-              />
-            )}
+              {tooMany && (
+                <Alert
+                  type="warning"
+                  showIcon
+                  title={`一次最多核对 ${MAX_RESOLVE} 台，现在是 ${sns.length} 台`}
+                  description="请分批出库：把其中一部分提交后，再扫剩下的。"
+                />
+              )}
 
-            {!tooMany && sns.length > 0 && resolve.isFetching && (
-              <div style={{ color: '#999', textAlign: 'center', padding: 16 }}>识别中…</div>
-            )}
+              {showWaiting && (
+                <Typography.Text type="secondary" style={{ textAlign: 'center' }}>
+                  识别中…
+                </Typography.Text>
+              )}
 
-            {problems.length > 0 && (
-              <Alert
-                type="error"
-                showIcon
-                style={{ margin: 12 }}
-                message={`有 ${problems.length} 台不能出库`}
-                description={problems
-                  .map((p) => (p.found ? `${p.sn}：当前状态为「${SERIAL_STATUS[p.status]?.label ?? p.status}」` : `${p.sn}：系统中不存在`))
-                  .join('；')}
-              />
-            )}
+              {!tooMany && resolve.isError && (
+                <Alert type="error" showIcon title="序列号核对失败" description={(resolve.error as Error)?.message} />
+              )}
+
+              {!tooMany && problemLines.length > 0 && (
+                <Alert
+                  type="error"
+                  showIcon
+                  title={`有 ${problems.length} 台不能出库`}
+                  description={
+                    <Flex vertical gap={2}>
+                      {problemLines.slice(0, 20).map((line) => (
+                        <Typography.Text key={line} style={{ fontSize: 12 }}>
+                          {line}
+                        </Typography.Text>
+                      ))}
+                      {problemLines.length > 20 && (
+                        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                          另有 {problemLines.length - 20} 台同上，请分批核对。
+                        </Typography.Text>
+                      )}
+                    </Flex>
+                  }
+                />
+              )}
+
+              {mixedWarehouse && (
+                <Alert
+                  type="warning"
+                  showIcon
+                  title="所扫机器分布在多个仓库"
+                  description={`当前涉及：${warehouseNames.join('、') || '多个仓库'}。一张出库单只能出同一个仓库的货，请分开扫描。`}
+                />
+              )}
+            </Flex>
 
             {items.length > 0 && (
-              <div>
-                {items.map((i) => {
-                  const bad = !i.found || i.status !== 'IN_STOCK';
-                  return isMobile ? (
-                    <div
-                      key={i.sn}
-                      style={{
-                        padding: '9px 12px',
-                        borderBottom: '1px solid #f5f5f5',
-                        background: bad ? '#fff2f0' : undefined,
-                      }}
-                    >
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                        <span style={{ fontFamily: 'Consolas, monospace', fontSize: 13 }}>{i.sn}</span>
-                        {i.found ? (
-                          <Tag color={SERIAL_STATUS[i.status]?.color}>{SERIAL_STATUS[i.status]?.label}</Tag>
+              <Table<Resolved>
+                rowKey="sn"
+                size="middle"
+                loading={resolve.isPending || resolve.isFetching}
+                dataSource={items}
+                pagination={false}
+                scroll={{ x: 730 }}
+                columns={[
+                  { title: '序列号', width: 180, render: (_, r) => <SnText value={r.sn} /> },
+                  {
+                    title: '型号',
+                    width: 220,
+                    ellipsis: true,
+                    render: (_, r) =>
+                      r.found ? (
+                        r.product?.name ?? <EmptyCell />
+                      ) : (
+                        <Typography.Text type="danger">系统中不存在</Typography.Text>
+                      ),
+                  },
+                  {
+                    title: '仓库',
+                    width: 120,
+                    render: (_, r) => (r.found ? r.warehouse?.name ?? <EmptyCell /> : <EmptyCell />),
+                  },
+                  {
+                    title: '库位',
+                    width: 110,
+                    render: (_, r) =>
+                      r.found ? (
+                        r.location ? (
+                          <Tag color="blue" variant="filled" className="wms-num">
+                            {r.location.code}
+                          </Tag>
                         ) : (
-                          <Tag color="red">不存在</Tag>
-                        )}
-                      </div>
-                      <div style={{ fontSize: 12, color: '#888', marginTop: 3 }}>
-                        {i.found ? i.product?.name : '系统中没有这个序列号'}
-                        {i.found && ` · 库位 ${i.location?.code ?? '未归位'}`}
-                      </div>
-                    </div>
-                  ) : (
-                    <div
-                      key={i.sn}
-                      style={{
-                        display: 'grid',
-                        gridTemplateColumns: '1.2fr 2fr 1fr 0.9fr',
-                        gap: 10,
-                        alignItems: 'center',
-                        padding: '9px 14px',
-                        borderBottom: '1px solid #f5f5f5',
-                        fontSize: 13,
-                        background: bad ? '#fff2f0' : undefined,
-                      }}
-                    >
-                      <span style={{ fontFamily: 'Consolas, monospace' }}>{i.sn}</span>
-                      <span>{i.found ? i.product?.name : <Typography.Text type="danger">未找到</Typography.Text>}</span>
-                      <span>
-                        {i.found ? (
-                          <Tag color="blue">{i.location?.code ?? '未归位'}</Tag>
-                        ) : (
-                          <Typography.Text type="danger">—</Typography.Text>
-                        )}
-                      </span>
-                      <span>
-                        {i.found ? (
-                          <Tag color={SERIAL_STATUS[i.status]?.color}>{SERIAL_STATUS[i.status]?.label}</Tag>
-                        ) : (
-                          <Tag color="red">不存在</Tag>
-                        )}
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-
-            {mixedWarehouse && (
-              <Alert
-                type="warning"
-                showIcon
-                style={{ margin: 12 }}
-                message="所扫机器分布在多个仓库"
-                description="一张出库单只能处理同一个仓库的机器，请分开扫描。"
+                          <Tag variant="filled">未归位</Tag>
+                        )
+                      ) : (
+                        <EmptyCell />
+                      ),
+                  },
+                  {
+                    title: '状态',
+                    width: 100,
+                    render: (_, r) => (r.found ? <SerialStatusTag status={r.status} /> : <Tag color="error">不存在</Tag>),
+                  },
+                ]}
               />
             )}
           </Card>
         </Col>
 
         <Col xs={24} lg={9}>
-          <Card size="small" title="③ 选择出库原因" style={{ position: 'sticky', top: 0 }}>
-            <Radio.Group value={type} onChange={(e) => setType(e.target.value)} style={{ width: '100%' }}>
-              <Space direction="vertical" style={{ width: '100%' }}>
-                {TYPES.map((t) => (
-                  <Radio key={t.value} value={t.value} style={{ width: '100%', padding: '6px 0' }}>
-                    <span style={{ fontWeight: 500 }}>{t.label}</span>
-                    {t.desc && <span style={{ color: '#999', marginLeft: 8, fontSize: 12 }}>{t.desc}</span>}
-                  </Radio>
-                ))}
-              </Space>
-            </Radio.Group>
+          <Card
+            className="wms-card"
+            title="③ 选择出库原因并确认"
+            style={isMobile ? undefined : { position: 'sticky', top: 16 }}
+          >
+            <Flex vertical gap={14}>
+              <Radio.Group value={type} onChange={(e) => changeType(e.target.value)} style={{ width: '100%' }}>
+                <Flex vertical gap={6}>
+                  {TYPE_KEYS.map((key) => {
+                    const meta = OUTBOUND_TYPES[key];
+                    const hint = [meta?.description, meta?.requiresReturn ? '公司资产，之后需归还入库' : '']
+                      .filter(Boolean)
+                      .join(' · ');
+                    return (
+                      <Radio key={key} value={key} style={{ width: '100%', padding: '4px 0' }}>
+                        <Flex align="baseline" gap={8} wrap>
+                          <Typography.Text strong>{meta?.label ?? key}</Typography.Text>
+                          {hint && (
+                            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                              {hint}
+                            </Typography.Text>
+                          )}
+                        </Flex>
+                      </Radio>
+                    );
+                  })}
+                </Flex>
+              </Radio.Group>
 
-            <Input
-              placeholder="备注（可选）：客户、单号等"
-              value={remark}
-              onChange={(e) => setRemark(e.target.value)}
-              style={{ marginTop: 14 }}
-            />
-
-            <div style={{ margin: '14px 0 10px', borderTop: '1px solid #f0f0f0', paddingTop: 12 }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', color: '#666', fontSize: 13 }}>
-                <span>本次出库</span>
-                <span style={{ fontSize: 18, fontWeight: 700, color: '#fa8c16' }}>{items.length} 台</span>
-              </div>
-              {Array.from(grouped.entries()).map(([id, g]) => (
-                <div key={id} style={{ display: 'flex', justifyContent: 'space-between', color: '#888', fontSize: 12, marginTop: 4 }}>
-                  <span>{g.name}</span>
-                  <span>{g.sns.length} 台</span>
+              {needPartner && (
+                <div>
+                  <Typography.Text type="secondary" style={{ fontSize: 13 }}>
+                    客户（可选）
+                  </Typography.Text>
+                  <Select
+                    style={{ width: '100%', marginTop: 6 }}
+                    allowClear
+                    showSearch
+                    optionFilterProp="label"
+                    placeholder="选择往来客户"
+                    value={partnerId}
+                    onChange={setPartnerId}
+                    loading={options.isPending}
+                    options={partnerOptions}
+                    notFoundContent={options.isFetching ? '加载中…' : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无客户档案" />}
+                  />
                 </div>
-              ))}
-            </div>
+              )}
 
-            <Button
-              type="primary"
-              size="large"
-              block
-              icon={<ScanOutlined />}
-              loading={saving}
-              disabled={!ready}
-              onClick={submit}
-              style={{ height: 48, fontSize: 16 }}
-            >
-              确认出库
-            </Button>
-            {!ready && sns.length > 0 && (
-              <div style={{ color: '#bbb', fontSize: 12, marginTop: 8, textAlign: 'center' }}>
-                所有机器都在库且同属一个仓库时才能出库
-              </div>
-            )}
+              <Input
+                maxLength={500}
+                placeholder="备注（可选）：经手人、快递单号等"
+                value={remark}
+                onChange={(e) => setRemark(e.target.value)}
+              />
+
+              <Divider style={{ margin: '4px 0' }} />
+
+              <Flex justify="space-between" align="baseline">
+                <Typography.Text type="secondary">本次出库</Typography.Text>
+                <span className="wms-num" style={{ fontSize: 22, fontWeight: 700, color: token.colorPrimary }}>
+                  {items.length} 台
+                </span>
+              </Flex>
+
+              {grouped.size > 0 && (
+                <Flex vertical gap={4}>
+                  {Array.from(grouped.entries()).map(([id, g]) => (
+                    <Flex key={id} justify="space-between" gap={12}>
+                      <Typography.Text type="secondary" ellipsis style={{ fontSize: 13, maxWidth: '70%' }}>
+                        {g.name}
+                      </Typography.Text>
+                      <Typography.Text className="wms-num" style={{ fontSize: 13 }}>
+                        {g.sns.length} 台
+                      </Typography.Text>
+                    </Flex>
+                  ))}
+                  {type === 'SALE' && (
+                    <Flex justify="space-between" align="baseline" style={{ marginTop: 4 }}>
+                      <Typography.Text type="secondary" style={{ fontSize: 13 }}>
+                        预计出库金额
+                      </Typography.Text>
+                      <Money cents={totalAmountCents} />
+                    </Flex>
+                  )}
+                </Flex>
+              )}
+
+              <Button
+                type="primary"
+                size="large"
+                block
+                icon={<ScanOutlined />}
+                loading={submit.isPending}
+                disabled={!ready || !canWrite}
+                onClick={askConfirm}
+                style={{ height: 48, fontSize: 16 }}
+              >
+                确认出库
+              </Button>
+
+              {!canWrite ? (
+                <Typography.Text type="secondary" style={{ fontSize: 12, textAlign: 'center' }}>
+                  当前角色没有出库操作权限
+                </Typography.Text>
+              ) : (
+                !ready &&
+                sns.length > 0 &&
+                !tooMany && (
+                  <Typography.Text type="secondary" style={{ fontSize: 12, textAlign: 'center' }}>
+                    所有机器都存在、都在库、且同属一个仓库时才能出库
+                  </Typography.Text>
+                )
+              )}
+            </Flex>
           </Card>
         </Col>
       </Row>
@@ -314,6 +540,6 @@ export default function Outbound() {
         title="扫要出库的机器"
         onDetect={(code) => setSnText((prev) => (prev ? `${prev}\n${code}` : code))}
       />
-    </div>
+    </PageContainer>
   );
 }
