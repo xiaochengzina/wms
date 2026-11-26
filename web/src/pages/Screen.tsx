@@ -949,7 +949,7 @@ export default function Screen() {
           columns={[
             { title: '序列号', dataIndex: 'sn', render: (v) => <SnText value={v} /> },
             { title: '型号', ellipsis: true, render: (_, r) => r.product?.name ?? '—' },
-            { title: '配置', render: (_, r) => [r.product?.cpu, r.product?.ram, r.product?.disk].filter(Boolean).join(' / ') || '—' },
+            { title: '配置', render: (_, r) => specLine(r.product) || <EmptyCell /> },
             { title: '入库日期', dataIndex: 'inboundAt', width: 120, render: (v) => fmtDate(v) },
           ]}
         />
