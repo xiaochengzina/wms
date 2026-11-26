@@ -7,7 +7,14 @@
  *   - 出入库频繁：入库单 12,000 张 + 出库单 9,000 张（含归还再入）
  *   - 库存流水 ~30,000 条，审计日志 ~40,000 条
  *
- * 用法：WMS_DB_FILE=D:/WMS/.artifacts/loadtest.db node scripts/make-loadtest.mjs
+ * 用法（两步，缺一不可）：
+ *   WMS_DB_FILE=D:/WMS/.artifacts/loadtest.db npm run prisma -- db push
+ *   WMS_DB_FILE=D:/WMS/.artifacts/loadtest.db node --import tsx prisma/seed.ts   # 基础资料（账号）
+ *   WMS_DB_FILE=D:/WMS/.artifacts/loadtest.db node scripts/make-loadtest.mjs
+ *   WMS_DB_FILE=… PORT=8085 HTTPS=0 npm start &   # 或者任意端口
+ *   node scripts/load-bench.mjs http://127.0.0.1:8085
+ *
+ * 注意路径要**绝对**：脚本直接把 WMS_DB_FILE 拼成 `file:` URL，相对路径会打不开库。
  */
 import fs from 'node:fs';
 import { PrismaClient } from '@prisma/client';
@@ -64,6 +71,25 @@ const locations = await prisma.location.findMany({ where: { warehouseId: wh.id }
 
 const users = await prisma.user.findMany();
 const admin = users.find((u) => u.username === 'admin') ?? users[0];
+if (!admin) {
+  console.error('压测库要先有基础资料：WMS_DB_FILE=… node --import tsx prisma/seed.ts');
+  process.exit(1);
+}
+
+// 客户档案：SALE / LOAN / REPAIR 从 v0.1.2 起服务端强制挂客户，压测库必须有 ——
+// 否则待还清单在万级数据下全是空「借给」，而 load-bench 的出库写入路径根本跑不起来。
+console.log('1.5/6 客户档案 20 家…');
+const custNames = ['锐创', '云图', '恒达', '华信', '中科', '天成', '蓝海', '汇通', '远东', '金石',
+  '宏图', '联达', '开创', '思远', '国风', '鑫源', '泰达', '银河', '普天', '中长'];
+for (const [i, nm] of custNames.entries()) {
+  // 按 code upsert：Partner.name 没有唯一约束，只有 code 有
+  await prisma.partner.upsert({
+    where: { code: `LTC${String(i + 1).padStart(3, '0')}` },
+    create: { name: `LT客户${nm}`, code: `LTC${String(i + 1).padStart(3, '0')}`, type: 'CUSTOMER' },
+    update: {},
+  });
+}
+const customers = await prisma.partner.findMany({ where: { name: { startsWith: 'LT客户' } } });
 
 console.log('2/6 200 个型号…');
 const brands = ['联想', '惠普', '戴尔', '华硕', '宏碁', '小米', '华为'];
@@ -124,6 +150,7 @@ console.log('4/6 单据：入库 12,000 + 出库 9,000…');
 // 入库单：每台机器一张 + 2,000 张"归还再入库"
 const inOrders = [];
 const inLines = [];
+const inSerials = [];
 for (let i = 0; i < serials.length; i++) {
   const s = serials[i];
   const no = `RKL${String(i + 1).padStart(6, '0')}`;
@@ -143,7 +170,8 @@ for (let i = 0; i < serials.length; i++) {
     remark: s.remark,
     createdAt: date,
   });
-  inLines.push({ id: `lt_il_${i}`, orderId: `lt_i_${i}`, productId: s.productId, qty: 1, unitCostCents: s.costCents, snList: JSON.stringify([s.sn]) });
+  inLines.push({ id: `lt_il_${i}`, orderId: `lt_i_${i}`, productId: s.productId, qty: 1, unitCostCents: s.costCents });
+  inSerials.push({ id: `lt_is_${i}`, lineId: `lt_il_${i}`, sn: s.sn, heldSn: null });
 }
 // 额外的归还入库单 2,000 张（多轮出入）
 for (let i = 0; i < 2000; i++) {
@@ -164,16 +192,19 @@ for (let i = 0; i < 2000; i++) {
     operatorId: admin.id,
     createdAt: date,
   });
-  inLines.push({ id: `lt_ilb_${i}`, orderId: `lt_ib_${i}`, productId: s.productId, qty: 1, unitCostCents: s.costCents, snList: JSON.stringify([s.sn]) });
+  inLines.push({ id: `lt_ilb_${i}`, orderId: `lt_ib_${i}`, productId: s.productId, qty: 1, unitCostCents: s.costCents });
+  inSerials.push({ id: `lt_isb_${i}`, lineId: `lt_ilb_${i}`, sn: s.sn, heldSn: null });
 }
 for (let i = 0; i < inOrders.length; i += 2000) {
   await prisma.inboundOrder.createMany({ data: inOrders.slice(i, i + 2000) });
   await prisma.inboundLine.createMany({ data: inLines.slice(i, i + 2000) });
+  await prisma.inboundSerial.createMany({ data: inSerials.slice(i, i + 2000) });
 }
 
 // 出库单 9,000 张
 const outOrders = [];
 const outLines = [];
+const outSerials = [];
 for (let i = 0; i < 9000; i++) {
   const s = serials[rnd(serials.length)];
   const no = `CKL${String(i + 1).padStart(6, '0')}`;
@@ -185,6 +216,9 @@ for (let i = 0; i < 9000; i++) {
     type,
     status: 'CONFIRMED',
     warehouseId: wh.id,
+    // SALE/LOAN/REPAIR 必须挂客户（服务端规则），压测数据也要守这条，否则待还清单和
+    // 出库写入路径在万级数据下压根测不到
+    partnerId: customers[i % customers.length].id,
     bizDate: date,
     confirmedAt: date,
     totalQty: 1,
@@ -193,11 +227,13 @@ for (let i = 0; i < 9000; i++) {
     dueDate: type === 'LOAN' ? new Date(date.getTime() + 7 * 86400000) : null,
     createdAt: date,
   });
-  outLines.push({ id: `lt_ol_${i}`, orderId: `lt_o_${i}`, productId: s.productId, qty: 1, unitPriceCents: s.costCents, snList: JSON.stringify([s.sn]) });
+  outLines.push({ id: `lt_ol_${i}`, orderId: `lt_o_${i}`, productId: s.productId, qty: 1, unitPriceCents: s.costCents });
+  outSerials.push({ id: `lt_os_${i}`, lineId: `lt_ol_${i}`, sn: s.sn, heldSn: null });
 }
 for (let i = 0; i < outOrders.length; i += 2000) {
   await prisma.outboundOrder.createMany({ data: outOrders.slice(i, i + 2000) });
   await prisma.outboundLine.createMany({ data: outLines.slice(i, i + 2000) });
+  await prisma.outboundSerial.createMany({ data: outSerials.slice(i, i + 2000) });
 }
 
 console.log('5/6 流水 ~30,000 条…');

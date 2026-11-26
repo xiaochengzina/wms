@@ -23,7 +23,9 @@
 //
 //  6. `extra` 只允许出现在两张单据表上（InboundOrder / OutboundOrder），存的是**已文档化**的
 //     弱结构附加信息：`handler`（入库人）、`source`（来源，如 excel-paste）、
-//     `targetWarehouseId`（调拨目标仓）。Product / SerialItem / 明细行上原来各留了一个
+//     `targetWarehouseId`（调拨目标仓）。**读写一律走 `src/server/lib/extra.ts`** ——
+//     这一列不保证是合法 JSON，裸 `JSON.parse` 会把读接口打成 500（真实踩过）。
+//     Product / SerialItem / 明细行上原来各留了一个
 //     extra 占位，全项目零读写 —— 未上线就删干净。以后档案要加字段（保修期、批次…）
 //     请**加一列并写迁移**，不要往 JSON 里塞：JSON 塞进去就再也查不了、索引不了、也校验不了。
 // ============================================================================

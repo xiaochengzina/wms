@@ -35,7 +35,7 @@ async function raw(path, method = 'GET', body) {
   return { status: res.status, ms, data, bytes: text.length };
 }
 
-async function bench(name, path, runs = 5, method = 'GET', body) {
+async function bench(name, path, runs = 5, method = 'GET', body, opts = {}) {
   const times = [];
   let last = null;
   for (let i = 0; i < runs; i++) {
@@ -49,6 +49,15 @@ async function bench(name, path, runs = 5, method = 'GET', body) {
     last?.data?.total !== undefined ? `共 ${last.data.total} 条` : last?.data?.items?.length !== undefined ? `${last.data.items.length} 条` : `${(last.bytes / 1024).toFixed(0)}KB`;
   const flag = med > 1000 ? '⚠️' : med > 300 ? '  ' : '✓ ';
   console.log(`${flag} ${name.padEnd(34)} 中位 ${med.toFixed(0).padStart(6)}ms   最大 ${max.toFixed(0).padStart(6)}ms   ${extra}`);
+  // 命中数断言：一条什么都搜不到的查询照样能"中位 130ms ✓"，于是压测其实在给空气计时。
+  // （原来这里搜 q=LT0001，而历史搜索不含 SKU 字段，永远 0 条 —— 这条用例一直是空的。）
+  if (opts.minTotal !== undefined) {
+    const total = last?.data?.total ?? 0;
+    if (total < opts.minTotal) {
+      console.error(`✗ ${name} 只命中 ${total} 条（期望 ≥${opts.minTotal}）—— 这条计时没有意义`);
+      process.exitCode = 1;
+    }
+  }
   return { name, med, max };
 }
 
@@ -75,7 +84,16 @@ await bench('历史 第1页（20条/页）', '/api/history?pageSize=20', 5);
 await bench('历史 第50页', '/api/history?page=50&pageSize=20', 3);
 await bench('历史 第200页（深分页）', '/api/history?page=200&pageSize=20', 3);
 await bench('历史 排除已作废 第1页', '/api/history?status=VALID&pageSize=20', 3);
-await bench('历史 关键字搜索', '/api/history?q=LT0001&pageSize=20', 3);
+// 先拿一个真实存在的 SN：搜索用例必须有命中，否则计的是"扫完全表没找到"的时间
+const snProbe = ((await raw('/api/stock/serials?status=IN_STOCK&pageSize=1')).data?.items ?? [])[0]?.sn ?? '';
+if (!snProbe) {
+  console.error('✗ 压测库里没有在库机器，搜索用例无法建立');
+  process.exit(1);
+}
+// q=RKL0000 命中的是 RKL000001~RKL000099（单号 6 位序号），99 条就是这个模式的真值，
+// 断言下限是为了"搜不到东西也算通过"那种空计时不溜过去
+await bench('历史 关键字搜索（单号片段）', '/api/history?q=RKL0000&pageSize=20', 3, 'GET', undefined, { minTotal: 50 });
+await bench('历史 按 SN 搜索', `/api/history?q=${snProbe}&pageSize=20`, 3, 'GET', undefined, { minTotal: 1 });
 
 console.log('\n— 对账 / 导出 —');
 await bench('对账 /stock/verify', '/api/stock/verify', 3);
@@ -113,15 +131,43 @@ const snBase = 'BENCH' + Date.now().toString(36).toUpperCase();
 }
 
 // 出库：创建 + 确认
+//
+// 这一段原来压的是假东西：查询用了不存在的 `?sn=` 参数（这个接口只认 `?q=`），于是拿到的是
+// 未过滤的第一台机器，而 SALE 从 v0.1.2 起必须挂客户 —— 建单必然失败，再拿 undefined 的 id
+// 去 confirm 得 404，脚本却照样打 ✓。和"模糊测试统计写着出库 0 却全绿"是同一类失效：
+// **压测必须断言自己真的压到了**。
 const t0 = performance.now();
-const ser = (await raw(`/api/stock/serials?sn=${snBase}0`)).data;
+const ser = (await raw(`/api/stock/serials?q=${snBase}0`)).data;
+const target = (ser?.items ?? []).find((x) => x.sn === `${snBase}0`);
+if (!target) {
+  console.error(`✗ 压测机 ${snBase}0 没查到，出库写入路径没被压到`);
+  process.exitCode = 1;
+}
+const partnerId = ((await raw('/api/partners?type=CUSTOMER&pageSize=1')).data?.items ?? [])[0]?.id;
+if (!partnerId) {
+  console.error('✗ 库里没有客户档案，SALE 出库建不出来（压测库要先跑 prisma/seed.ts）');
+  process.exitCode = 1;
+}
 const ob = await raw('/api/outbound', 'POST', {
   type: 'SALE',
   warehouseId: whId,
-  lines: [{ productId: ser.items[0].productId, qty: 1, unitPriceCents: 100000, snList: [`${snBase}0`] }],
+  partnerId,
+  lines: [{ productId: target.productId, qty: 1, unitPriceCents: 100000, snList: [`${snBase}0`] }],
 });
-const obc = await raw(`/api/outbound/${ob.data.id}/confirm`, 'POST');
-console.log(`✓ 出库 创建+确认                        总耗时 ${(performance.now() - t0).toFixed(0)}ms   状态 ${obc.status}`);
+if (ob.status !== 200 || !ob.data?.id) {
+  console.error(`✗ 出库建单失败 ${ob.status}：${JSON.stringify(ob.data).slice(0, 120)}`);
+  process.exitCode = 1;
+}
+const t1 = performance.now();
+const obc = await raw(`/api/outbound/${ob.data?.id}/confirm`, 'POST');
+if (obc.status !== 200) {
+  console.error(`✗ 出库确认失败 ${obc.status}：${JSON.stringify(obc.data).slice(0, 120)}`);
+  process.exitCode = 1;
+} else {
+  console.log(
+    `✓ 出库 创建+确认                        总耗时 ${(performance.now() - t0).toFixed(0)}ms（其中确认 ${(performance.now() - t1).toFixed(0)}ms）`,
+  );
+}
 
 console.log('\n— 并发（模拟 4 人同时操作）—');
 const conc = await Promise.all(

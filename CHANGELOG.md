@@ -505,6 +505,37 @@
   表现是 `db:migrate` 前半段成功、后半段报 Error —— **数据库已经迁移、Client 却仍是旧 schema**，
   正是 AGENTS 里那条"500 全线但只报覆盖 0 次"的同一个雷。改结构前必须先把服务停掉。
 
+### 审查修复：压测与读接口里的三处"看起来绿、其实没测/会崩"
+
+六项架构清单做完之后重新评审了一遍底子。发现的六项里，三项是能直接修的缺陷，这一批改掉；
+另三项是新的架构决策（`extra` 里的一等字段、前后端重复的限额），列在最后待挑。
+
+- **`npm run test:load` 整个是坏的**：`make-loadtest.mjs` 还在往上一批删掉的
+  `InboundLine.snList` / `OutboundLine.snList` 列里写数据。因为压测不在 `check` 里，
+  这个断裂不会被任何门禁发现。改成写 `InboundSerial` / `OutboundSerial`，
+  实测万级重建 6.6 秒、`InboundLine` 12000 = `InboundSerial` 12000、`OutboundLine` 9000 = 9000。
+- **压测库根本没法测出库**：`make-loadtest.mjs` 建的 9000 张出库单**一个客户都没挂**，
+  而 SALE/LOAN/REPAIR 从 v0.1.2 起服务端强制挂客户。所以那份万级数据本身就是违规形状，
+  待还清单在万级下全是空「借给」。现在生成 20 家客户并按 `code` upsert（`Partner.name` 没有唯一约束，
+  只有 `code` 有 —— 按 name upsert 会运行期报错），重跑后 9000/9000 都挂上客户。
+- **`load-bench` 的出库用例一直在压空气，却打 ✓**：查询用了不存在的 `?sn=` 参数
+  （`/stock/serials` 只认 `?q=`），于是拿到未过滤的第一台机器，productId 和 SN 对不上，
+  建单必然失败，再拿 `undefined` 的 id 去 confirm 得 404 —— 脚本照样打 ✓。
+  另外 `q=LT0001` 那条"关键字搜索"也是空的：历史搜索**不含 SKU 字段**，永远 0 命中，
+  计的是"扫完全表没找到"的时间。现在两条都改成搜真实存在的值，并给 `bench()` 加了
+  `minTotal` 命中数断言 —— **命中不够就红并退出码 1**。
+  这和"模糊测试统计写着出库 0 却全绿"是同一类失效：压测必须断言自己真的压到了。
+- **脏 `extra` 会让读接口 500**：`OutboundOrder.extra` 是字符串列，
+  `GET /outbound/:id` 原来裸 `JSON.parse` 它，一条坏数据就能让这张单"点开就报错"。
+  新增 `src/server/lib/extra.ts`（`readExtra` / `writeExtra`）统一入口：坏值当空对象，
+  于是接口走"字段缺失"的可读报错（调拨拿不到目标仓 → 400「调拨出库必须选择目标仓库」），
+  而不是 500。四处读写全部改走它。
+  **变异测试做过**：把读接口改回裸 parse，回归立刻红（`服务器内部错误`），改回来即绿。
+- `make-loadtest.mjs` 的用法注释补全（要**绝对路径** + 先跑基础 seed，两个都是这次实际撞到的）。
+- 回归 202 → 205 项（坏 extra 三条）。文档同步：`docs/接口清单.md` 增加 `extra` 读写约定、
+  "历史搜索能搜什么/不能搜什么"，并把"两套时间"改成**三个时间**（bizDate / confirmedAt / bookedAt）；
+  `prisma/schema.prisma` 设计约定第 6 条点名 `lib/extra.ts`。
+
 ### 已知缺口（本轮之后仍然存在的）
 
 到这里，四路审查列出的问题只剩这些：

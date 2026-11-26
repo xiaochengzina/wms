@@ -10,6 +10,7 @@ import { parsePastedRow } from '../../shared/pastedRow.js';
 import { INBOUND_TYPE_KEYS, INBOUND_TYPES, SERIAL_STATUS } from '../../shared/constants.js';
 import { handlerFromRemark, orderHandler } from '../../shared/remark.js';
 import { findDraftHold, lineSns, serialCreates } from '../services/orderSerials.js';
+import { writeExtra } from '../lib/extra.js';
 
 const lineSchema = z.object({
   productId: z.string().min(1, '请选择商品'),
@@ -268,7 +269,7 @@ export default async function inboundRoutes(app: FastifyInstance) {
           locationId: body.locationId,
           bizDate,
           remark: remarkText || null,
-          extra: JSON.stringify({ source: 'excel-paste', handler, raw: parsed.raw }),
+          extra: writeExtra({ source: "excel-paste", handler, raw: parsed.raw }),
           operatorId: user.id,
           totalQty: 1,
           totalAmountCents: product.costCents,
@@ -366,7 +367,7 @@ export default async function inboundRoutes(app: FastifyInstance) {
             locationId: body.locationId || null,
             bizDate: new Date(),
             remark: body.remark || null,
-            extra: JSON.stringify({ source: 'return-ui', handler: body.handler || null }),
+            extra: writeExtra({ source: "return-ui", handler: body.handler }),
             operatorId: user.id,
             totalQty: 1,
             totalAmountCents: costCents,

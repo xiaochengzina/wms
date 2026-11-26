@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { prisma } from '../db.js';
 import { badRequest, conflict, notFound, nextOrderNo, pageParams, paged, parse, toDate } from '../lib/http.js';
+import { readExtra, writeExtra } from '../lib/extra.js';
 import { currentUser, requirePermission } from '../lib/auth.js';
 import { writeAudit } from '../lib/audit.js';
 import { cancelOutboundOrder, confirmOutboundOrder, parseSnList } from '../services/stock.js';
@@ -169,7 +170,7 @@ export default async function outboundRoutes(app: FastifyInstance) {
     return {
       ...order,
       extra: undefined,
-      targetWarehouseId: order.extra ? (JSON.parse(order.extra).targetWarehouseId ?? null) : null,
+      targetWarehouseId: readExtra<{ targetWarehouseId?: string }>(order.extra).targetWarehouseId ?? null,
       // 响应形状不变：lines[].sns 仍是字符串数组，只是来源从 JSON 列换成子表
       lines: order.lines.map((l) => ({ ...l, serials: undefined, sns: lineSns(l) })),
     };
@@ -181,7 +182,7 @@ export default async function outboundRoutes(app: FastifyInstance) {
     await validateRefs(body);
     const { rows, totalQty, totalAmount } = normalizeLines(body.lines, body.type);
 
-    const extra = body.targetWarehouseId ? JSON.stringify({ targetWarehouseId: body.targetWarehouseId }) : null;
+    const extra = writeExtra({ targetWarehouseId: body.targetWarehouseId });
 
     const order = await prisma.$transaction(async (tx) => {
       const orderNo = await nextOrderNo(tx as any, 'CK');
@@ -229,7 +230,7 @@ export default async function outboundRoutes(app: FastifyInstance) {
     // 改草稿时不能把自己那张单当成"别人占位"
     await validateRefs(body, id);
     const { rows, totalQty, totalAmount } = normalizeLines(body.lines, body.type);
-    const extra = body.targetWarehouseId ? JSON.stringify({ targetWarehouseId: body.targetWarehouseId }) : null;
+    const extra = writeExtra({ targetWarehouseId: body.targetWarehouseId });
 
     const order = await prisma.$transaction(async (tx) => {
       await tx.outboundLine.deleteMany({ where: { orderId: id } });

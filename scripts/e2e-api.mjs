@@ -1065,6 +1065,42 @@ async function main() {
   );
 
 
+  // ---------------------------------------------------------------- 脏 extra 不能让读接口 500
+  // OutboundOrder.extra 是字符串列，历史/脚本写坏过的行是真实存在的。
+  // 以前 GET /outbound/:id 直接 JSON.parse 它 —— 一条脏数据就让这张单"点开就报错"。
+  {
+    const { PrismaClient } = await import('@prisma/client');
+    const px = new PrismaClient();
+    // 调拨需要两个仓库，压测/演示库里只有一个，现场建一个（结尾会删）
+    const wh2 = await call('/warehouses', 'POST', { code: 'E2EBK2', name: 'E2E 调拨目标仓' });
+    const whs = (await call('/warehouses')).data ?? [];
+    const free = (await call('/stock/serials?status=IN_STOCK&pageSize=20')).data?.items ?? [];
+    const pickSerial = free[0];
+    const srcWh = pickSerial?.warehouse?.id ?? whs[0]?.id;
+    const tr = await call('/outbound', 'POST', {
+      type: 'TRANSFER',
+      warehouseId: srcWh,
+      targetWarehouseId: whs.find((w) => w.id !== srcWh)?.id ?? wh2.data?.id,
+      lines: [{ productId: pickSerial?.productId ?? productId, qty: 1, unitPriceCents: 0, snList: [pickSerial?.sn ?? SN2] }],
+    });
+    if (tr.status === 200 && tr.data?.id) {
+      await px.outboundOrder.update({ where: { id: tr.data.id }, data: { extra: '{坏掉的 JSON' } });
+      const read = await call(`/outbound/${tr.data.id}`);
+      check('extra 是坏 JSON 时读接口仍返回 200（不再 500）', read.status === 200, JSON.stringify(read.data?.message ?? read.status));
+      check('坏 extra 读出来是 null 而不是崩', read.data?.targetWarehouseId === null, String(read.data?.targetWarehouseId));
+      const cf = await call(`/outbound/${tr.data.id}/confirm`, 'POST');
+      check(
+        '坏 extra 时确认给出人能看懂的 400（而不是 500）',
+        cf.status === 400 && /目标仓库/.test(String(cf.data?.message ?? '')),
+        JSON.stringify({ status: cf.status, message: cf.data?.message }),
+      );
+      await call(`/outbound/${tr.data.id}/cancel`, 'POST');
+    } else {
+      check('extra 是坏 JSON 时读接口仍返回 200（不再 500）', false, `调拨草稿没建起来：${JSON.stringify(tr.data?.message ?? tr.status)}`);
+    }
+    await px.$disconnect();
+  }
+
   // ---------------------------------------------------------------- 在库机型统计导出
   const statsGroups = (await call('/stock/model-stats')).data?.groups ?? 0;
 

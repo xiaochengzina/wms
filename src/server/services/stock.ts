@@ -1,5 +1,6 @@
 import { prisma } from '../db.js';
 import { badRequest, conflict, notFound } from '../lib/http.js';
+import { readExtra } from '../lib/extra.js';
 import {
   INBOUND_TYPES,
   INBOUND_BIZ_TYPE,
@@ -509,11 +510,9 @@ export async function confirmOutboundOrder(orderId: string, ctx: OpCtx, executor
     // 调拨必须指定目标仓库
     let targetWarehouseId: string | null = null;
     if (order.type === 'TRANSFER') {
-      try {
-        targetWarehouseId = JSON.parse(order.extra ?? '{}').targetWarehouseId ?? null;
-      } catch {
-        targetWarehouseId = null;
-      }
+      // 脏 extra 会读成 null，然后下面那句"必须指定目标仓库"就是人能看懂的报错，
+      // 而不是一个 500（见 lib/extra.ts）
+      targetWarehouseId = readExtra<{ targetWarehouseId?: string }>(order.extra).targetWarehouseId ?? null;
       if (!targetWarehouseId) throw badRequest('调拨出库必须在「其它信息」中指定目标仓库');
       if (targetWarehouseId === order.warehouseId) throw badRequest('目标仓库不能与调出仓库相同');
       const target = await tx.warehouse.findUnique({ where: { id: targetWarehouseId } });
