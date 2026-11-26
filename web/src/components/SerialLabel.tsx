@@ -23,12 +23,11 @@ export interface LabelData {
   priceYuan?: number | null;
 }
 
-/** 把商品配置拼成一行简短描述（库位管理等页面用来做 tooltip） */
-export function buildSpec(p?: { cpu?: string | null; gpu?: string | null; ram?: string | null; disk?: string | null } | null) {
-  if (!p) return '';
-  const mem = [p.ram, p.disk].filter(Boolean).join('/');
-  return [p.cpu, p.gpu, mem].filter(Boolean).join(' · ');
-}
+/**
+ * 注：这里原来还有一个 export buildSpec()，是 specLine() 的第二份实现，
+ * 而且拼法已经分叉（没有"核显"兜底、内存硬盘顺序也不同）。
+ * 全站配置一行的唯一出处是 src/shared/spec.ts 的 specLine()，不要再在这里加第二个。
+ */
 
 let printRootEl: HTMLElement | null = null;
 

@@ -265,7 +265,23 @@ export default function Customers() {
           dataSource={list.data?.items ?? []}
           scroll={{ x: 1180 }}
           locale={{
-            emptyText: (
+            emptyText: list.isError ? (
+              // 接口失败绝不能显示成"还没有客户"：那会让人以为档案被清空了，
+              // 甚至去重建已经存在的客户，造成重复档案
+              <Empty
+                image={Empty.PRESENTED_IMAGE_SIMPLE}
+                description={
+                  <Flex vertical align="center" gap={6}>
+                    <Typography.Text type="danger">
+                      客户列表没取到：{(list.error as Error)?.message ?? '网络或服务异常'}
+                    </Typography.Text>
+                    <Button size="small" onClick={() => list.refetch()}>
+                      重试
+                    </Button>
+                  </Flex>
+                }
+              />
+            ) : (
               <Empty
                 description={
                   filters.q || filters.active === '0'

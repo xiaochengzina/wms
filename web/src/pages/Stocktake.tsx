@@ -540,7 +540,7 @@ export default function Stocktake() {
                 type="warning"
                 showIcon
                 title={`差异：盘亏（未盘到）${st.stat.missing} 台 · 盘盈（多出来）${st.stat.extra} 台`}
-                description="盘点不改动库存。请按差异另行开单处理：未盘到的走「其它出库」或「报废」，多出来的走「其它入库」。"
+                description="盘点不改动库存，差异要另行开单：未盘到的在「发货出库」选「其它出库」或「报废」；多出来的（系统里还没有的机器）在「收货入库」按采购入库建档。"
               />
             )}
 

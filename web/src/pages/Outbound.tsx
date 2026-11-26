@@ -38,12 +38,16 @@ type ResolvedHit = SerialItem & { found: true };
 type Resolved = ResolvedHit | { sn: string; found: false };
 
 /**
- * 出库原因收敛为三种（借出、送修都算「外借未还」，走对应入库类型归还）。
+ * 出库原因：卖出/借出/送修是日常三种，另外三种补齐系统里已经存在但界面进不去的路径 ——
+ * 调拨（库位页的跨仓提示就指向这里）、报废（盘亏的落地方式）、其它出库。
+ * 借出、送修都算「外借未还」，走对应入库类型归还。
  * 文案全部取自共享常量 OUTBOUND_TYPES，后端加字段前端自动跟上。
  */
-const TYPE_KEYS = ['SALE', 'LOAN', 'REPAIR'] as const;
+const TYPE_KEYS = ['SALE', 'LOAN', 'REPAIR', 'TRANSFER', 'SCRAP', 'OTHER'] as const;
 /** 这三种出库原因都必须挂客户（与后端 validateRefs 一致）：待还清单的「借给」和对账都靠它 */
 const PARTNER_REQUIRED = ['SALE', 'LOAN', 'REPAIR'];
+/** 调拨必须选目标仓库（后端 outbound.ts 会校验，界面先拦住） */
+const TARGET_WAREHOUSE_REQUIRED = ['TRANSFER'];
 
 /** 后端 /stock/resolve 一次最多核对 500 个，超了先拦住，别发注定失败的请求 */
 const MAX_RESOLVE = 500;
@@ -72,6 +76,8 @@ export default function Outbound() {
   const [snText, setSnText] = useState('');
   const [debounced, setDebounced] = useState('');
   const [type, setType] = useState<string>('SALE');
+  /** 调拨的目标仓库（type=TRANSFER 时必填） */
+  const [targetWarehouseId, setTargetWarehouseId] = useState<string | undefined>();
   const [partnerId, setPartnerId] = useState<string | undefined>();
   const [remark, setRemark] = useState('');
   const [scanOpen, setScanOpen] = useState(false);
@@ -90,6 +96,7 @@ export default function Outbound() {
   const typeMeta = OUTBOUND_TYPES[type];
   const typeLabel = typeMeta?.label ?? type;
   const needPartner = PARTNER_REQUIRED.includes(type);
+  const needTargetWarehouse = TARGET_WAREHOUSE_REQUIRED.includes(type);
   const canWrite = can('outbound:write');
 
   /** 往来单位下拉：出库 / 借出要挂客户，只列客户类单位 */
@@ -171,13 +178,14 @@ export default function Outbound() {
     problems.length === 0 &&
     !mixedWarehouse &&
     !!warehouseId &&
-    (!needPartner || !!partnerId);
+    (!needPartner || !!partnerId) &&
+    (!needTargetWarehouse || !!targetWarehouseId);
 
   /** 核对结果上方的提示条（全绿时不占位，让表格通栏） */
   const showWaiting = !tooMany && sns.length > 0 && items.length === 0 && resolve.isFetching;
   const hasNotices = tooMany || resolve.isError || problemLines.length > 0 || mixedWarehouse || showWaiting;
 
-  /** 单据确认流程：先建草稿单（POST /outbound），再确认（POST /outbound/:id/confirm）落库存流水 */
+  /** 单据提交：建单 + 确认一次调用完成（服务端同一个事务），不再留孤儿草稿 */
   const submit = useMutation({
     mutationFn: async (): Promise<DoneResult> => {
       if (!warehouseId) throw new Error('未能确定发出仓库，请重新扫描');
@@ -187,15 +195,16 @@ export default function Outbound() {
         unitPriceCents: type === 'SALE' ? g.priceCents : 0,
         snList: g.sns,
       }));
-      const draft = await api.post<{ id: string; orderNo: string }>('/outbound', {
+      const order = await api.post<{ orderNo: string }>('/outbound', {
         type,
         partnerId: needPartner ? partnerId ?? null : null,
+        targetWarehouseId: needTargetWarehouse ? targetWarehouseId ?? null : null,
         warehouseId,
         remark: remark.trim() || null,
         lines,
+        confirm: true,
       });
-      await api.post(`/outbound/${draft.id}/confirm`);
-      return { orderNo: draft.orderNo, label: typeLabel, count: items.length };
+      return { orderNo: order.orderNo, label: typeLabel, count: items.length };
     },
     onSuccess: (res) => {
       setResult(res);
@@ -242,6 +251,7 @@ export default function Outbound() {
   const changeType = (next: string) => {
     setType(next);
     if (OUTBOUND_TYPES[next]?.partner !== 'CUSTOMER') setPartnerId(undefined);
+    if (next !== 'TRANSFER') setTargetWarehouseId(undefined);
   };
 
   const clearInput = () => {
@@ -487,6 +497,30 @@ export default function Outbound() {
                       )
                     }
                   />
+                </div>
+              )}
+
+              {needTargetWarehouse && (
+                <div>
+                  <Typography.Text type="secondary" style={{ fontSize: 13 }}>
+                    <span style={{ color: token.colorError, marginRight: 4 }}>*</span>目标仓库
+                  </Typography.Text>
+                  <Select
+                    style={{ width: '100%', marginTop: 6 }}
+                    allowClear
+                    showSearch
+                    optionFilterProp="label"
+                    placeholder="调到哪个仓库"
+                    value={targetWarehouseId}
+                    onChange={setTargetWarehouseId}
+                    loading={options.isPending}
+                    options={(options.data?.warehouses ?? [])
+                      .filter((w) => w.id !== warehouseId)
+                      .map((w) => ({ value: w.id, label: `${w.name}（${w.code}）` }))}
+                  />
+                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                    调拨会同时记一出一进两条流水，时间相同；机器到目标仓后仍是「在库」
+                  </Typography.Text>
                 </div>
               )}
 

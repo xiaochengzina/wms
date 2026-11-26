@@ -7,16 +7,17 @@
  */
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import {
-  Alert, App as AntApp, Button, Card, Col, DatePicker, Empty, Flex, Form, Input, InputNumber, Row, Select, Table, Tag, Tooltip, Typography, theme,
+  Alert, App as AntApp, Button, Card, Col, DatePicker, Empty, Flex, Form, Input, InputNumber, Modal, Row, Select, Table, Tag, Tooltip, Typography, theme,
 } from 'antd';
-import { CameraOutlined, CheckCircleFilled, PrinterOutlined, ReloadOutlined, ScanOutlined } from '@ant-design/icons';
+import { CameraOutlined, CheckCircleFilled, PrinterOutlined, ReloadOutlined, RollbackOutlined, ScanOutlined } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import dayjs from 'dayjs';
 import { api, fmtDate } from '../api';
 import { parsePastedRow, type PastedRow } from '@shared/pastedRow';
 import { INBOUND_TYPES } from '@shared/constants';
 import { heatColor, heatRange, parseSn } from '../utils';
-import SerialLabel, { PrintLabel, type LabelData } from '../components/SerialLabel';
+import SerialLabel, { type LabelData } from '../components/SerialLabel';
+import { useLabelPrint } from '../labelPrint';
 import CameraScanner from '../components/CameraScanner';
 import { LABEL } from '../label';
 import { useAuth } from '../auth';
@@ -163,7 +164,10 @@ export default function Inbound() {
     });
   };
 
-  // 标签数据：屏幕上预览，打印时由 PrintLabel 渲染到 body 独立容器
+  // 标签数据：屏幕上预览；打印统一走全局队列（labelPrint.tsx），
+  // 不再在本页挂第二个 PrintLabel —— #print-root 是同一个容器，
+  // 两处同时有内容就会打出两张标签（入库结果卡没关时用顶栏补打正是这种情况）
+  const { printLabels } = useLabelPrint();
   const labelData: LabelData | null = result
     ? {
         sn: result.sn,
@@ -180,10 +184,10 @@ export default function Inbound() {
 
   // 入库成功后自动调起标签打印（可在 label.ts 里关闭 autoPrint）
   useEffect(() => {
-    if (!result || !LABEL.autoPrint) return;
-    const timer = setTimeout(() => window.print(), 300);
+    if (!result || !LABEL.autoPrint || !labelData) return;
+    const timer = setTimeout(() => printLabels([labelData]), 300);
     return () => clearTimeout(timer);
-  }, [result]);
+  }, [result, labelData, printLabels]);
 
   // ---------------------------------------------------------------- 交互
   const handleRaw = (text: string) => {
@@ -250,9 +254,47 @@ export default function Inbound() {
     quick.mutate(values);
   };
 
+  // ---------------------------------------------------------------- 客户退货入库
+  // 已售出的机器退回来，采购入库会因"SN 已存在"拒绝、借出归还要求状态是借出、
+  // 维修返库要求状态是维修中 —— 没有这个入口时，这台机器在界面上收不回来，只能改数据库。
+  const [retForm] = Form.useForm();
+  const [returnOpen, setReturnOpen] = useState(false);
+  const retWarehouseId = Form.useWatch('warehouseId', retForm);
+  const retLocations = useMemo(
+    () => (screen.data?.locations ?? []).filter((l) => l.warehouseId === retWarehouseId),
+    [screen.data?.locations, retWarehouseId],
+  );
+
+  const returnInbound = useMutation({
+    mutationFn: (v: any) =>
+      api.post<{ orderNo: string; sn: string; model: string; location?: { code: string } | null }>('/inbound/return', {
+        sn: String(v.sn ?? '').trim(),
+        warehouseId: v.warehouseId,
+        locationId: v.locationId ?? null,
+        priceYuan: v.priceYuan ?? null,
+        handler: v.handler ?? null,
+        remark: v.remark ?? null,
+      }),
+    onSuccess: (res) => {
+      message.success(`退货入库完成 · ${res.orderNo}（${res.sn}）${res.location ? ` → ${res.location.code}` : ''}`);
+      setReturnOpen(false);
+      retForm.resetFields();
+      refreshStockViews(queryClient);
+    },
+    onError: (err) => message.error((err as Error).message),
+  });
+
   // ---------------------------------------------------------------- 渲染
   return (
-    <PageContainer title="电脑入库" desc="从 Excel 复制一行 → 核对 → 选库位，一次入一台">
+    <PageContainer
+      title="电脑入库"
+      desc="从 Excel 复制一行 → 核对 → 选库位，一次入一台"
+      extra={
+        <Button icon={<RollbackOutlined />} onClick={() => setReturnOpen(true)}>
+          客户退货入库
+        </Button>
+      }
+    >
       {result && (
         <Card
           className="wms-card"
@@ -286,7 +328,7 @@ export default function Inbound() {
                     {result.model} · <SnText value={result.sn} />
                   </Typography.Text>
                   <Flex gap={12} align="center" wrap style={{ marginTop: 6 }}>
-                    <Button icon={<PrinterOutlined />} onClick={() => window.print()}>
+                    <Button icon={<PrinterOutlined />} onClick={() => labelData && printLabels([labelData])}>
                       重新打印标签
                     </Button>
                     <Typography.Text type="secondary" style={{ fontSize: 12 }}>
@@ -403,7 +445,7 @@ export default function Inbound() {
                       onPressEnter={submit}
                       suffix={
                         <Tooltip title="相机扫码">
-                          <Button type="text" size="small" icon={<CameraOutlined />} onClick={() => setScanOpen(true)} />
+                          <Button type="text" size="small" aria-label="相机扫码" icon={<CameraOutlined />} onClick={() => setScanOpen(true)} />
                         </Tooltip>
                       }
                     />
@@ -573,7 +615,7 @@ export default function Inbound() {
               }
               extra={
                 <Tooltip title="刷新">
-                  <Button size="small" type="text" icon={<ReloadOutlined />} loading={drafts.isFetching} onClick={() => drafts.refetch()} />
+                  <Button size="small" type="text" aria-label="刷新草稿列表" icon={<ReloadOutlined />} loading={drafts.isFetching} onClick={() => drafts.refetch()} />
                 </Tooltip>
               }
               styles={{ body: { padding: 0 } }}
@@ -620,6 +662,60 @@ export default function Inbound() {
         </Col>
       </Row>
 
+      <Modal
+        title="客户退货入库"
+        open={returnOpen}
+        onCancel={() => setReturnOpen(false)}
+        onOk={() => retForm.submit()}
+        okText="确认退货入库"
+        confirmLoading={returnInbound.isPending}
+        destroyOnHidden
+        width={520}
+      >
+        <Alert
+          type="info"
+          showIcon
+          style={{ margin: '12px 0 16px' }}
+          title="只收「已售出」的机器"
+          description="扫码枪扫一下或手填序列号即可。借出的机器请在「待还清单」归还，送修的请在「待还清单」返库。"
+        />
+        <Form
+          form={retForm}
+          layout="vertical"
+          onFinish={(v) => returnInbound.mutate(v)}
+          initialValues={{ warehouseId: activeWarehouseId }}
+        >
+          <Form.Item name="sn" label="序列号" rules={[{ required: true, message: '请扫描或输入序列号' }]}>
+            <Input placeholder="扫码枪扫一下，或手工输入" autoFocus allowClear />
+          </Form.Item>
+          <Form.Item name="warehouseId" label="退回哪个仓库" rules={[{ required: true, message: '请选择仓库' }]}>
+            <Select
+              placeholder="选择仓库"
+              onChange={() => retForm.setFieldValue('locationId', undefined)}
+              options={(options.data?.warehouses ?? []).map((w) => ({ value: w.id, label: `${w.name}（${w.code}）` }))}
+            />
+          </Form.Item>
+          <Form.Item name="locationId" label="放到哪个库位（可选）">
+            <Select
+              allowClear
+              showSearch
+              optionFilterProp="label"
+              placeholder={retWarehouseId ? '选择库位' : '先选仓库'}
+              options={retLocations.map((l) => ({ value: l.id, label: `${l.code} ${l.name}` }))}
+            />
+          </Form.Item>
+          <Form.Item name="priceYuan" label="退回价格（元，可选）">
+            <InputNumber style={{ width: '100%' }} min={0} precision={2} placeholder="留空沿用这台机器当初的入库成本" />
+          </Form.Item>
+          <Form.Item name="handler" label="经手人">
+            <Input maxLength={60} placeholder="谁收的这台机器" />
+          </Form.Item>
+          <Form.Item name="remark" label="备注">
+            <Input maxLength={500} placeholder="退货原因、原单据号等" />
+          </Form.Item>
+        </Form>
+      </Modal>
+
       <CameraScanner
         open={scanOpen}
         onClose={() => setScanOpen(false)}
@@ -630,8 +726,7 @@ export default function Inbound() {
         }}
       />
 
-      {/* 打印时只渲染这一张，屏幕上那张预览不参与打印 */}
-      <PrintLabel data={labelData} />
+      {/* 打印出口只有全局队列那一个，本页不再挂 PrintLabel */}
     </PageContainer>
   );
 }

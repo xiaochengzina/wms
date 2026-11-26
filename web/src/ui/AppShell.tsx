@@ -255,7 +255,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           <Flex align="center" gap={isMobile ? 8 : 14}>
             {!isMobile && roleLabel && <Tag color="blue" variant="filled">{roleLabel}</Tag>}
             <Tooltip title="库存大屏">
-              <Button type="text" icon={<DesktopOutlined />} onClick={() => navigate('/screen')} />
+              <Button type="text" aria-label="库存大屏" icon={<DesktopOutlined />} onClick={() => navigate('/screen')} />
             </Tooltip>
             <LabelReprintButton />
             <Dropdown menu={userMenu} placement="bottomRight">

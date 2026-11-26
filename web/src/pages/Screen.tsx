@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import {
+  Alert,
   App as AntApp,
   Button,
   Card,
@@ -284,7 +285,7 @@ export default function Screen() {
   const [miss, setMiss] = useState<string | null>(null);
   const [activeLoc, setActiveLoc] = useState<ActiveLoc | null>(null);
 
-  const { data, dataUpdatedAt, isFetching, refetch } = useQuery({
+  const { data, dataUpdatedAt, isFetching, isError, error, refetch } = useQuery({
     queryKey: ['screen'],
     queryFn: () => api.get<ScreenData>('/stock/screen'),
     refetchInterval: 30_000,
@@ -381,6 +382,21 @@ export default function Screen() {
         </Button>
       }
     >
+      {isError && (
+        // 大屏取不到数时必须明说：否则四个 KPI 全是 0，值班的人会把"接口挂了"读成"库存空了"
+        <Alert
+          type="error"
+          showIcon
+          style={{ marginBottom: 16 }}
+          title="库存数据没取到"
+          description={`${(error as Error)?.message ?? '网络或服务异常'} · 下面显示的是上一次成功的数据（若有）`}
+          action={
+            <Button size="small" onClick={() => refetch()}>
+              重试
+            </Button>
+          }
+        />
+      )}
       {/* 顶部：扫码定位 + 核心指标 */}
       <Row gutter={[16, 16]}>
         <Col xs={24} lg={15}>
@@ -943,6 +959,15 @@ export default function Screen() {
           )
         }
       >
+        {(locSerials.data?.total ?? 0) > (locSerials.data?.items?.length ?? 0) && (
+          <Alert
+            type="warning"
+            showIcon
+            style={{ marginBottom: 12 }}
+            title={`这个库位共 ${locSerials.data?.total} 台，此处只列出前 ${locSerials.data?.items?.length} 台`}
+            description="到「库位管理」或「库位查询」看完整清单（那边可以分页与导出）。"
+          />
+        )}
         <Table
           size="middle"
           rowKey="id"

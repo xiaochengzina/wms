@@ -679,6 +679,15 @@ export default function Locations() {
                 dataSource={rows}
                 pagination={false}
                 scroll={{ x: 1210, y: 400 }}
+                footer={() =>
+                  (machines.data?.total ?? 0) > rows.length ? (
+                    <Alert
+                      type="warning"
+                      showIcon
+                      title={`这个库位共 ${machines.data?.total} 台，此处只列出前 ${rows.length} 台 —— 完整清单请用「库位查询」（可分页与导出）`}
+                    />
+                  ) : null
+                }
                 rowSelection={{
                   selectedRowKeys: selected,
                   onChange: (keys) => setSelected(keys as string[]),
@@ -850,16 +859,24 @@ export default function Locations() {
     staleTime: 5_000,
   });
   const snRows = snResolve.data?.items ?? [];
-  /** 可以移动的：查得到、在库、且现在不在目标库位上；其余都列成问题，让用户先看清再提交 */
-  const snMovable = snRows.filter((r) => r.found && r.status === 'IN_STOCK' && (!snTarget || r.location?.id !== snTarget));
+  /**
+   * 可以移动的：查得到、在库、且现在不在目标库位上；其余都列成问题，让用户先看清再提交。
+   * 还要同仓库 —— 目标库位是当前仓库里的，跨仓的机器后端会整批拒绝（跨仓要走「调拨出库」），
+   * 原来这里不筛，扫一批混进别仓的机器就只看到一句笼统的失败。
+   */
+  const snMovable = snRows.filter(
+    (r) => r.found && r.status === 'IN_STOCK' && r.warehouse?.id === activeWarehouseId && (!snTarget || r.location?.id !== snTarget),
+  );
   const snProblems = snRows
-    .filter((r) => !r.found || r.status !== 'IN_STOCK' || (!!snTarget && r.location?.id === snTarget))
+    .filter((r) => !r.found || r.status !== 'IN_STOCK' || r.warehouse?.id !== activeWarehouseId || (!!snTarget && r.location?.id === snTarget))
     .map((r) =>
       !r.found
         ? `${r.sn}：系统里没有这台机器（是否没走进库流程？）`
         : r.status !== 'IN_STOCK'
           ? `${r.sn}：当前状态「${SERIAL_STATUS[r.status]?.label ?? r.status}」，只有在库机器可以移动`
-          : `${r.sn}：已经在目标库位里了`,
+          : r.warehouse?.id !== activeWarehouseId
+            ? `${r.sn}：在「${r.warehouse?.name ?? '其它仓库'}」，不在当前仓库 —— 跨仓请改用「发货出库 · 调拨」`
+            : `${r.sn}：已经在目标库位里了`,
     );
 
   const moveBySn = useMutation({

@@ -82,11 +82,15 @@ const STATUS_OPTIONS = [
   { value: 'CANCELLED', label: '只看已作废' },
 ];
 
-/** 类型下拉：入库类型 + 出库类型，前缀区分避免 TRANSFER 等重名 */
+/**
+ * 类型下拉：入库类型 + 出库类型。
+ * value 带方向前缀（IN:/OUT:）—— TRANSFER 与 OTHER 在两张表里同名，
+ * 裸值既会让 option key 重复，也会把另一个方向的单据一起筛进来。后端 /history 认这个前缀。
+ */
 const TYPE_OPTIONS = [
   { value: 'ALL', label: '全部类型' },
-  ...Object.entries(INBOUND_TYPES).map(([value, meta]) => ({ value, label: `入库·${meta.label}` })),
-  ...Object.entries(OUTBOUND_TYPES).map(([value, meta]) => ({ value, label: `出库·${meta.label}` })),
+  ...Object.entries(INBOUND_TYPES).map(([key, meta]) => ({ value: `IN:${key}`, label: `入库·${meta.label}` })),
+  ...Object.entries(OUTBOUND_TYPES).map(([key, meta]) => ({ value: `OUT:${key}`, label: `出库·${meta.label}` })),
 ];
 
 const EXPORT_MENU = {
@@ -437,7 +441,7 @@ function FlowTab() {
                 <Dropdown
                   menu={{ ...EXPORT_MENU, onClick: ({ key }) => void exportNow(key as 'xlsx' | 'csv') }}
                 >
-                  <Button loading={exporting} icon={<DownOutlined />} style={{ paddingInline: 8 }} />
+                  <Button aria-label="选择导出格式" loading={exporting} icon={<DownOutlined />} style={{ paddingInline: 8 }} />
                 </Dropdown>
               </Space.Compact>
             </Tooltip>
@@ -736,7 +740,7 @@ function MoveTab() {
                 <Dropdown
                   menu={{ ...EXPORT_MENU, onClick: ({ key }) => void exportNow(key as 'xlsx' | 'csv') }}
                 >
-                  <Button loading={exporting} icon={<DownOutlined />} style={{ paddingInline: 8 }} />
+                  <Button aria-label="选择导出格式" loading={exporting} icon={<DownOutlined />} style={{ paddingInline: 8 }} />
                 </Dropdown>
               </Space.Compact>
             </Tooltip>

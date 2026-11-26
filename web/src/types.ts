@@ -165,29 +165,11 @@ export interface LedgerRow {
   remark?: string | null;
 }
 
-export interface BalanceRow {
-  id: string;
-  qty: number;
-  product: Product;
-  warehouse: { id: string; code: string; name: string };
-}
-
-export interface DashboardData {
-  totals: {
-    products: number;
-    inStockQty: number;
-    inStockValueCents: number;
-    todayInQty: number;
-    todayOutQty: number;
-    todayInOrders: number;
-    todayOutOrders: number;
-    loanedQty: number;
-    overdueLoans: number;
-  };
-  statusCounts: { status: string; label: string; color: string; count: number }[];
-  lowStock: { id: string; sku: string; name: string; brand?: string; minStock: number; stockQty: number }[];
-  overdueLoans: { sn: string; product: string; dueDate: string; overdueDays: number; orderNo: string }[];
-}
+/**
+ * 注：/api/dashboard 与 /api/stock/summary 是"界面不用、接口保留"的端点，
+ * 以前这里放着 DashboardData / BalanceRow 两份没人 import 的类型，
+ * 看起来像有人在用，其实早就和后端返回脱节了 —— 删掉，需要接回来时按实际返回重写。
+ */
 
 /** 大屏折线图的一天：入库/出库净额与涉及单据数 */
 export interface TrendPoint {
@@ -226,10 +208,13 @@ export interface ScreenData {
     qty: number;
   }[];
   products: { id: string; sku: string; name: string; brand?: string | null; qty: number }[];
-  /** 按「型号 + CPU + 显卡」细分的在库机型（大屏展示前 8 条） */
+  /**
+   * 按「型号 + CPU + 显卡」细分的在库机型（大屏展示前 8 条）。
+   * 字段与后端 computeModelStats 的投影一致：这里**没有 brand** ——
+   * 曾经声明了后端从不返回的字段，界面取到 undefined 也只能靠兜底蒙过去。
+   */
   models: {
     name: string;
-    brand: string;
     cpu: string;
     gpu: string;
     ram: string;
@@ -252,8 +237,15 @@ export interface AuditRow {
   ip?: string | null;
 }
 
+/**
+ * GET /options —— 所有下拉框一次拿全。
+ * 字段与后端投影严格对齐：partners 只有 4 个字段（不是完整 Partner），
+ * 商品有 5000 条上限，超限时靠 productsTruncated 明示 —— 下拉静默缺项比报错更难查。
+ */
 export interface Options {
   warehouses: Warehouse[];
-  partners: Partner[];
+  partners: { id: string; name: string; type: string; code: string }[];
   products: Pick<Product, 'id' | 'sku' | 'name' | 'brand' | 'model' | 'costCents' | 'priceCents'>[];
+  productsTotal: number;
+  productsTruncated: boolean;
 }
