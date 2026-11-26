@@ -218,7 +218,7 @@ export default async function stockRoutes(app: FastifyInstance) {
         take,
         orderBy: { occurredAt: 'desc' },
         include: {
-          product: { select: { id: true, sku: true, name: true } },
+          product: { select: { id: true, sku: true, name: true, cpu: true, gpu: true, ram: true, disk: true } },
           warehouse: { select: { name: true } },
           serial: { select: { sn: true } },
           operator: { select: { displayName: true } },

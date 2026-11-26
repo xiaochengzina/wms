@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import type { ReactNode } from 'react';
 import {
   App as AntApp,
   Button,
@@ -21,9 +22,10 @@ import {
   CloseCircleFilled,
   DatabaseOutlined,
   DesktopOutlined,
+  ExportOutlined,
   FieldTimeOutlined,
+  ImportOutlined,
   LaptopOutlined,
-  LineChartOutlined,
   PayCircleOutlined,
   ReloadOutlined,
   ScanOutlined,
@@ -31,11 +33,11 @@ import {
 import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api, fmtDate, fmtDateTime } from '../api';
-import type { LedgerRow, ScreenData, SerialItem, TrendPoint } from '../types';
+import type { LedgerRow, ScreenData, SerialItem } from '../types';
 import { SERIAL_STATUS } from '@shared/constants';
 import { BRAND, CHART_COLORS } from '../theme';
 import PageContainer from '../ui/PageContainer';
-import { Money, SnText } from '../ui/Bits';
+import { EmptyCell, Money, SnText } from '../ui/Bits';
 
 interface ActiveLoc {
   id: string;
@@ -53,6 +55,16 @@ const HEAT = [
   { bg: '#1677ff', border: '#0958d9', text: '#ffffff' },
 ];
 
+/**
+ * 中部两卡固定等高。
+ * 之前按内容自然高度排，库位少 / 机型多的时候两卡差出几百像素，页面就出现大块空白；
+ * 让卡片跟着数据量伸缩又会让布局每次刷新都在变。固定高度 + 卡内滚动条，布局与数据量解耦。
+ *
+ * 452 = 卡头 55 + 内容区 397：当前 12 个库位（3 行 × 92）刚好放下不出滚动条，
+ * 第 4 行起才滚；机型列表 8 条本来就会滚，两条路径都覆盖到了。
+ */
+const PANEL_H = 452;
+
 function heat(qty: number) {
   if (qty <= 0) return HEAT[0];
   if (qty <= 2) return HEAT[1];
@@ -63,6 +75,17 @@ function heat(qty: number) {
 }
 
 // ---------------------------------------------------------------- 近 7 日出入库折线图
+
+/**
+ * 配置一行：CPU · 显卡 · 内存/硬盘。
+ * 「在库机型 TOP」和「最近出入库」表格共用这一种拼法，缺字段就不留空括号。
+ */
+function specLine(p?: { cpu?: string | null; gpu?: string | null; ram?: string | null; disk?: string | null }) {
+  if (!p) return '';
+  const head = [p.cpu, p.gpu || '核显'].filter(Boolean).join(' · ');
+  const mem = [p.ram, p.disk].filter(Boolean).join('/');
+  return [head, mem].filter(Boolean).join(' · ');
+}
 
 /** 取色跟下方「最近出入库」表格的 Tag 语义一致：入库=绿(success)，出库=金(warning) */
 const TREND_IN = CHART_COLORS[2];
@@ -91,129 +114,102 @@ function dayLabel(day: string) {
 }
 
 /**
- * 近 7 日出入库折线图：手写内联 SVG，零依赖。
- * 项目原本没有图表库；试过 @ant-design/plots，代价是 gzip +443 KB，已退回这版。
+ * 近 7 日趋势迷你条：入库、出库各一张卡，各画自己的线。
+ *
+ * 刻意做成"卡片内的小图"而不是"一张大图表"：不画 y 轴刻度数字，只留基线和一条很淡的中线，
+ * 高度 152（绘图区 86），配色沿用 KPI 卡的「着色图标 + 13px secondary 标题 + wms-num 数字 + 12px hint」，
+ * 这样它跟上面的四张指标卡、下面的库位分布是同一族东西，而不是贴上去的第三方图表。
+ * 两张卡共用同一个 y 轴上限（top），否则出库会被自己的峰值拉满，看起来和入库一样多。
  */
-function TrendChart({ data }: { data: TrendPoint[] }) {
+function TrendSpark({
+  points,
+  color,
+  top,
+}: {
+  points: { day: string; qty: number; orders: number }[];
+  color: string;
+  top: number;
+}) {
   const [hover, setHover] = useState<number | null>(null);
-  if (!data.length) return null;
+  const n = points.length;
+  if (!n) return null;
 
-  const W = 960;
-  const H = 246;
-  const PAD = { top: 26, right: 20, bottom: 52, left: 46 };
+  const W = 560;
+  const H = 152;
+  const PAD = { top: 24, right: 12, bottom: 42, left: 12 };
   const iw = W - PAD.left - PAD.right;
   const ih = H - PAD.top - PAD.bottom;
-  const n = data.length;
   const colW = iw / n;
-
-  const peak = Math.max(1, ...data.map((d) => Math.max(d.inQty, d.outQty)));
-  const step = niceCeil(peak / 4);
-  const top = step * 4;
   const x = (i: number) => PAD.left + colW * (i + 0.5);
   const y = (v: number) => PAD.top + ih * (1 - v / top);
-  const line = (key: 'inQty' | 'outQty') =>
-    data.map((d, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(d[key]).toFixed(1)}`).join(' ');
   const base = y(0);
+  const line = points.map((d, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(d.qty).toFixed(1)}`).join(' ');
+  const gid = `wms-spark-${color.replace('#', '')}`;
 
-  /** 入库标签：点上方，顶到画布上沿时往下收 */
-  const inLabelY = (v: number) => Math.max(y(v) - 11, PAD.top - 8);
-  /**
-   * 出库标签：默认点下方；点贴近基线时（值很小）翻到点上方，
-   * 否则会掉进 x 轴的「周几 / MM-DD」标签区。两条线几乎重合时再多让开 13px。
-   */
-  const outLabelY = (d: TrendPoint) => {
-    const p = y(d.outQty);
-    if (p + 20 <= base - 4) return p + 20;
-    return p - 11 - (Math.abs(y(d.inQty) - p) < 16 ? 13 : 0);
-  };
-
-  const net = data.reduce((s, d) => s + d.inQty - d.outQty, 0);
+  const total = points.reduce((s, d) => s + d.qty, 0);
+  const avg = (total / n).toFixed(1);
+  const peakIdx = points.reduce((best, d, i) => (d.qty > points[best].qty ? i : best), 0);
 
   return (
-    <div style={{ overflowX: 'auto' }}>
+    <div>
       <svg
         viewBox={`0 0 ${W} ${H}`}
         role="img"
-        aria-label={`近 7 日出入库趋势，入库合计 ${data.reduce((s, d) => s + d.inQty, 0)} 台，出库合计 ${data.reduce((s, d) => s + d.outQty, 0)} 台`}
-        style={{ display: 'block', width: '100%', minWidth: 620, height: 'auto' }}
+        aria-label={`近 7 日合计 ${total} 台`}
+        style={{ display: 'block', width: '100%', height: 'auto' }}
       >
         <defs>
-          <linearGradient id="wms-trend-area" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor={TREND_IN} stopOpacity="0.18" />
-            <stop offset="100%" stopColor={TREND_IN} stopOpacity="0" />
+          <linearGradient id={gid} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor={color} stopOpacity="0.16" />
+            <stop offset="100%" stopColor={color} stopOpacity="0" />
           </linearGradient>
         </defs>
 
-        {/* 悬停列高亮 */}
         {hover !== null && (
-          <rect x={PAD.left + colW * hover} y={PAD.top - 14} width={colW} height={ih + 14} rx={6} fill="rgba(22,119,255,0.07)" />
+          <rect x={PAD.left + colW * hover} y={8} width={colW} height={ih + 12} rx={6} fill="rgba(22,119,255,0.06)" />
         )}
 
-        {/* 网格线 + y 轴刻度 */}
-        {[0, 1, 2, 3, 4].map((k) => (
-          <g key={k}>
-            <line
-              x1={PAD.left}
-              x2={W - PAD.right}
-              y1={y(k * step)}
-              y2={y(k * step)}
-              stroke={k === 0 ? '#e3e7ee' : '#eef1f5'}
-              strokeWidth={1}
-              strokeDasharray={k === 0 ? undefined : '3 4'}
-            />
-            <text x={PAD.left - 10} y={y(k * step) + 4} textAnchor="end" fontSize={11} fill="rgba(0,0,0,0.45)" className="wms-num">
-              {k * step}
+        {/* 基线 + 一条很淡的中线：不写 y 轴数字，但让两张卡（共用上限）之间有个可对读的高度参照 */}
+        <line x1={PAD.left} x2={W - PAD.right} y1={y(top / 2)} y2={y(top / 2)} stroke="#f3f5f8" strokeWidth={1} />
+        <line x1={PAD.left} x2={W - PAD.right} y1={base} y2={base} stroke="#eef0f4" strokeWidth={1} />
+
+        <path d={`${line} L${x(n - 1).toFixed(1)},${base} L${x(0).toFixed(1)},${base} Z`} fill={`url(#${gid})`} />
+        <path d={line} fill="none" stroke={color} strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
+
+        {points.map((d, i) => (
+          <g key={d.day}>
+            <circle cx={x(i)} cy={y(d.qty)} r={hover === i ? 4.5 : 3} fill="#fff" stroke={color} strokeWidth={2} />
+            {d.qty > 0 && (
+              <text
+                x={x(i)}
+                y={Math.max(y(d.qty) - 10, 13)}
+                textAnchor="middle"
+                fontSize={12}
+                fontWeight={600}
+                fill={color}
+                className="wms-num"
+              >
+                {d.qty}
+              </text>
+            )}
+            {/* 日期两行：周几在上、MM-DD 在下，今天加粗 */}
+            <text
+              x={x(i)}
+              y={base + 20}
+              textAnchor="middle"
+              fontSize={11}
+              fontWeight={dayLabel(d.day).label === '今天' ? 600 : 400}
+              fill={hover === i ? BRAND.primary : 'rgba(0,0,0,0.62)'}
+            >
+              {dayLabel(d.day).label}
+            </text>
+            <text x={x(i)} y={base + 35} textAnchor="middle" fontSize={10} fill="rgba(0,0,0,0.38)" className="wms-num">
+              {dayLabel(d.day).md}
             </text>
           </g>
         ))}
 
-        {/* 入库面积 + 两条折线 */}
-        <path d={`${line('inQty')} L${x(n - 1).toFixed(1)},${base} L${x(0).toFixed(1)},${base} Z`} fill="url(#wms-trend-area)" />
-        <path d={line('inQty')} fill="none" stroke={TREND_IN} strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
-        <path d={line('outQty')} fill="none" stroke={TREND_OUT} strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
-
-        {/* 数据点 + 数值（0 不标数字，免得一片"0"糊成一片） */}
-        {data.map((d, i) => (
-          <g key={`pt-${d.day}`}>
-            <circle cx={x(i)} cy={y(d.inQty)} r={hover === i ? 5 : 3.5} fill="#fff" stroke={TREND_IN} strokeWidth={2} />
-            <circle cx={x(i)} cy={y(d.outQty)} r={hover === i ? 5 : 3.5} fill="#fff" stroke={TREND_OUT} strokeWidth={2} />
-            {d.inQty > 0 && (
-              <text x={x(i)} y={inLabelY(d.inQty)} textAnchor="middle" fontSize={12} fontWeight={600} fill={TREND_IN} className="wms-num">
-                {d.inQty}
-              </text>
-            )}
-            {d.outQty > 0 && (
-              <text x={x(i)} y={outLabelY(d)} textAnchor="middle" fontSize={12} fontWeight={600} fill={TREND_OUT} className="wms-num">
-                {d.outQty}
-              </text>
-            )}
-          </g>
-        ))}
-
-        {/* x 轴：周几 + MM-DD，今天加粗 */}
-        {data.map((d, i) => {
-          const l = dayLabel(d.day);
-          return (
-            <g key={`x-${d.day}`}>
-              <text
-                x={x(i)}
-                y={base + 24}
-                textAnchor="middle"
-                fontSize={12}
-                fontWeight={l.label === '今天' ? 700 : 400}
-                fill={hover === i ? BRAND.primary : 'rgba(0,0,0,0.65)'}
-              >
-                {l.label}
-              </text>
-              <text x={x(i)} y={base + 40} textAnchor="middle" fontSize={11} fill="rgba(0,0,0,0.38)" className="wms-num">
-                {l.md}
-              </text>
-            </g>
-          );
-        })}
-
-        {/* 命中区域放最后，盖住线条才接得到鼠标 */}
-        {data.map((d, i) => (
+        {points.map((d, i) => (
           <rect
             key={`hit-${d.day}`}
             x={PAD.left + colW * i}
@@ -221,29 +217,70 @@ function TrendChart({ data }: { data: TrendPoint[] }) {
             width={colW}
             height={H}
             fill="transparent"
-            style={{ cursor: 'default' }}
             onMouseEnter={() => setHover(i)}
             onMouseLeave={() => setHover((h) => (h === i ? null : h))}
           />
         ))}
       </svg>
 
-      <Flex justify="space-between" wrap gap={8} style={{ marginTop: 4 }}>
+      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+        {hover === null
+          ? `日均 ${avg} 台 · 峰值 ${points[peakIdx].qty} 台（${dayLabel(points[peakIdx].day).label}）`
+          : `${dayLabel(points[hover].day).label}（${dayLabel(points[hover].day).md}）· ${points[hover].qty} 台 / ${points[hover].orders} 单`}
+      </Typography.Text>
+    </div>
+  );
+}
+
+/** 趋势卡外壳：与「库位分布」「在库机型 TOP」同一种「着色图标 + 标题 + 右侧次要文字」的卡片头 */
+function TrendCard({
+  icon,
+  title,
+  color,
+  points,
+  top,
+  total,
+  loading,
+  empty,
+}: {
+  icon: ReactNode;
+  title: string;
+  color: string;
+  points: { day: string; qty: number; orders: number }[];
+  top: number;
+  total: number;
+  loading: boolean;
+  empty: boolean;
+}) {
+  return (
+    <Card
+      className="wms-card"
+      style={{ height: '100%' }}
+      title={
+        <Flex align="center" gap={8}>
+          {icon}
+          {title}
+        </Flex>
+      }
+      extra={
         <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-          {hover === null
-            ? '鼠标悬停看当天明细 · 数值为净额（已含撤销冲销）'
-            : `${dayLabel(data[hover].day).label}（${data[hover].day}）· 入库 ${data[hover].inOrders} 单 / 出库 ${data[hover].outOrders} 单`}
-        </Typography.Text>
-        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-          7 日净增{' '}
-          <b className="wms-num" style={{ color: net >= 0 ? TREND_IN : TREND_OUT }}>
-            {net > 0 ? '+' : ''}
-            {net}
+          7 日合计{' '}
+          <b className="wms-num" style={{ color }}>
+            {total}
           </b>{' '}
           台
         </Typography.Text>
-      </Flex>
-    </div>
+      }
+      styles={{ body: { padding: '10px 18px 16px' } }}
+    >
+      {loading ? (
+        <Skeleton active paragraph={{ rows: 2 }} title={false} />
+      ) : empty ? (
+        <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="服务未返回趋势数据，重启服务后刷新即可" />
+      ) : (
+        <TrendSpark points={points} color={color} top={top} />
+      )}
+    </Card>
   );
 }
 
@@ -318,6 +355,10 @@ export default function Screen() {
     () => trend.reduce((s, d) => ({ in: s.in + d.inQty, out: s.out + d.outQty }), { in: 0, out: 0 }),
     [trend],
   );
+  /** 两张卡共用同一 y 轴上限，否则出库会被自己的峰值拉满，看着和入库一样多 */
+  const trendTop = useMemo(() => niceCeil(Math.max(1, ...trend.map((d) => Math.max(d.inQty, d.outQty))) / 4) * 4, [trend]);
+  const inPoints = useMemo(() => trend.map((d) => ({ day: d.day, qty: d.inQty, orders: d.inOrders })), [trend]);
+  const outPoints = useMemo(() => trend.map((d) => ({ day: d.day, qty: d.outQty, orders: d.outOrders })), [trend]);
 
   return (
     <PageContainer
@@ -474,61 +515,40 @@ export default function Screen() {
         </Col>
       </Row>
 
-      {/* 近 7 日出入库趋势 */}
-      <Card
-        className="wms-card"
-        style={{ marginTop: 16 }}
-        title={
-          <Flex align="center" gap={8}>
-            <LineChartOutlined style={{ color: BRAND.primary }} />
-            近 7 日出入库
-          </Flex>
-        }
-        extra={
-          totals === undefined ? null : (
-            <Flex gap={18} align="center">
-              <Flex align="center" gap={6}>
-                <span style={{ width: 8, height: 8, borderRadius: '50%', background: TREND_IN }} />
-                <Typography.Text type="secondary" style={{ fontSize: 13 }}>
-                  入库
-                </Typography.Text>
-                <b className="wms-num" style={{ color: TREND_IN }}>
-                  {trendSum.in}
-                </b>
-                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                  台
-                </Typography.Text>
-              </Flex>
-              <Flex align="center" gap={6}>
-                <span style={{ width: 8, height: 8, borderRadius: '50%', background: TREND_OUT }} />
-                <Typography.Text type="secondary" style={{ fontSize: 13 }}>
-                  出库
-                </Typography.Text>
-                <b className="wms-num" style={{ color: TREND_OUT }}>
-                  {trendSum.out}
-                </b>
-                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                  台
-                </Typography.Text>
-              </Flex>
-            </Flex>
-          )
-        }
-      >
-        {totals === undefined ? (
-          <Skeleton active paragraph={{ rows: 4 }} />
-        ) : trend.length === 0 ? (
-          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="服务未返回趋势数据，重启服务后刷新即可" />
-        ) : (
-          <TrendChart data={trend} />
-        )}
-      </Card>
+      {/* 近 7 日出入库：入库、出库各一张卡 */}
+      <Row gutter={[16, 16]} style={{ marginTop: 16 }}>
+        <Col xs={24} lg={12}>
+          <TrendCard
+            icon={<ImportOutlined style={{ color: TREND_IN }} />}
+            title="近 7 日入库"
+            color={TREND_IN}
+            points={inPoints}
+            top={trendTop}
+            total={trendSum.in}
+            loading={totals === undefined}
+            empty={trend.length === 0}
+          />
+        </Col>
+        <Col xs={24} lg={12}>
+          <TrendCard
+            icon={<ExportOutlined style={{ color: TREND_OUT }} />}
+            title="近 7 日出库"
+            color={TREND_OUT}
+            points={outPoints}
+            top={trendTop}
+            total={trendSum.out}
+            loading={totals === undefined}
+            empty={trend.length === 0}
+          />
+        </Col>
+      </Row>
 
       {/* 中部：库位分布 + 机型 TOP */}
       <Row gutter={[16, 16]} style={{ marginTop: 16 }}>
         <Col xs={24} lg={15}>
           <Card
             className="wms-card"
+            style={{ height: PANEL_H, display: 'flex', flexDirection: 'column' }}
             title={
               <Flex align="center" gap={8}>
                 <AppstoreOutlined style={{ color: BRAND.primary }} />
@@ -544,7 +564,10 @@ export default function Screen() {
                 </Typography.Text>
               )
             }
-            styles={{ body: { minHeight: 280 } }}
+            styles={{
+              header: { flex: 'none' },
+              body: { flex: 1, minHeight: 0, overflowY: 'auto', paddingBottom: 16 },
+            }}
           >
             {totals === undefined ? (
               <Skeleton active paragraph={{ rows: 5 }} />
@@ -563,8 +586,9 @@ export default function Screen() {
                   <div
                     style={{
                       display: 'grid',
-                      gridTemplateColumns: 'repeat(auto-fill, minmax(104px, 1fr))',
-                      gap: 8,
+                      gridTemplateColumns: 'repeat(auto-fill, minmax(132px, 1fr))',
+                      gridAutoRows: 92,
+                      gap: 10,
                       marginTop: 8,
                     }}
                   >
@@ -580,8 +604,11 @@ export default function Screen() {
                               border: `1px solid ${st.border}`,
                               color: st.text,
                               borderRadius: 10,
-                              padding: '8px 12px',
+                              padding: '10px 14px',
                               cursor: 'pointer',
+                              display: 'flex',
+                              flexDirection: 'column',
+                              justifyContent: 'center',
                               transition: 'transform .15s ease, box-shadow .15s ease',
                             }}
                             onMouseEnter={(e) => {
@@ -594,9 +621,20 @@ export default function Screen() {
                             }}
                           >
                             <div style={{ fontSize: 12, fontWeight: 500 }}>{l.code}</div>
-                            <div className="wms-num" style={{ fontSize: 22, fontWeight: 700, lineHeight: 1.25 }}>
+                            <div className="wms-num" style={{ fontSize: 26, fontWeight: 700, lineHeight: 1.2 }}>
                               {l.qty}
                               <span style={{ fontSize: 11, fontWeight: 400, marginLeft: 3 }}>台</span>
+                            </div>
+                            <div
+                              style={{
+                                fontSize: 11,
+                                opacity: 0.72,
+                                whiteSpace: 'nowrap',
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                              }}
+                            >
+                              {l.name || '未命名库位'}
                             </div>
                           </div>
                         </Tooltip>
@@ -612,6 +650,7 @@ export default function Screen() {
         <Col xs={24} lg={9}>
           <Card
             className="wms-card"
+            style={{ height: PANEL_H, display: 'flex', flexDirection: 'column' }}
             title={
               <Flex align="center" gap={8}>
                 <LaptopOutlined style={{ color: BRAND.primary }} />
@@ -623,7 +662,10 @@ export default function Screen() {
                 查看全部 <ArrowRightOutlined style={{ fontSize: 11 }} />
               </Typography.Link>
             }
-            styles={{ body: { minHeight: 280 } }}
+            styles={{
+              header: { flex: 'none' },
+              body: { flex: 1, minHeight: 0, overflowY: 'auto' },
+            }}
           >
             {!data ? (
               <Skeleton active paragraph={{ rows: 6 }} />
@@ -649,7 +691,7 @@ export default function Screen() {
                         </span>
                       </Flex>
                       <Typography.Text type="secondary" style={{ fontSize: 12 }} ellipsis>
-                        {[p.cpu, p.gpu || '核显'].filter(Boolean).join(' · ')} · {p.ram}/{p.disk}
+                        {specLine(p)}
                       </Typography.Text>
                       <div style={{ height: 6, background: '#f0f2f5', borderRadius: 999, marginTop: 6 }}>
                         <div
@@ -680,7 +722,7 @@ export default function Screen() {
         </Col>
       </Row>
 
-      {/* 底部：最近流水 */}
+      {/* 底部：最近出入库（通栏，宽度够放配置列） */}
       <Card
         className="wms-card"
         style={{ marginTop: 16 }}
@@ -701,7 +743,7 @@ export default function Screen() {
           size="middle"
           rowKey="id"
           pagination={false}
-          scroll={{ x: 760 }}
+          scroll={{ x: 1150 }}
           loading={recent.isLoading}
           dataSource={recent.data?.items ?? []}
           locale={{ emptyText: <Empty description="暂无流水记录" /> }}
@@ -710,12 +752,27 @@ export default function Screen() {
             {
               title: '方向',
               dataIndex: 'direction',
-              width: 80,
+              width: 76,
               render: (v: string) => (v === 'IN' ? <Tag color="success">入库</Tag> : <Tag color="warning">出库</Tag>),
             },
-            { title: '商品', render: (_, r) => r.product?.name ?? '—', ellipsis: true },
+            { title: '商品', width: 220, render: (_, r) => r.product?.name ?? <EmptyCell />, ellipsis: true },
+            {
+              title: '配置',
+              width: 300,
+              ellipsis: true,
+              render: (_, r) => {
+                const spec = specLine(r.product);
+                return spec ? (
+                  <Typography.Text type="secondary" style={{ fontSize: 12 }} ellipsis>
+                    {spec}
+                  </Typography.Text>
+                ) : (
+                  <EmptyCell />
+                );
+              },
+            },
             { title: '序列号', width: 170, render: (_, r) => <SnText value={r.serial?.sn} /> },
-            { title: '数量', dataIndex: 'qty', width: 70, align: 'right', render: (v: number) => <span className="wms-num">{v}</span> },
+            { title: '数量', dataIndex: 'qty', width: 64, align: 'right', render: (v: number) => <span className="wms-num">{v}</span> },
             { title: '单据号', dataIndex: 'bizNo', width: 170, render: (v) => <span className="wms-sn">{v}</span> },
           ]}
         />

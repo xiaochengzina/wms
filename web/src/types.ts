@@ -145,7 +145,16 @@ export interface LedgerRow {
   direction: 'IN' | 'OUT';
   bizType: string;
   bizNo: string;
-  product?: { id: string; sku: string; name: string };
+  product?: {
+    id: string;
+    sku: string;
+    name: string;
+    /** 配置字段可为空：大屏「最近出入库」按「CPU · 显卡 · 内存/硬盘」拼一行 */
+    cpu?: string | null;
+    gpu?: string | null;
+    ram?: string | null;
+    disk?: string | null;
+  };
   warehouse?: { name: string } | null;
   serial?: { sn: string } | null;
   operator?: { displayName: string } | null;
