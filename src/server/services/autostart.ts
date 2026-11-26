@@ -145,13 +145,17 @@ export async function setAutostart(enable: boolean): Promise<AutostartStatus> {
   }
 
   const file = startupFilePath();
+  const legacy = path.join(startupDir(), LEGACY_FILENAME);
 
   try {
     if (enable) {
       fs.mkdirSync(path.dirname(file), { recursive: true });
       fs.writeFileSync(file, buildAutostartContent(), { encoding: 'utf8' });
-    } else if (fs.existsSync(file)) {
-      fs.unlinkSync(file);
+    } else {
+      if (fs.existsSync(file)) fs.unlinkSync(file);
+      // 旧文件名也一起清：两个都在的话，只删新的那次登录仍会被老脚本拉起来，
+      // 而界面已经显示"未开启"了 —— 这种"关不掉"的自启比开不了更糟。
+      if (fs.existsSync(legacy)) fs.unlinkSync(legacy);
     }
   } catch (err: any) {
     throw badRequest(`设置开机启动失败：${String(err?.message ?? err).slice(0, 300)}`);

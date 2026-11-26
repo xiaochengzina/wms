@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import fs from 'node:fs';
 import { z } from 'zod';
-import { isLocalRequest, notFound, parse } from '../lib/http.js';
+import { localEndpointAllowed, notFound, parse } from '../lib/http.js';
 import { requirePermission } from '../lib/auth.js';
 import { writeAudit } from '../lib/audit.js';
 import {
@@ -62,7 +62,7 @@ export default async function systemRoutes(app: FastifyInstance) {
    * 比另起一个 node 脚本更可靠（不额外开库、不受并发写锁影响）。
    */
   app.post('/backups/run-local', async (req, reply) => {
-    if (!isLocalRequest(req)) {
+    if (!localEndpointAllowed(req)) {
       return reply.code(403).send({ message: '本机备份端点仅允许本机调用' });
     }
     try {
@@ -118,7 +118,7 @@ export default async function systemRoutes(app: FastifyInstance) {
   // 网页端只读展示状态、不提供开关；这里也只接受本机回环调用（托盘/本机脚本走这条），
   // 远程从别的电脑点会直接被拒，避免误改服务器启动项。
   app.post('/autostart', { preHandler: requirePermission('setting:write') }, async (req, reply) => {
-    if (!isLocalRequest(req)) {
+    if (!localEndpointAllowed(req)) {
       return reply.code(403).send({ message: '开机自动启动请在服务器本机的托盘图标上操作' });
     }
     const body = parse(z.object({ enable: z.boolean() }), req.body);

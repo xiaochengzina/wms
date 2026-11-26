@@ -355,7 +355,7 @@ async function cancelInboundTx(tx: any, orderId: string, ctx: OpCtx) {
     // 冲哪笔记哪笔：用本单当初 IN 流水的口径（商品/仓库）反向，作废净额才严格归零
     const src = await tx.stockLedger.findFirst({
       where: { bizNo: order.orderNo, serialId: s.id, direction: 'IN' },
-      select: { productId: true, warehouseId: true },
+      select: { productId: true, warehouseId: true, occurredAt: true },
     });
     const productId = src?.productId ?? s.productId;
     const wh = src?.warehouseId ?? order.warehouseId;
@@ -363,6 +363,10 @@ async function cancelInboundTx(tx: any, orderId: string, ctx: OpCtx) {
       productId,
       warehouseId: wh,
       locationId: s.locationId,
+      // 冲销记在被冲那一笔的时间上，作废单在任何一个时间口径里净额才都是零。
+      // 省略这个字段会落到 @default(now())：撤销一张三个月前的补录单，IN 腿在三个月前、
+      // OUT 腿在今天，大屏趋势和流水筛选从此对不上账（同本文件调拨两腿的理由）。
+      occurredAt: src?.occurredAt ?? occurredAtOf(order.bizDate),
       qty: -1,
       direction: 'OUT',
       bizType: 'REVERSE_IN',
@@ -644,7 +648,7 @@ export async function cancelOutboundOrder(orderId: string, ctx: OpCtx) {
       // （出库时库位被清空是对的，但撤销就该还回去，否则机器会变成"未归位"。）
       const original = await tx.stockLedger.findFirst({
         where: { serialId: s.id, bizNo: order.orderNo, direction: 'OUT' },
-        select: { locationId: true },
+        select: { locationId: true, occurredAt: true },
       });
       // 库位有可能在这期间被删掉（机器当时不在库，允许删），所以要确认它还在
       const restored = original?.locationId
@@ -667,6 +671,7 @@ export async function cancelOutboundOrder(orderId: string, ctx: OpCtx) {
         productId: s.productId,
         warehouseId: curWh,
         locationId: restored?.id ?? null,
+        occurredAt: original?.occurredAt ?? occurredAtOf(order.bizDate),
         qty: 1,
         direction: 'IN',
         bizType: 'REVERSE_OUT',
@@ -681,6 +686,7 @@ export async function cancelOutboundOrder(orderId: string, ctx: OpCtx) {
           productId: s.productId,
           warehouseId: homeWarehouse,
           locationId: null,
+          occurredAt: original?.occurredAt ?? occurredAtOf(order.bizDate),
           qty: -1,
           direction: 'OUT',
           bizType: 'REVERSE_OUT',

@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { prisma } from '../db.js';
-import { badRequest, conflict, notFound, nextOrderNo, pageParams, paged, parse } from '../lib/http.js';
+import { badRequest, conflict, notFound, nextOrderNo, pageParams, paged, parse, toDate } from '../lib/http.js';
 import { currentUser, requirePermission } from '../lib/auth.js';
 import { writeAudit } from '../lib/audit.js';
 import { cancelInboundOrder, confirmInboundOrder, parseSnList, TX_OPTIONS } from '../services/stock.js';
@@ -19,7 +19,11 @@ const lineSchema = z.object({
 });
 
 const orderSchema = z.object({
-  type: z.enum(['PURCHASE', 'RETURN', 'LOAN_BACK', 'REPAIR_BACK', 'TRANSFER', 'OTHER']).default('PURCHASE'),
+  // 注意这里没有 TRANSFER：跨仓移动是由「调拨出库」一张单写完两腿流水的，
+  // 调拨入库从来没有被实现过确认路径（RETURN_INBOUND_STATUS 里没有它，确认必失败）。
+  // 留在枚举里只会让人建出一张永远确认不了的死单，所以直接不接受建单；
+  // constants.ts 的 INBOUND_TYPES.TRANSFER 保留，是为了让历史草稿还能渲染出中文名。
+  type: z.enum(['PURCHASE', 'RETURN', 'LOAN_BACK', 'REPAIR_BACK', 'OTHER']).default('PURCHASE'),
   partnerId: z.string().optional().nullable(),
   warehouseId: z.string().min(1, '请选择仓库'),
   locationId: z.string().optional().nullable(),
@@ -114,8 +118,8 @@ export default async function inboundRoutes(app: FastifyInstance) {
     }
     if (q.from || q.to) {
       where.bizDate = {};
-      if (q.from) where.bizDate.gte = new Date(q.from);
-      if (q.to) where.bizDate.lte = new Date(`${q.to} 23:59:59`);
+      if (q.from) where.bizDate.gte = toDate(q.from, '起始日期');
+      if (q.to) where.bizDate.lte = toDate(`${q.to} 23:59:59`, '截止日期');
     }
 
     const [items, total] = await Promise.all([
@@ -178,7 +182,7 @@ export default async function inboundRoutes(app: FastifyInstance) {
           partnerId: body.partnerId || null,
           warehouseId: body.warehouseId,
           locationId: body.locationId || null,
-          bizDate: body.bizDate ? new Date(body.bizDate) : new Date(),
+          bizDate: body.bizDate ? toDate(body.bizDate, '业务日期') : new Date(),
           refNo: body.refNo || null,
           remark: body.remark || null,
           operatorId: user.id,
@@ -322,7 +326,7 @@ export default async function inboundRoutes(app: FastifyInstance) {
           partnerId: body.partnerId || null,
           warehouseId: body.warehouseId,
           locationId: body.locationId || null,
-          bizDate: body.bizDate ? new Date(body.bizDate) : existing.bizDate,
+          bizDate: body.bizDate ? toDate(body.bizDate, '业务日期') : existing.bizDate,
           refNo: body.refNo || null,
           remark: body.remark || null,
           totalQty,

@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { prisma } from '../db.js';
-import { pageParams, paged, parse } from '../lib/http.js';
+import { pageParams, paged, parse, toDate } from '../lib/http.js';
 import { requirePermission } from '../lib/auth.js';
 import { parseSnList } from '../services/stock.js';
 import { INBOUND_TYPES, OUTBOUND_TYPES, ORDER_STATUS, SERIAL_STATUS } from '../../shared/constants.js';
@@ -45,8 +45,8 @@ function buildWhere(f: HistoryFilter) {
   // 按录入时间过滤的话，批量导入的历史单会全部挤在导入那一天，筛选形同虚设
   if (f.from || f.to) {
     common.bizDate = {};
-    if (f.from) common.bizDate.gte = new Date(f.from);
-    if (f.to) common.bizDate.lte = new Date(`${f.to} 23:59:59`);
+    if (f.from) common.bizDate.gte = toDate(f.from, '起始日期');
+    if (f.to) common.bizDate.lte = toDate(`${f.to} 23:59:59`, '截止日期');
   }
 
   const status = (f.status ?? '').trim();
@@ -260,8 +260,8 @@ export default async function historyRoutes(app: FastifyInstance) {
     }
     if (q.from || q.to) {
       where.at = {};
-      if (q.from) where.at.gte = new Date(q.from);
-      if (q.to) where.at.lte = new Date(`${q.to} 23:59:59`);
+      if (q.from) where.at.gte = toDate(q.from, '起始日期');
+      if (q.to) where.at.lte = toDate(`${q.to} 23:59:59`, '截止日期');
     }
 
     const [items, total] = await Promise.all([
@@ -306,8 +306,8 @@ async function findMoves(q: Record<string, string>) {
   }
   if (q.from || q.to) {
     where.at = {};
-    if (q.from) where.at.gte = new Date(q.from);
-    if (q.to) where.at.lte = new Date(`${q.to} 23:59:59`);
+    if (q.from) where.at.gte = toDate(q.from, '起始日期');
+    if (q.to) where.at.lte = toDate(`${q.to} 23:59:59`, '截止日期');
   }
   return prisma.auditLog.findMany({ where, orderBy: { at: 'desc' }, take: EXPORT_LIMIT });
 }

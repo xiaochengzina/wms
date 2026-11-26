@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { prisma } from '../db.js';
-import { badRequest, conflict, notFound, nextOrderNo, pageParams, paged, parse } from '../lib/http.js';
+import { badRequest, conflict, notFound, nextOrderNo, pageParams, paged, parse, toDate } from '../lib/http.js';
 import { currentUser, requirePermission } from '../lib/auth.js';
 import { writeAudit } from '../lib/audit.js';
 import { cancelOutboundOrder, confirmOutboundOrder, parseSnList } from '../services/stock.js';
@@ -113,8 +113,8 @@ export default async function outboundRoutes(app: FastifyInstance) {
     }
     if (q.from || q.to) {
       where.bizDate = {};
-      if (q.from) where.bizDate.gte = new Date(q.from);
-      if (q.to) where.bizDate.lte = new Date(`${q.to} 23:59:59`);
+      if (q.from) where.bizDate.gte = toDate(q.from, '起始日期');
+      if (q.to) where.bizDate.lte = toDate(`${q.to} 23:59:59`, '截止日期');
     }
 
     const [items, total] = await Promise.all([
@@ -178,8 +178,8 @@ export default async function outboundRoutes(app: FastifyInstance) {
           status: 'DRAFT',
           partnerId: body.partnerId || null,
           warehouseId: body.warehouseId,
-          bizDate: body.bizDate ? new Date(body.bizDate) : new Date(),
-          dueDate: body.dueDate ? new Date(body.dueDate) : null,
+          bizDate: body.bizDate ? toDate(body.bizDate, '业务日期') : new Date(),
+          dueDate: body.dueDate ? toDate(body.dueDate, '应还日期') : null,
           refNo: body.refNo || null,
           remark: body.remark || null,
           extra,
@@ -215,8 +215,8 @@ export default async function outboundRoutes(app: FastifyInstance) {
           type: body.type,
           partnerId: body.partnerId || null,
           warehouseId: body.warehouseId,
-          bizDate: body.bizDate ? new Date(body.bizDate) : existing.bizDate,
-          dueDate: body.dueDate ? new Date(body.dueDate) : null,
+          bizDate: body.bizDate ? toDate(body.bizDate, '业务日期') : existing.bizDate,
+          dueDate: body.dueDate ? toDate(body.dueDate, '应还日期') : null,
           refNo: body.refNo || null,
           remark: body.remark || null,
           extra,

@@ -80,8 +80,13 @@ export default async function warehouseRoutes(app: FastifyInstance) {
   });
 
   app.put('/:id/locations/:locationId', { preHandler: requirePermission('warehouse:write') }, async (req) => {
-    const { locationId } = req.params as { id: string; locationId: string };
+    const { id, locationId } = req.params as { id: string; locationId: string };
     const body = parse(locationSchema.partial(), req.body);
+    // 必须确认这个库位真的属于路径上那个仓库：原来直接按 locationId 更新、整个没用过 :id，
+    // 任何有 warehouse:write 的角色都能改到别人仓库的库位（同文件删除分支是有这道守卫的）
+    const before = await prisma.location.findUnique({ where: { id: locationId } });
+    if (!before) throw notFound('库位不存在');
+    if (before.warehouseId !== id) throw notFound('库位不属于该仓库');
     const loc = await prisma.location.update({ where: { id: locationId }, data: body });
     await writeAudit(req, { action: 'LOCATION_UPDATE', targetType: 'Location', targetId: locationId, detail: body });
     return loc;

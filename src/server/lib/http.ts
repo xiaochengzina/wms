@@ -1,5 +1,6 @@
 import type { FastifyRequest } from 'fastify';
-import type { z, ZodTypeAny } from 'zod';
+import { z } from 'zod';
+import type { ZodTypeAny } from 'zod';
 
 /**
  * 是否本机（回环）发起的请求。
@@ -12,6 +13,30 @@ import type { z, ZodTypeAny } from 'zod';
 export function isLocalRequest(req: FastifyRequest): boolean {
   const raw = (req.raw.socket.remoteAddress ?? '').replace('::ffff:', '').replace(/^\[|\]$/g, '');
   return raw === '127.0.0.1' || raw === '::1' || raw === 'localhost';
+}
+
+/**
+ * 本机免登录端点（关停服务 / 本机备份 / 改启动项）到底放不放行。
+ *
+ * 光有回环地址这一条守卫不够：这几个端点不查会话，而"在服务器那台机器的浏览器里
+ * 挂一个网页"发出来的跨站 POST 恰好就是来自 127.0.0.1、不带 Cookie 的请求 ——
+ * 任何人诱使运维打开一个网页，就能关停系统或把备份目录刷满。
+ *
+ * 区分点是浏览器一定会给跨站非 GET 请求带上 Origin / Sec-Fetch-Site，
+ * 而本机进程（托盘、curl、PowerShell、自检脚本）不带：
+ * 带了头就要求同源，没带头才当作本机进程。
+ */
+export function localEndpointAllowed(req: FastifyRequest): boolean {
+  if (!isLocalRequest(req)) return false;
+  const site = String(req.headers['sec-fetch-site'] ?? '').toLowerCase();
+  if (site && site !== 'same-origin' && site !== 'none') return false;
+  const origin = String(req.headers.origin ?? '').toLowerCase();
+  if (!origin) return true;
+  try {
+    return new URL(origin).host === String(req.headers.host ?? '').toLowerCase();
+  } catch {
+    return false;
+  }
 }
 
 /** 业务异常：会被统一错误处理器翻译成对应 HTTP 状态码与中文提示 */
@@ -44,12 +69,43 @@ export function parse<S extends ZodTypeAny>(schema: S, data: unknown): z.infer<S
   return result.data;
 }
 
+/**
+ * 翻页深度上限（条）。
+ * /history 是"入库表 + 出库表各取到 skip+take 行再合并排序"，没有上界的话
+ * ?page=999999&pageSize=500 会把两张单据表连同明细整表装进内存。
+ * 真要遍历请用筛选或导出（导出接口本来就不受分页限制）。
+ */
+export const MAX_PAGE_DEPTH = 10_000;
+
 /** 分页参数标准化 */
 export function pageParams(query: Record<string, unknown>) {
   const page = Math.max(1, Number(query.page ?? 1) || 1);
   const pageSize = Math.min(500, Math.max(1, Number(query.pageSize ?? 20) || 20));
-  return { page, pageSize, skip: (page - 1) * pageSize, take: pageSize };
+  const skip = (page - 1) * pageSize;
+  if (skip + pageSize > MAX_PAGE_DEPTH) {
+    throw badRequest(`翻页最多支持前 ${MAX_PAGE_DEPTH} 条，请缩小筛选范围或改用导出`);
+  }
+  return { page, pageSize, skip, take: pageSize };
 }
+
+/**
+ * 把日期入参翻译成 Date，无效值直接 400。
+ *
+ * 原来各处都是裸的 `new Date(q.from)`：填个 'abc' 得到 Invalid Date，一路传到 Prisma
+ * 才炸，抛的是 PrismaClientValidationError（没有 statusCode），于是命中兜底分支变成 500，
+ * 而 isProd 为假时还会把含完整请求体的 Prisma 原文回给客户端 —— 一个错别字换来一条泄露。
+ */
+export function toDate(value: unknown, label: string): Date {
+  const d = new Date(value as string | number);
+  if (Number.isNaN(d.getTime())) throw badRequest(`${label}不是合法日期：${String(value)}`);
+  return d;
+}
+
+/** 校验"确实是日期"的 zod 字段：接受 'YYYY-MM-DD' / ISO / 毫秒时间戳，返回 Date */
+export const dateField = (label: string) =>
+  z.union([z.string(), z.number()]).refine((v) => !Number.isNaN(new Date(v as any).getTime()), {
+    message: `${label}不是合法日期`,
+  });
 
 /** 统一分页返回结构 */
 export function paged<T>(items: T[], total: number, page: number, pageSize: number) {

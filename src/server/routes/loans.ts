@@ -4,7 +4,7 @@ import { prisma } from '../db.js';
 import { badRequest, nextOrderNo, notFound, pageParams, paged, parse } from '../lib/http.js';
 import { currentUser, requirePermission } from '../lib/auth.js';
 import { writeAudit } from '../lib/audit.js';
-import { cancelInboundOrder, confirmInboundOrder } from '../services/stock.js';
+import { confirmInboundOrder, TX_OPTIONS } from '../services/stock.js';
 import { OUTBOUND_TYPES, RETURN_INBOUND_TYPE, OUT_ON_LOAN_STATUS, SERIAL_STATUS } from '../../shared/constants.js';
 
 /**
@@ -140,9 +140,12 @@ export default async function loanRoutes(app: FastifyInstance) {
       ? await prisma.outboundOrder.findUnique({ where: { orderNo: serial.outboundOrderNo } })
       : null;
 
+    // 建草稿 + 确认放进同一个事务（与 /inbound/quick 同一条路子）：
+    // 原来分两个事务、靠 catch 里的补偿作废兜底，进程挂在中间就留下一张孤儿 DRAFT 单，
+    // 而这张单会一直占着"待还清单已经少了这台"的状态。
     const draft = await prisma.$transaction(async (tx) => {
       const orderNo = await nextOrderNo(tx as any, 'RK');
-      return tx.inboundOrder.create({
+      const created = await tx.inboundOrder.create({
         data: {
           orderNo,
           type: inboundType,
@@ -167,14 +170,9 @@ export default async function loanRoutes(app: FastifyInstance) {
           },
         },
       });
-    });
-
-    try {
-      await confirmInboundOrder(draft.id, { userId: user.id, username: user.username });
-    } catch (err) {
-      await cancelInboundOrder(draft.id, { userId: user.id, username: user.username }).catch(() => undefined);
-      throw err;
-    }
+      await confirmInboundOrder(created.id, { userId: user.id, username: user.username }, tx);
+      return created;
+    }, TX_OPTIONS);
 
     await writeAudit(req, {
       action: serial.status === 'REPAIR' ? 'REPAIR_BACK' : 'LOAN_RETURN',

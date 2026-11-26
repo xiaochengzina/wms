@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { computeModelStats } from '../services/stats.js';
 import { sheetToCsv, sheetToXlsx, sendSheet, type Sheet } from '../lib/sheet.js';
 import { prisma } from '../db.js';
-import { badRequest, conflict, notFound, pageParams, paged, parse } from '../lib/http.js';
+import { badRequest, conflict, notFound, pageParams, paged, parse, toDate } from '../lib/http.js';
 import { requirePermission } from '../lib/auth.js';
 import { writeAudit } from '../lib/audit.js';
 import { verifyBalances } from '../services/stock.js';
@@ -13,6 +13,31 @@ import { handlerFromRemark, orderHandler } from '../../shared/remark.js';
 
 /** 下拉选项一次最多带多少个商品；超过就标记 productsTruncated，让前端提示改用搜索 */
 const PRODUCTS_OPTIONS_LIMIT = 5000;
+
+/**
+ * 给机器行补上「入库人」，并把备注里的历史前缀剥掉。
+ *
+ * 权威值在入库单的 extra.handler；机器档案的备注历史上被拼过「入库人：xxx」前缀，
+ * 读的时候两种都要认。/serials（库位查询、批量补打）和 /resolve（顶栏补打、出库核对）
+ * 必须是同一个口径 —— 曾经 resolve 少给了 handler，补打出来的标签就比入库时少印一行入库人。
+ */
+async function attachHandler<
+  T extends { remark: string | null; inboundOrderNo: string | null },
+>(items: T[]) {
+  const orderNos = Array.from(new Set(items.map((i) => i.inboundOrderNo).filter(Boolean))) as string[];
+  const orders = orderNos.length
+    ? await prisma.inboundOrder.findMany({
+        where: { orderNo: { in: orderNos } },
+        select: { orderNo: true, extra: true, remark: true },
+      })
+    : [];
+  const orderByNo = new Map(orders.map((o) => [o.orderNo, o]));
+  return items.map((i) => {
+    const stripped = handlerFromRemark(i.remark);
+    const order = i.inboundOrderNo ? orderByNo.get(i.inboundOrderNo) : undefined;
+    return { ...i, handler: (order ? orderHandler(order) : null) ?? stripped.handler, remark: stripped.remark };
+  });
+}
 
 /** 本机时区的第 offsetDays 天零点的 UTC 时刻（offsetDays=0 即今天 00:00） */
 function localDayStart(offsetDays: number) {
@@ -151,21 +176,7 @@ export default async function stockRoutes(app: FastifyInstance) {
       prisma.serialItem.count({ where }),
     ]);
 
-    // 入库人：权威值在入库单 extra.handler；机器档案备注历史上被拼过「入库人：xxx」前缀，
-    // 这里一并剥掉，让界面能把入库人和真备注分成两列。
-    const orderNos = Array.from(new Set(items.map((i) => i.inboundOrderNo).filter(Boolean))) as string[];
-    const orders = orderNos.length
-      ? await prisma.inboundOrder.findMany({
-          where: { orderNo: { in: orderNos } },
-          select: { orderNo: true, extra: true, remark: true },
-        })
-      : [];
-    const orderByNo = new Map(orders.map((o) => [o.orderNo, o]));
-    const rows = items.map((i) => {
-      const stripped = handlerFromRemark(i.remark);
-      const order = i.inboundOrderNo ? orderByNo.get(i.inboundOrderNo) : undefined;
-      return { ...i, handler: (order ? orderHandler(order) : null) ?? stripped.handler, remark: stripped.remark };
-    });
+    const rows = await attachHandler(items);
 
     return paged(rows, total, page, pageSize);
   });
@@ -217,8 +228,8 @@ export default async function stockRoutes(app: FastifyInstance) {
     if (q.warehouseId) where.warehouseId = q.warehouseId;
     if (q.from || q.to) {
       where.occurredAt = {};
-      if (q.from) where.occurredAt.gte = new Date(q.from);
-      if (q.to) where.occurredAt.lte = new Date(`${q.to} 23:59:59`);
+      if (q.from) where.occurredAt.gte = toDate(q.from, '起始日期');
+      if (q.to) where.occurredAt.lte = toDate(`${q.to} 23:59:59`, '截止日期');
     }
     if (q.q) {
       where.OR = [
@@ -375,7 +386,10 @@ export default async function stockRoutes(app: FastifyInstance) {
         warehouse: { select: { id: true, name: true, code: true } },
       },
     });
-    const map = new Map(serials.map((s) => [s.sn, s]));
+    // 补打标签走的就是这条：入库人和备注口径必须与 /serials 完全一致，否则顶栏补打出来的
+    // 标签会比入库时自动打印少一行「入库人」。
+    const withHandler = await attachHandler(serials);
+    const map = new Map(withHandler.map((s) => [s.sn, s]));
 
     return {
       items: sns.map((sn) => {
@@ -538,7 +552,13 @@ export default async function stockRoutes(app: FastifyInstance) {
     };
   });
 
-  /** 在库机型统计导出（Excel / CSV），筛选条件与列表完全一致 */
+  /**
+   * 在库机型统计导出（Excel / CSV），筛选条件与列表完全一致。
+   *
+   * docs-endpoints: GET /api/stock/model-stats/export.xlsx, GET /api/stock/model-stats/export
+   * ↑ 这两个是循环里动态注册的，scripts/docs-drift-check.mjs 静态扫不出来，
+   *   所以在这里显式声明给文档自检看；改路径时这行要一起改，否则自检会报"文档有代码无"。
+   */
   for (const [pathname, ext] of [
     ['/model-stats/export.xlsx', 'xlsx'],
     ['/model-stats/export', 'csv'],

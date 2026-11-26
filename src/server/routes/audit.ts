@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { prisma } from '../db.js';
-import { pageParams, paged } from '../lib/http.js';
+import { pageParams, paged, toDate } from '../lib/http.js';
 import { requirePermission } from '../lib/auth.js';
 
 export default async function auditRoutes(app: FastifyInstance) {
@@ -13,8 +13,8 @@ export default async function auditRoutes(app: FastifyInstance) {
     if (q.username) where.username = { contains: q.username };
     if (q.from || q.to) {
       where.at = {};
-      if (q.from) where.at.gte = new Date(q.from);
-      if (q.to) where.at.lte = new Date(`${q.to} 23:59:59`);
+      if (q.from) where.at.gte = toDate(q.from, '起始日期');
+      if (q.to) where.at.lte = toDate(`${q.to} 23:59:59`, '截止日期');
     }
 
     const [items, total] = await Promise.all([

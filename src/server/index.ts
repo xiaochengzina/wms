@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import dgram from 'node:dgram';
 import { config } from './env.js';
-import { AppError, isLocalRequest } from './lib/http.js';
+import { AppError, localEndpointAllowed } from './lib/http.js';
 import { initDatabase, prisma } from './db.js';
 
 import authRoutes from './routes/auth.js';
@@ -120,9 +120,17 @@ export function buildApp(opts: { https?: { key: string; cert: string } } = {}) {
     if (anyErr.code === 'P2025') {
       return reply.code(404).send({ message: '记录不存在' });
     }
+    // 外键约束（db.ts 显式打开了 foreign_keys）：引用不存在的档案、或删的还有人引用着。
+    // 不映射的话它会一路落到 500，把"你删掉的商品还有单据引用"变成一条没人看得懂的系统错误。
+    if (anyErr.code === 'P2003' || anyErr.code === 'P2014') {
+      return reply.code(409).send({ message: '这条数据还被其它记录引用着（或关联的记录不存在），请先处理引用' });
+    }
     req.log.error({ err }, '未捕获的请求错误');
     return reply.code(500).send({
-      message: config.isProd ? '服务器内部错误，请联系管理员' : `服务器错误：${anyErr.message}`,
+      // 未预期错误一律只回一句通用提示：原始错误（含请求体）已经进日志。
+      // 原来非 prod 会把 Prisma 的报错原文连请求体一起返回给客户端，而 `npm start`
+      // 并不设 NODE_ENV，正式跑起来就是这条泄露路径。
+      message: '服务器内部错误，请联系管理员',
     });
   });
 
@@ -150,10 +158,11 @@ export function buildApp(opts: { https?: { key: string; cert: string } } = {}) {
     time: new Date().toISOString(),
   }));
 
-  // 优雅关闭端点：只允许本机调用（托盘程序走的这条路）。
-  // 不要求登录是因为停止脚本没有会话；限定回环地址后远程无法触发。
+  // 优雅关闭端点：只允许本机进程调用（托盘程序走的这条路）。
+  // 不要求登录是因为停止脚本没有会话；限定回环地址 + 挡住浏览器跨站请求后，
+  // 远程和"服务器本机浏览器里挂的网页"都无法触发。
   app.post('/api/system/shutdown', async (req, reply) => {
-    if (!isLocalRequest(req)) {
+    if (!localEndpointAllowed(req)) {
       return reply.code(403).send({ message: '关闭服务只允许在本机执行' });
     }
     reply.send({ ok: true, message: '服务正在停止' });
