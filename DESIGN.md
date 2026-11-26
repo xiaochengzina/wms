@@ -23,7 +23,9 @@
 | `web/src/ui/PageContainer.tsx` | 页面外壳（标题/描述/右侧操作区 + 入场动画） |
 | `web/src/ui/Bits.tsx` | `SerialStatusTag` `OrderStatusTag` `SnText` `EmptyCell` `Money` `StatCard` |
 | `web/src/components/CameraScanner.tsx` | 相机扫码（`<CameraScanner open onClose onDetect title? />`） |
-| `web/src/components/SerialLabel.tsx` + `web/src/label.ts` + `print.css` | 序列号标签打印（含 `PrintLabel`、`buildSpec`），**保持原样** |
+| `web/src/components/SerialLabel.tsx` | 单张标签的渲染，`PrintLabel` 与 `LabelData` 都在这里；`label.ts` 只放尺寸与版式开关，`print.css` 管 `@page`。**保持原样** |
+| `web/src/labelPrint.tsx` | 全局打印队列（`LabelPrintProvider`、`labelOfSerial`），顶栏补打与库位批量补打共用同一个引擎 |
+| `web/src/refresh.ts` | `refreshStockViews(qc)` —— 动过库存的写操作成功后必须调它，不要在页面里各写各的 `invalidateQueries` |
 | `web/src/hooks/useIsMobile.ts` | 移动端判断 |
 
 ## 页面结构规范
@@ -94,9 +96,16 @@
 - 成功/警告/危险只出现在状态语义处（Tag、Badge、危险按钮）。
 - 文案：简体中文、面向仓管一线操作员，按钮动词开头（"新增库位"而不是"库位新增"）。
 
-## 工作流程（重写一个页面时）
+## 工作流程（改一个页面时）
 
-1. 读旧页面 `web/src/pages/<X>.tsx`，列出：调用的接口、字段、交互流程、边界情况。
-2. 完全重写该文件（`write` 覆盖），按上述规范实现**全部**原有功能。
-3. 在仓库根跑 `npx tsc --noEmit`，**只修自己文件的报错**（其他页面并行重写中的报错忽略）。
-4. 不得改本规范之外的任何共享文件；如果确实缺件，在自己页面文件内解决。
+> 12 个页面的从零重写已经在 v0.1.2 完成，下面是日常改动的流程。
+
+1. 先读同页面的现有实现，弄清它调哪些接口、字段从哪来、边界在哪。
+2. 按本规范写；**不要引入第二份同一件事的实现**（拼法用 `src/shared/spec.ts`，
+   入库人/备注用 `src/shared/remark.ts`，刷新用 `web/src/refresh.ts`）。
+3. 在仓库根跑 `npm run typecheck`；再 `npm run build`，用浏览器实际看一遍——
+   **类型检查和测试证明的是代码正确，不是界面正确**。
+4. 手机端也要看：`npm run test:mobile`（390×844 逐页查横向溢出）。
+5. 不得改上面「固定基建」清单里的文件；确实缺件就在自己页面文件内解决，并把缺口记进 CHANGELOG。
+6. 新增页面要同时改三处：`web/src/pages/` 建文件 → `App.tsx` 的 `PAGES` → `AppShell.tsx` 的 `NAV`（带 `perm`），
+   刷新域加进 `web/src/refresh.ts`。

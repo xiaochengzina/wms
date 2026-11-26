@@ -336,7 +336,7 @@ node scripts/stop-server.mjs     # 停止后台服务（优先走优雅关闭端
 - 用的是一致性快照，服务运行中备份也安全
 
 **开机自动启动**
-- 一键开启/关闭（托盘图标的右键菜单里也有同一个开关，两处操作的是**同一个文件**，不会重复）
+- 网页上**只显示状态**，开关在托盘右键菜单里 —— 改的是本机 Windows 的启动文件夹，远程调用会被服务端拒掉（`POST /api/system/autostart` 只接受本机进程）
 - 原理：在当前用户的「启动」文件夹放一个 `WMS-Tray.bat`，登录 Windows 时自动执行
 - **升级自愈**：旧版本的 `WMS-Laptop.bat` 会在服务启动时自动改名为 `WMS-Tray.bat`，内容也自动更新成当前的启动方式（指向 `WMS-Tray.exe`）—— 换启动器、删旧脚本都不会让已经开过自启的电脑失效
 - **不需要管理员权限**（计划任务方案在普通账号下会被系统拒绝，所以没采用）
@@ -390,36 +390,47 @@ node scripts/import-inbound.mjs --from 2026-11-01 --dry-run   # 只统计不写�
 
 ```
 D:\WMS
-├── start.bat                 双击启动
+├── WMS-Tray.exe              日常唯一入口（托盘，右键菜单就是全部运维）
+├── start.bat                 双击启动（开发/应急用）
+├── AGENTS.md                 ★ 协作硬性规定：改接口必须同一次更新文档
+├── DESIGN.md                 前端规范（antd v6 API 对照、基建清单）
+├── CHANGELOG.md              版本改动记录
 ├── data\wms.db               ← 数据库（唯一需要备份的文件）
 ├── prisma\
-│   ├── schema.prisma         数据模型（改结构的唯一入口）
-│   ├── seed.ts               初始化账号/仓库/库位/演示数据
-│   └── clear.ts              清空业务数据
+│   ├── schema.prisma         数据模型（改结构的唯一入口，顶部注释就是设计契约）
+│   ├── seed.ts               初始化账号/仓库/库位（--demo 加演示数据）
+│   └── clear.ts              清空业务数据（保留账号/仓库/库位）
 ├── src\
-│   ├── shared\constants.ts   前后端共享：权限、单据类型、状态与中文标签
+│   ├── shared\
+│   │   ├── constants.ts      前后端共享：权限、单据类型、状态与中文标签
+│   │   ├── spec.ts           「配置」一列的唯一拼法（表格/导出/标签共用）
+│   │   ├── remark.ts         入库人与备注的拆分约定
+│   │   └── pastedRow.ts      粘贴行的解析规则
 │   └── server\
-│       ├── index.ts          入口：路由、静态资源、错误处理
+│       ├── index.ts          入口：路由、静态资源、错误处理、优雅关闭
+│       ├── env.ts            配置：WMS_DB_FILE / PORT / HTTPS 等
 │       ├── services\stock.ts ★ 库存引擎（出入库、冲销、对账）
-│       └── routes\           各模块接口（清单见 docs\接口清单.md）
-├── web\src\pages\
-│   ├── Screen.tsx            ★ 库存大屏
-│   ├── Inbound.tsx           ★ 入库（粘贴 Excel 整行）
-│   ├── Outbound.tsx          ★ 出库（扫 SN）
-│   ├── Query.tsx             ★ 库位查询
-│   ├── Loans.tsx             ★ 待还清单（归还/续借）
-│   ├── Locations.tsx         ★ 库位管理（含库位移动、标签补打）
-│   ├── Stocktake.tsx         ★ 盘点（应盘/实盘对比）
-│   ├── History.tsx           ★ 历史记录（含作废撤销）
-│   ├── Users.tsx             账号管理
-│   ├── Customers.tsx         客户管理（出库必挂客户）
-│   ├── Settings.tsx          系统设置（自动备份 / 开机自启）
-│   └── Login.tsx
-├── web\src\label.ts          标签尺寸与版式（换纸改这里）
+│       ├── services\         backup / maintenance / autostart / https / stats
+│       ├── lib\              http（错误与分页）/ auth（会话与权限）/ audit / sku / sheet
+│       └── routes\           各模块接口（82 个端点，清单见 docs\接口清单.md）
+├── web\src\
+│   ├── pages\                Screen / Inbound / Outbound / Query / Loans /
+│   │                         Locations / Stocktake / History / ModelStats /
+│   │                         Users / Customers / Settings / Login
+│   ├── api.ts                唯一出网络的封装
+│   ├── auth.tsx              useAuth() → { user, can, ... }
+│   ├── refresh.ts            动过库存后要刷新哪些视图（收在一处）
+│   ├── label.ts              标签尺寸与版式（换纸改这里）
+│   ├── labelPrint.tsx        全局标签打印队列（顶栏补打与批量补打共用）
+│   ├── components\           CameraScanner / SerialLabel / LabelReprintButton
+│   └── ui\                   AppShell（侧栏+顶栏）/ PageContainer / Bits
+├── scripts\                  自检（e2e-api / integrity-fuzz / ui-check / mobile-check /
+│                             label-* / docs-drift-check）、打包 package.mjs、运维、数据迁移
 ├── docs\
-│   ├── 接口清单.md            全部后端接口说明（含暂未使用的）
+│   ├── 架构.md               系统怎么组织的、为什么这样组织
+│   ├── 接口清单.md            全部 82 个接口：参数、请求体、返回字段、错误码
 │   └── 扩展开发指南.md        以后加功能怎么改
-└── dist\web\                 构建产物
+└── dist\web\                 构建产物（npm run build 生成）
 ```
 
 ---
@@ -449,14 +460,14 @@ D:\WMS
 ```bash
 npm run release                    # 小包，约 1.5MB：源码 + 已构建前端，目标机器自己装 Node
 npm run release -- --with-deps     # 含依赖，约 150MB：可离线，但仍需装 Node
-npm run release -- --green         # 绿色版，约 100MB：零安装，解压即用
+npm run release -- --green         # 绿色版，约 80MB：零安装，解压即用
 ```
 
 三个包的区别：
 
 | | 小包 | 含依赖 | **绿色版** |
 |---|---|---|---|
-| 大小 | 1.5 MB | ~150 MB | **~100 MB** |
+| 大小 | 1.5 MB | ~150 MB | **~80 MB** |
 | 目标机器要装 Node | 要 | 要 | **不用** |
 | 目标机器要联网 npm install | 要 | 不用 | **不用** |
 | 首次启动要做初始化命令 | 要（`npm run setup`） | 要 | **不用，双击就跑** |
@@ -484,21 +495,34 @@ npm run release -- --green         # 绿色版，约 100MB：零安装，解压�
 
 ```bash
 npm run check
-# = 类型检查 + Excel解析41项 + 完整性模糊测试 + 接口回归132项
+# = 类型检查 + Excel解析41项 + 完整性模糊测试（8 条不变量）
+#   + 接口回归162项 + 文档漂移自检
 ```
+
+两个必须知道的坑（踩过两次以上）：
+
+- **`test:api` 要连一个已经在跑的服务**（默认 `http://127.0.0.1/api`），而且依赖库里有在库演示数据
+  （`npm run db:seed:demo`）。服务没起会 `ECONNREFUSED`；缺演示数据会有 14 项假失败——
+  看着像代码坏了，其实只是环境没数据。想隔离跑就用 `WMS_DB_FILE` 起独立实例（不是 `DATABASE_URL`，
+  服务侧会覆盖它），参照 `scripts/integrity-fuzz.mjs`。
+- **别把自检管道进 `tail`/`head`**：`npm run check | tail -80` 的退出码是 `tail` 的，失败会看起来像成功。
 
 其余专项自检：
 
 ```bash
-npm run dev         # 开发模式（后端 80 + 前端 5173 热更新）
+npm run dev         # 开发模式（后端 80 + 前端 5173 热更新；单独起：dev:api / dev:web）
 npm run build       # 构建前端
+npm run typecheck   # 只跑类型检查（tsx 直跑不做检查，这一步不能省）
 npm run test:ui     # 界面自检：真实浏览器走一遍并截图
 npm run test:label  # 标签打印自检：尺寸、条码、是否只出一页
+npm run test:label-pages # 标签分页自检
 npm run test:label-shot # 标签版式自检：真入库一次，放大截图并核对 8 项内容与尺寸
-npm run test:mobile # 手机端自检：390×844 视口逐页检查横向溢出与报错
+npm run test:mobile # 手机端自检：390×844 视口逐页检查横向溢出与报错（覆盖全部 14 页）
 npm run test:camera # 相机自检：https 能出画面、http 有提示
-npm run test:qr     # 扫码端到端：12 个二维码喂给假摄像头，验证全部识别
+npm run test:qr     # 扫码端到端：12 个二维码喂给假摄像头，验证全部识别（缺测试视频会现生成）
 npm run test:integrity  # 完整性模糊测试（下面详述）
+npm run test:docs   # 接口文档与代码对账（见 AGENTS.md 的硬性规定）
+npm run test:bench  # 扫码识别耗时基准
 node scripts/make-loadtest.mjs && node scripts/load-bench.mjs  # 万级规模压测
 ```
 
@@ -525,7 +549,7 @@ node scripts/make-loadtest.mjs && node scripts/load-bench.mjs  # 万级规模压
 - 清理过期会话 → WAL 检查点（合并 -wal 回主库）→ 自动对账
 - 对账发现差异**只报告、不自动改账**（自动改账是危险操作），提示先备份保护现场
 
-**优雅关闭**：`停止服务.bat`、托盘「停止服务」、Ctrl+C、系统关机信号，都会先做 WAL 检查点把数据落盘再退出。实测停止后 `-wal` 文件归零。
+**优雅关闭**：托盘「停止服务」、Ctrl+C、系统关机信号（SIGINT/SIGTERM/SIGBREAK），都会先做 WAL 检查点把数据落盘再退出。实测停止后 `-wal` 文件归零。
 
 **启动自检**：开机先验证数据库可写、磁盘剩余空间（<1GB 警告），带着已知状态启动。
 
@@ -546,8 +570,8 @@ npx tsx -e "import{PrismaClient}from'@prisma/client';import{hashPassword}from'./
 ```
 
 **开机自动启动**
-在网页「系统设置 → 开机自动启动」点一下就行，不用管理员权限。
-（命令行等价操作：右键运行 `scripts\install-autostart.ps1`，取消用 `uninstall-autostart.ps1`。）
+在右下角托盘图标右键，勾选「开机自动启动」即可，不用管理员权限。网页的「系统设置」只显示当前状态，不提供开关（改的是服务器本机的启动文件夹，从别的电脑点会直接被拒）。
+（命令行等价操作：右键运行 `scripts\install-autostart.ps1`，取消用 `uninstall-autostart.ps1`。这两个脚本现在直接调用服务自己的实现 `src/server/services/autostart.ts`，不再自己拼一套文件名 —— 以前两边文件名不一致（`WMS-Laptop.bat` vs `WMS-Tray.bat`），卸载脚本报"无需操作"而自启其实还生效。）
 注意它是在**登录 Windows 后**启动；要"开机即启、不用登录"得改成 Windows 服务，需要管理员权限。
 
 **标签打印机怎么设置**
@@ -564,7 +588,8 @@ npx tsx -e "import{PrismaClient}from'@prisma/client';import{hashPassword}from'./
 6. 热敏纸要避光、避高温，也别用透明胶带盖住字——会加速褪色。
 
 **以后想加功能**
-见 `docs\扩展开发指南.md`；想看有哪些接口可用，见 `docs\接口清单.md`。
+先读 `AGENTS.md`（协作硬性规定）和 `docs\架构.md`（系统为什么这样组织）；
+具体怎么改见 `docs\扩展开发指南.md`；有哪些接口可用、字段什么含义，见 `docs\接口清单.md`。
 
 ---
 
@@ -579,3 +604,6 @@ npx tsx -e "import{PrismaClient}from'@prisma/client';import{hashPassword}from'./
    系统会回放流水把机器恢复回归还前的状态（借出/已售/维修 + 原出库单号）。
 5. **一台机器只有一个归属**：任何出入库都会校验 SN 当前挂的商品和单据明细行一致；
    同一「型号+CPU+显卡+内存+硬盘」配置只允许建一个型号（specKey 唯一约束，历史裂号用 `npm run db:backfill-spec` 合并）。
+6. **文档与代码同一次提交**：改了 `src/server/**` 或 `src/shared/**`，`docs\接口清单.md` 必须一起改，
+   结构/口径变了要改 `docs\架构.md`。这条有机械校验（`npm run test:docs`，已并入 `npm run check`），
+   不靠自觉。完整规定见 `AGENTS.md`。

@@ -5,7 +5,7 @@
   "description": "笔记本电脑仓库管理系统 (Warehouse Management System for Laptops)",
   "type": "module",
   "engines": {
-    "node": ">=20.11"
+    "node": ">=20.12"
   },
   "scripts": {
     "setup": "prisma generate && prisma db push && tsx prisma/seed.ts && node scripts/backfill-product-spec.mjs",
@@ -18,8 +18,9 @@
     "typecheck": "tsc --noEmit",
     "test:parser": "tsx scripts/parser-check.ts",
     "test:integrity": "node scripts/integrity-fuzz.mjs",
-    "check": "npm run typecheck && npm run test:parser && npm run test:integrity && npm run test:api",
+    "check": "npm run typecheck && npm run test:parser && npm run test:integrity && npm run test:api && npm run test:docs",
     "test:api": "node scripts/e2e-api.mjs",
+    "test:docs": "node scripts/docs-drift-check.mjs",
     "test:ui": "node scripts/ui-check.mjs",
     "test:mobile": "node scripts/mobile-check.mjs",
     "test:camera": "node scripts/camera-check.mjs",
@@ -60,6 +61,7 @@
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^5.2.0",
+    "@zxing/library": "^0.21.3",
     "concurrently": "^9.1.0",
     "playwright-core": "^1.65.1",
     "prisma": "^6.19.3",

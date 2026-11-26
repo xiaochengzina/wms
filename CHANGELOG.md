@@ -6,6 +6,106 @@
 
 ---
 
+## v0.1.3（未发布）—— 全项目审查与文档体系
+
+第一次"整个仓库系统性过一遍"：后端、前端、文档与代码一致性、基础设施与脚本四路并行审查，
+逐条验证后修掉阻断级缺陷与真 bug，并补齐文档与一条**可机械校验**的协作规定。
+
+### 正确性（后端）
+
+- **撤销冲销的流水补记 `occurredAt`**：三处 `reverseRows` 都省略了这个字段，落到 `@default(now())`。
+  撤销一张三个月前的补录单，IN 腿在三个月前、OUT 腿在今天 —— 大屏趋势、流水筛选、历史记录全部错位，
+  而这正是同文件调拨那处注释自己写下的理由。现在冲销记在**被冲那一笔的时间**上，
+  作废单在任何一个时间桶里净额都是零。
+- **归还"建草稿 + 确认"收进同一个事务**：`/loans/:id/return` 原来分两个事务、靠 catch 里补偿作废，
+  进程挂在中间就留下孤儿 DRAFT 单。`/inbound/quick` 早就改成同事务了，这条没跟上。
+- **「调拨入库」不再接受建单**：`RETURN_INBOUND_STATUS` 里没有 TRANSFER，它的确认路径恒定失败，
+  等于让人建一张永远确认不了的死单。跨仓移动本来由「调拨出库」一张单写完两腿流水。
+  `INBOUND_TYPES.TRANSFER` 保留，让历史草稿还能渲染出中文名。
+- **改库位补上归属校验**：`PUT /warehouses/:id/locations/:locationId` 整个没用过路径上的 `:id`，
+  任何有 `warehouse:write` 的角色都能改到别人仓库的库位（同文件删除分支是有这道守卫的）。
+
+### 安全
+
+- **本机免登录端点挡住浏览器跨站请求**：`/system/shutdown`、`/system/backups/run-local`、
+  `/system/autostart` 原来只凭回环地址放行。而"在服务器那台机器的浏览器里挂一个网页"发出来的
+  跨站 POST 恰好就是来自 127.0.0.1、不带 Cookie 的请求 —— 任何人诱使运维打开一个网页就能关停系统
+  或刷满备份目录。现在要求：带 `Origin` 必须同源、带 `Sec-Fetch-Site` 必须 same-origin/none；
+  本机进程（托盘、curl、PowerShell、脚本）不带这些头，正常放行。
+- **日期入参全部校验**：`bizDate`/`dueDate`/`from`/`to` 原来是裸 `new Date(...)`，无效值得到
+  Invalid Date 后一路传到 Prisma 才炸，抛的是没有 `statusCode` 的校验错误 → 落进 500 分支，
+  而 `isProd` 为假时还会把含完整请求体的 Prisma 原文回给客户端。现在统一 400 + 中文原因。
+- **未预期错误不再回显内部信息**：500 一律只回一句通用提示，原始错误进日志
+  （`npm start` 不设 `NODE_ENV`，原来那条"开发模式才泄露"的分支实际上是默认路径）。
+- **Prisma 错误码补映射**：`P2003`/`P2014`（外键）以前落 500，现在 409 + 中文说明。
+- **翻页深度上界 10000 条**：`/history` 是"两张表各取到 skip+take 再合并排序"，
+  `?page=999999&pageSize=500` 会把单据表连同明细整表载入内存。
+
+### 前端
+
+- **补打标签不再丢「入库人」**：`labelOfSerial` 没带 `handler`，而 `/stock/resolve` 的返回里也从来没有
+  这个字段 —— 顶栏补打和库位批量补打出来的标签，都比入库时自动打印少一行。入库人/备注的归一逻辑
+  从 `/stock/serials` 里抽成 `attachHandler()`，两个接口共用（"两处各写一遍"正是这类缺陷的成因）。
+- **动过库存的刷新收成一处**：新增 `web/src/refresh.ts`。各页面原来自己列 `invalidateQueries`，
+  已经漏过三次（借出后待还清单看不到、刚入库的机器在库位查询里查不到、移位后移动记录不更新），
+  而漏掉的那条不会报错，只会让人以为数据丢了。
+- 入库页「确认入库」按钮补上 `inbound:write` 判断（SALES/VIEWER 原来能整页填完再吃 403）；
+  待还导出的「配置」列改用 `specLine()`（手拼会丢"核显"兜底，导出列和界面不一致）；
+  两处 antd v6 违规写法（`Tag bordered`、`Drawer width`）按 DESIGN.md 改正。
+
+### 运维脚本
+
+- **`backfill-serial-remark.mjs` 不再硬编码 `D:/WMS`**：它绕过 `.env`/`WMS_DB_FILE` 直接写死安装路径，
+  在"本仓库在别处、副本在 D:\WMS"的机器上会静默改到另一份真实数据。
+- **自检脚本的清理段跟着实跑的库走**：新增 `scripts/lib/db-url.mjs`。`ui-check` 与 `label-check`
+  原来用无条件赋值把 `DATABASE_URL` 钉在 `<cwd>/data/wms.db`，于是"指定临时实例跑自检"在清理阶段失效 ——
+  前面测得再干净，最后几刀 `deleteMany` 仍砍在默认库上。
+- **`重置数据.bat` 先停服务再覆盖**：WAL 模式下服务还在写就覆盖 `.db`，活动连接的 WAL 会回放到新库上，
+  得到"模板 + 半截旧数据"的混合体。现在请求优雅关闭，并用 `move` 代替 `copy` —— 改不动就说明库还被占着，
+  直接报错让人先停服务，而不是把数据搅浑。
+- **开机自启只有一条实现**：`install/uninstall-autostart.ps1` 原来自己写 `WMS-Laptop.bat`，
+  而服务与托盘用 `WMS-Tray.bat` —— 两边文件名不一致，卸载脚本报"无需操作"而自启其实还生效。
+  现在两个脚本直接调用 `services/autostart.ts`，关闭时新旧两个文件一起清。
+- **备份轮转口径统一**：CLI 备份原来按 `startsWith('wms-')` 排序删除，手工改名保留的
+  `wms-keep-*.db` 会被当成"最旧的一份"删掉；现在与服务端同样的严格正则。CLI 也认 `WMS_DB_FILE`。
+- 打包新增两道闸：`WMS-Tray.cs` 比 `WMS-Tray.exe` 新时警告（发版流程不含重编）；
+  绿色包在没跑过 `prisma generate` 的机器上直接拒绝打包（那种包双击即崩）。
+- `test:qr` 缺测试视频时现生成（原来只提示一条没注册进 package.json、还依赖未声明传递依赖的命令）；
+  `@zxing/library` 补进 devDependencies；`engines` 提到 `>=20.12`（`process.loadEnvFile` 的下界）。
+- `xlsx-to-json.py` 的输入表路径改为命令行参数（原来写死某个人微信下载目录里的文件名 + `D:\WMS`）。
+
+### 文档（新增体系）
+
+- **`AGENTS.md`**：协作硬性规定 —— 改接口层必须同一次更新文档，且**有机械校验**。
+- **`scripts/docs-drift-check.mjs` + `npm run test:docs`**（已并入 `npm run check`）：
+  覆盖率（代码 82 个端点逐个必须在接口文档里出现，文档不得残留已删除的端点）
+  + 同步性（动了 `src/server/**`、`src/shared/**` 却没动 `docs/**` 就失败）。
+  首轮就抓出：3 个端点从来没进过文档（`/system/shutdown`、`/system/backups/run-local`、
+  `/system/health-report`），1 个幽灵（`/stock/loans` 早已改名 `/loans`）。
+- **`docs/架构.md`**（新）：分层与依赖方向、请求生命周期、双层库存与流水唯一真相、
+  库存引擎的两遍法与三条撤销防线、八条不变量、SQLite 下的并发现实、前端结构、运维可靠性、
+  **被否决的方案**（图表库、计划任务自启、`DATABASE_URL` 指路、migrations）。
+- **`docs/接口清单.md`**：从"接口名 + 一句话"重写成 82 个端点的完整参考 ——
+  请求参数与 body 字段、返回字段逐个列含义、真实 JSON 样例、拒绝条件、错误码表。
+  同时修掉三处**语义与代码相反**的描述：`/stock/serials` 的默认状态（不是 IN_STOCK，是"排除 VOIDED"）、
+  `/history` 的 `from/to` 基准（业务日期不是录入时间）、"统一分页契约"（近 10 个接口返回裸数组）。
+- README / DESIGN / 扩展开发指南 / CHANGELOG 的失真项全部核对修正
+  （接口回归项数 132→162、绿色包体积 100→80MB、不存在的 `停止服务.bat`、网页开机自启开关、
+  目录树漏 `ModelStats.tsx`、`TYPES`→`TYPE_KEYS`、options 上限 3000→5000、`buildSpec` 归属等）。
+
+### 已知缺口（本轮只记录，未修）
+
+登录无限速/锁定、无首登强制改密、无 `prisma/migrations`（带字段变更的发版会让旧库 `no such column`）、
+备份不做 `integrity_check`、单据确认的并发防线依赖 Prisma 单连接（换库即失效）、
+盘点扫码不写审计、`AuditLog` 与 `server.log` 无保留上限、自签证书把局域网 IP 固化进 SAN、
+xlsx 导出未做公式注入防护（CSV 做了）。详见 `docs/接口清单.md` 第十二节。
+
+一个需要产品决定的问题：界面只放开「出库/借出/送修」三种出库原因，入库界面只走采购入库，
+所以**报废、退货入库、盘盈处理在 UI 里没有入口** —— 而盘点页和库位页的提示文字在让人走这些路径。
+接口层是齐的，缺的是入口。
+
+---
+
 ## v0.1.2（2026-11-26）—— 客户档案与界面打磨
 
 ### 新增：客户管理页

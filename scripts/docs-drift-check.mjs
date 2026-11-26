@@ -1,0 +1,157 @@
+/**
+ * 文档漂移自检（硬性规定的机械执行者）。
+ *
+ * 两条规则：
+ *   1. 覆盖率：代码里每个端点都必须在 docs/接口清单.md 里出现，文档里也不能残留
+ *      代码中已不存在的端点。曾经的实际事故：`/stock/loans` 早就改名 `/loans` 了，
+ *      文档还在写；而托盘依赖的 `/system/shutdown`、`/system/backups/run-local`
+ *      和体检用的 `/system/health-report` 三个端点从来没进过文档。
+ *   2. 同步性：改动到后端接口层（src/server/**、src/shared/**）却没有任何 docs/** 一起改，
+ *      就是规定里说的那次"漏更新"。
+ *
+ * 运行：node scripts/docs-drift-check.mjs [对比基线，默认 origin/main]
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+
+const ROOT = process.cwd();
+const DOC = 'docs/接口清单.md';
+const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+
+const METHODS = ['get', 'post', 'put', 'delete'];
+
+// ---------------------------------------------------------------- 1. 代码里的端点
+function codeEndpoints() {
+  const index = read('src/server/index.ts');
+
+  // 先认 import：`import stockRoutes, { optionRoutes } from './routes/stock.js'`
+  // 一个文件可能导出两个路由函数、挂在不同前缀下（stock.ts 的 /api/stock 与 /api/options），
+  // 只按文件认前缀会把 /options 错标成 /stock/options —— 那正是文档失真的同类成因。
+  const fnToFile = new Map();
+  for (const m of index.matchAll(/import\s+(\w+)?\s*(?:,\s*\{([^}]+)\})?\s*from\s*'\.\/routes\/([\w-]+)\.js'/g)) {
+    const [, defaultName, named, file] = m;
+    if (defaultName) fnToFile.set(defaultName, file);
+    for (const n of (named ?? '').split(',').map((s) => s.trim()).filter(Boolean)) {
+      fnToFile.set(n, file);
+    }
+  }
+
+  // 再认挂载：app.register(xRoutes, { prefix: '/api/x' })
+  const out = new Set();
+  const fileCache = new Map();
+  const srcOf = (file) => {
+    if (!fileCache.has(file)) fileCache.set(file, read(`src/server/routes/${file}.ts`));
+    return fileCache.get(file);
+  };
+
+  for (const m of index.matchAll(/register\((\w+),\s*\{\s*prefix:\s*'([^']+)'\s*\}\)/g)) {
+    const [, varName, prefix] = m;
+    const file = fnToFile.get(varName);
+    if (!file || !fs.existsSync(path.join(ROOT, 'src/server/routes', `${file}.ts`))) continue;
+    const src = srcOf(file);
+    // 找到该函数体的范围：从它的定义到下一个同级的 export function
+    const start = src.search(new RegExp(`(export\\s+default\\s+)?function\\s+${varName}\\b`));
+    if (start < 0) continue;
+    const rest = src.slice(start + 1);
+    const nextDef = rest.search(/\nexport\s+(default\s+)?(async\s+)?function\s+\w+/);
+    const body = nextDef < 0 ? rest : rest.slice(0, nextDef);
+    for (const r of body.matchAll(new RegExp(`app\\.(${METHODS.join('|')})\\(\\s*'([^']+)'`, 'g'))) {
+      out.add(`${r[1].toUpperCase()} ${prefix}${r[2]}`.replace(/\/+$/, ''));
+    }
+  }
+
+  // index.ts 里直接注册的顶层端点
+  for (const m of index.matchAll(new RegExp(`app\\.(${METHODS.join('|')})\\(\\s*'(/api/[^']+)'`, 'g'))) {
+    out.add(`${m[1].toUpperCase()} ${m[2]}`);
+  }
+
+  // 循环里动态注册的端点静态扫不出来，靠源码里的 `docs-endpoints:` 标记声明
+  // （目前只有 stock.ts 的机型统计导出用到，见那里的注释）。
+  for (const file of fs.readdirSync(path.join(ROOT, 'src/server/routes'))) {
+    for (const m of read(`src/server/routes/${file}`).matchAll(/docs-endpoints:\s*([^\n*]+)/g)) {
+      for (const e of m[1].split(',')) {
+        const t = e.trim();
+        if (t) out.add(t);
+      }
+    }
+  }
+  return [...out].sort();
+}
+
+// ---------------------------------------------------------------- 2. 文档里的端点
+function docEndpoints() {
+  const doc = read(DOC);
+  const out = new Set();
+  // 文档里一律不带 /api 前缀书写（`/stock/serials`），代码侧带 —— 两边都归一到 /api/...
+  const norm = (p) => (p.startsWith('/api') ? p : `/api${p}`);
+
+  for (const m of doc.matchAll(/\|\s*(GET|POST|PUT|DELETE)\s*\|\s*`?([^`\s|]+)`?\s*\|/gi)) {
+    out.add(`${m[1].toUpperCase()} ${norm(m[2])}`.replace(/\/+$/, ''));
+  }
+  for (const m of doc.matchAll(/(GET|POST|PUT|DELETE)\s+`([^`]+)`/gi)) {
+    out.add(`${m[1].toUpperCase()} ${norm(m[2])}`.replace(/\/+$/, ''));
+  }
+  return [...out].sort();
+}
+
+// ---------------------------------------------------------------- 3. 同步性检查
+function changedFiles(base) {
+  // core.quotepath=off 必须加：这个仓库有中文文件名（docs/接口清单.md），
+  // 默认会被转义成 "docs/\346\216\245\345\217\243..."，于是 startsWith('docs/') 永远不成立，
+  // 同步性检查就变成"改了接口层没改文档"的假阳性。
+  const git = (args) =>
+    execFileSync('git', ['-c', 'core.quotepath=off', ...args], {
+      cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+    });
+  try {
+    const out = git(['diff', '--name-only', `${base}...HEAD`]);
+    const staged = git(['diff', '--name-only', '--cached']);
+    const working = git(['status', '--porcelain'])
+      .split('\n').filter(Boolean).map((l) => l.slice(3).trim());
+    return new Set([...out.split('\n'), ...staged.split('\n'), ...working].map((s) => s.trim()).filter(Boolean));
+  } catch (err) {
+    console.warn(`  （拿不到 ${base} 的 diff，跳过同步性检查：${String(err.message).split('\n')[0]}）`);
+    return null;
+  }
+}
+
+// ---------------------------------------------------------------- 主流程
+const code = codeEndpoints();
+const documented = docEndpoints();
+const docSet = new Set(documented);
+const codeSet = new Set(code);
+
+console.log(`\n接口文档自检：代码 ${code.length} 个端点 / 文档记录 ${documented.length} 条`);
+
+let failed = false;
+
+const missing = code.filter((e) => !docSet.has(e));
+if (missing.length) {
+  failed = true;
+  console.log(`\n✗ 代码里有、文档里没有（${missing.length} 个）：`);
+  for (const e of missing) console.log(`    - ${e}`);
+}
+
+const ghosts = documented.filter((e) => !codeSet.has(e) && !e.includes('{') && !e.includes(':'));
+if (ghosts.length) {
+  failed = true;
+  console.log(`\n✗ 文档里写了、代码里已不存在（${ghosts.length} 个）：`);
+  for (const e of ghosts) console.log(`    - ${e}`);
+}
+
+const changed = changedFiles(process.argv[2] ?? 'origin/main');
+if (changed) {
+  const touchedApi = [...changed].some((f) => f.startsWith('src/server/') || f.startsWith('src/shared/'));
+  const touchedDocs = [...changed].some((f) => f.startsWith('docs/') || f === 'README.md');
+  if (touchedApi && !touchedDocs) {
+    failed = true;
+    console.log(`\n✗ 改了接口层（src/server/** 或 src/shared/**）却没有同时改 docs/** 或 README.md。`);
+    console.log('  规定：每次提交推送必须同步更新接口文档与架构文档（见 AGENTS.md）。');
+  } else if (touchedApi) {
+    console.log('  ✓ 本次改动动了接口层，文档也一起动了');
+  }
+}
+
+if (!failed) console.log('\n✓ 接口文档与代码一致，且接口层改动已同步文档。');
+else process.exitCode = 1;
