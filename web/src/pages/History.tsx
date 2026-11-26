@@ -456,11 +456,12 @@ function FlowTab() {
                 title: '方向',
                 dataIndex: 'direction',
                 width: 70,
+                align: 'center',
                 render: (v: FlowRow['direction']) =>
                   v === 'IN' ? <Tag color="green" variant="filled">入库</Tag> : <Tag color="orange" variant="filled">出库</Tag>,
               },
               // 状态放前面：已作废是重点核对项，不该藏在横向滚动之后
-              { title: '状态', dataIndex: 'status', width: 90, render: (v: string) => <OrderStatusTag status={v} /> },
+              { title: '状态', dataIndex: 'status', width: 90, align: 'center', render: (v: string) => <OrderStatusTag status={v} /> },
               {
                 title: '单号',
                 dataIndex: 'orderNo',

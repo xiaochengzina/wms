@@ -126,6 +126,7 @@ function WarehouseLocations({
           title: '状态',
           dataIndex: 'active',
           width: 90,
+          align: 'center',
           render: (v: boolean) => (
             <Tag color={v ? 'success' : 'default'} variant="filled">
               {v ? '启用' : '停用'}
@@ -647,7 +648,7 @@ export default function Locations() {
                         <EmptyCell />
                       ),
                   },
-                  { title: '状态', dataIndex: 'status', width: 90, render: (v) => <SerialStatusTag status={v} /> },
+                  { title: '状态', dataIndex: 'status', width: 90, align: 'center', render: (v) => <SerialStatusTag status={v} /> },
                   {
                     title: '入库日期',
                     dataIndex: 'inboundAt',
@@ -759,6 +760,7 @@ export default function Locations() {
             title: '状态',
             dataIndex: 'active',
             width: 90,
+            align: 'center',
             render: (v: boolean) => (
               <Tag color={v ? 'success' : 'default'} variant="filled">
                 {v ? '启用' : '停用'}

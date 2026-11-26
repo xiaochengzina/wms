@@ -406,6 +406,7 @@ export default function Outbound() {
                   {
                     title: '状态',
                     width: 100,
+                    align: 'center',
                     render: (_, r) => (r.found ? <SerialStatusTag status={r.status} /> : <Tag color="error">不存在</Tag>),
                   },
                 ]}

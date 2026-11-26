@@ -753,6 +753,7 @@ export default function Screen() {
               title: '方向',
               dataIndex: 'direction',
               width: 76,
+              align: 'center',
               render: (v: string) => (v === 'IN' ? <Tag color="success">入库</Tag> : <Tag color="warning">出库</Tag>),
             },
             { title: '商品', width: 220, render: (_, r) => r.product?.name ?? <EmptyCell />, ellipsis: true },

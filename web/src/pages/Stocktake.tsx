@@ -401,6 +401,7 @@ export default function Stocktake() {
                 title: '状态',
                 dataIndex: 'status',
                 width: 100,
+                align: 'center',
                 render: (v: string) => <Tag color={TAKE_STATUS[v]?.color}>{TAKE_STATUS[v]?.label ?? v}</Tag>,
               },
               {

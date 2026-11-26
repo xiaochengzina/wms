@@ -227,6 +227,7 @@ export default function Users() {
       title: '状态',
       dataIndex: 'active',
       width: 90,
+      align: 'center',
       render: (v: boolean) => (v ? <Tag color="success">启用</Tag> : <Tag>停用</Tag>),
     },
     {

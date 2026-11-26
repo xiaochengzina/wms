@@ -193,7 +193,7 @@ export default function Query() {
                 render: (_, r) =>
                   [r.product?.ram, r.product?.disk].filter(Boolean).join(' / ') || <EmptyCell />,
               },
-              { title: '状态', dataIndex: 'status', width: 90, render: (v) => <SerialStatusTag status={v} /> },
+              { title: '状态', dataIndex: 'status', width: 90, align: 'center', render: (v) => <SerialStatusTag status={v} /> },
               { title: '入库日期', dataIndex: 'inboundAt', width: 110, render: (v) => <span className="wms-num">{fmtDate(v)}</span> },
               { title: '入库价', dataIndex: 'costCents', width: 110, align: 'right', render: (v) => <Money cents={v} /> },
               {
