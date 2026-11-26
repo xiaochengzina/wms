@@ -43,6 +43,7 @@ import { api } from '../api';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { useVersion } from '../version';
 import { BRAND } from '../theme';
+import LabelReprintButton from '../components/LabelReprintButton';
 
 const { Header, Sider, Content } = Layout;
 
@@ -256,6 +257,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             <Tooltip title="库存大屏">
               <Button type="text" icon={<DesktopOutlined />} onClick={() => navigate('/screen')} />
             </Tooltip>
+            <LabelReprintButton />
             <Dropdown menu={userMenu} placement="bottomRight">
               <Flex align="center" gap={8} style={{ cursor: 'pointer', padding: '4px 8px', borderRadius: 8 }}>
                 <Avatar

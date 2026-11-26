@@ -11,6 +11,7 @@ import './global.css';
 import './print.css';
 import App from './App';
 import { AuthProvider } from './auth';
+import { LabelPrintProvider } from './labelPrint';
 import { themeConfig } from './theme';
 
 dayjs.locale('zh-cn');
@@ -32,7 +33,9 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
         <QueryClientProvider client={queryClient}>
           <BrowserRouter>
             <AuthProvider>
-              <App />
+              <LabelPrintProvider>
+                <App />
+              </LabelPrintProvider>
             </AuthProvider>
           </BrowserRouter>
         </QueryClientProvider>

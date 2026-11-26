@@ -7,6 +7,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   App as AntApp,
+  Alert,
   Button,
   Card,
   Col,
@@ -31,17 +32,19 @@ import {
   PlusOutlined,
   PrinterOutlined,
   ReloadOutlined,
+  ScanOutlined,
   SwapOutlined,
 } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, ApiError, fmtDate, fmtDateTime } from '../api';
 import { useAuth } from '../auth';
 import type { Location, Paged, ScreenData, SerialItem, Warehouse } from '../types';
+import { SERIAL_STATUS } from '@shared/constants';
 import { BRAND } from '../theme';
-import { heatColor, heatRange, HEAT_LEGEND } from '../utils';
+import { heatColor, heatRange, HEAT_LEGEND, parseSn } from '../utils';
 import PageContainer from '../ui/PageContainer';
 import { EmptyCell, Money, SerialStatusTag, SnText, StatCard } from '../ui/Bits';
-import { buildSpec, PrintLabel, type LabelData } from '../components/SerialLabel';
+import { useLabelPrint, labelOfSerial } from '../labelPrint';
 import { LABEL } from '../label';
 
 interface LocFormValues {
@@ -199,9 +202,13 @@ export default function Locations() {
   const [selected, setSelected] = useState<string[]>([]);
   const [moveOpen, setMoveOpen] = useState(false);
   const [targetId, setTargetId] = useState<string>();
+  // 按序列号移位：不依赖当前选中的库位，扫一批号 → 选一个目标库位 → 一次移完
+  const [snMoveOpen, setSnMoveOpen] = useState(false);
+  const [snText, setSnText] = useState('');
+  const [snTarget, setSnTarget] = useState<string>();
   const [locModal, setLocModal] = useState<LocEditing | null>(null);
   const [whModal, setWhModal] = useState<WhEditing | null>(null);
-  const [printData, setPrintData] = useState<LabelData | null>(null);
+  const { printLabels } = useLabelPrint();
   const [ledgerWhId, setLedgerWhId] = useState<string>();
 
   const [locForm] = Form.useForm<LocFormValues>();
@@ -431,26 +438,16 @@ export default function Locations() {
   const openEditWarehouse = (w: Warehouse) =>
     setWhModal({ id: w.id, code: w.code, name: w.name, address: w.address, manager: w.manager });
 
-  const printLabel = (r: SerialItem) => {
-    setPrintData({
-      sn: r.sn,
-      model: r.product?.name ?? '',
-      cpu: r.product?.cpu,
-      gpu: r.product?.gpu,
-      ram: r.product?.ram,
-      disk: r.product?.disk,
-      inboundAt: r.inboundAt,
-      // 用这台机器自己的入库成本（标签要的是单台价，档案价只是参考）
-      priceYuan: r.costCents != null ? r.costCents / 100 : null,
-    });
+  /** 批量补打：勾选几台就打几张，串行出纸（打印引擎在 LabelPrintProvider，与顶栏补打入口共用） */
+  const printSelected = () => {
+    const picked = rows.filter((r) => selected.includes(r.id));
+    if (!picked.length) {
+      message.warning('先勾选要补打的机器');
+      return;
+    }
+    printLabels(picked.map(labelOfSerial));
+    message.success(`正在打印 ${picked.length} 张标签`);
   };
-
-  // 补打标签：渲染到独立打印容器后自动调起打印，只打这一张
-  useEffect(() => {
-    if (!printData) return;
-    const t = setTimeout(() => window.print(), 250);
-    return () => clearTimeout(t);
-  }, [printData]);
 
   /* ---------------- 派生统计 ---------------- */
 
@@ -483,6 +480,11 @@ export default function Locations() {
             </Typography.Text>
           </Flex>
           <Flex gap={8}>
+            {can('stock:adjust') && (
+              <Button icon={<ScanOutlined />} onClick={() => setSnMoveOpen(true)}>
+                按序列号移位
+              </Button>
+            )}
             <Button icon={<ReloadOutlined />} loading={screen.isFetching} onClick={invalidateAll}>
               刷新
             </Button>
@@ -625,6 +627,17 @@ export default function Locations() {
                     移动{selected.length > 0 ? ` ${selected.length} 台` : ''}
                   </Button>
                 )}
+                {/* 补打标签从每行一个图标收成这里的批量入口：勾几台打几张，串行出纸 */}
+                <Tooltip title={selected.length ? `按 ${LABEL.widthMm}×${LABEL.heightMm}mm 逐张打印` : '先勾选机器'}>
+                  <Button
+                    size="small"
+                    icon={<PrinterOutlined />}
+                    disabled={selected.length === 0}
+                    onClick={printSelected}
+                  >
+                    补打标签{selected.length > 0 ? ` ${selected.length} 张` : ''}
+                  </Button>
+                </Tooltip>
                 {can('warehouse:write') && active && (
                   <Button size="small" icon={<EditOutlined />} onClick={() => openEditLocation(active)}>
                     编辑
@@ -666,27 +679,22 @@ export default function Locations() {
                 loading={machines.isLoading}
                 dataSource={rows}
                 pagination={false}
-                scroll={{ x: 760, y: 400 }}
+                scroll={{ x: 1210, y: 400 }}
                 rowSelection={{
                   selectedRowKeys: selected,
                   onChange: (keys) => setSelected(keys as string[]),
                 }}
                 columns={[
                   { title: '序列号', dataIndex: 'sn', width: 150, render: (v) => <SnText value={v} /> },
+                  { title: '型号', width: 180, ellipsis: true, render: (_, r) => r.product?.name ?? <EmptyCell /> },
+                  { title: 'CPU', width: 130, render: (_, r) => r.product?.cpu || <EmptyCell /> },
+                  { title: '显卡', width: 110, render: (_, r) => r.product?.gpu || '核显' },
                   {
-                    title: '型号',
-                    width: 180,
+                    title: '内存 / 硬盘',
+                    width: 150,
                     ellipsis: true,
-                    render: (_, r) =>
-                      r.product ? (
-                        <Tooltip title={buildSpec(r.product)}>
-                          <span>{r.product.name}</span>
-                        </Tooltip>
-                      ) : (
-                        <EmptyCell />
-                      ),
+                    render: (_, r) => [r.product?.ram, r.product?.disk].filter(Boolean).join(' / ') || <EmptyCell />,
                   },
-                  { title: '状态', dataIndex: 'status', width: 90, align: 'center', render: (v) => <SerialStatusTag status={v} /> },
                   {
                     title: '入库日期',
                     dataIndex: 'inboundAt',
@@ -694,10 +702,11 @@ export default function Locations() {
                     render: (v) => <span className="wms-num">{fmtDate(v)}</span>,
                   },
                   { title: '入库价', dataIndex: 'costCents', width: 100, align: 'right', render: (v) => <Money cents={v} /> },
+                  { title: '入库人', dataIndex: 'handler', width: 100, render: (v: string | null) => v || <EmptyCell /> },
                   {
                     title: '备注',
                     dataIndex: 'remark',
-                    width: 120,
+                    width: 140,
                     ellipsis: { showTitle: false },
                     render: (v) =>
                       v ? (
@@ -707,15 +716,6 @@ export default function Locations() {
                       ) : (
                         <EmptyCell />
                       ),
-                  },
-                  {
-                    title: '',
-                    width: 48,
-                    render: (_, r) => (
-                      <Tooltip title={`打印 ${LABEL.widthMm}×${LABEL.heightMm}mm 标签`}>
-                        <Button size="small" type="text" icon={<PrinterOutlined />} onClick={() => printLabel(r)} />
-                      </Tooltip>
-                    ),
                   },
                 ]}
               />
@@ -848,6 +848,53 @@ export default function Locations() {
     moveMachines.mutate({ serialIds: selected, locationId: targetId });
   };
 
+  /* ---------------- 按序列号移位 ---------------- */
+
+  const snList = useMemo(() => parseSn(snText), [snText]);
+  const snResolve = useQuery({
+    queryKey: ['locations-move-by-sn', snList],
+    queryFn: () => api.post<{ items: (SerialItem & { found: boolean })[] }>('/stock/resolve', { sns: snList }),
+    enabled: snMoveOpen && snList.length > 0,
+    staleTime: 5_000,
+  });
+  const snRows = snResolve.data?.items ?? [];
+  /** 可以移动的：查得到、在库、且现在不在目标库位上；其余都列成问题，让用户先看清再提交 */
+  const snMovable = snRows.filter((r) => r.found && r.status === 'IN_STOCK' && (!snTarget || r.location?.id !== snTarget));
+  const snProblems = snRows
+    .filter((r) => !r.found || r.status !== 'IN_STOCK' || (!!snTarget && r.location?.id === snTarget))
+    .map((r) =>
+      !r.found
+        ? `${r.sn}：系统里没有这台机器（是否没走进库流程？）`
+        : r.status !== 'IN_STOCK'
+          ? `${r.sn}：当前状态「${SERIAL_STATUS[r.status]?.label ?? r.status}」，只有在库机器可以移动`
+          : `${r.sn}：已经在目标库位里了`,
+    );
+
+  const moveBySn = useMutation({
+    mutationFn: (v: { serialIds: string[]; locationId: string }) =>
+      api.post<{ moved: number; location: { code: string } }>('/stock/move-location', v),
+    onSuccess: (res) => {
+      message.success(`已把 ${res.moved} 台移到库位 ${res.location.code}`);
+      setSnMoveOpen(false);
+      setSnText('');
+      setSnTarget(undefined);
+      invalidateAll();
+    },
+    onError: (err) => message.error((err as ApiError).message),
+  });
+
+  const submitSnMove = () => {
+    if (!snTarget) {
+      message.warning('请选择目标库位');
+      return;
+    }
+    if (!snMovable.length) {
+      message.warning('没有可以移动的机器');
+      return;
+    }
+    moveBySn.mutate({ serialIds: snMovable.map((m) => m.id), locationId: snTarget });
+  };
+
   return (
     <PageContainer title="库位管理" desc="维护仓库与库位档案，查看库位上的机器、移位并补打标签">
       <Tabs items={tabItems} />
@@ -880,6 +927,98 @@ export default function Locations() {
         <Typography.Text type="secondary" style={{ display: 'block', marginTop: 12, fontSize: 12 }}>
           只改库位归属，不影响库存数量，也不需要重新入库；跨仓请走出库里的「调拨」。
         </Typography.Text>
+      </Modal>
+
+      {/* 按序列号移位 */}
+      <Modal
+        title="按序列号移位"
+        open={snMoveOpen}
+        width={760}
+        okText={`移动 ${snMovable.length} 台`}
+        okButtonProps={{ disabled: !snMovable.length || !snTarget }}
+        cancelText="取消"
+        confirmLoading={moveBySn.isPending}
+        destroyOnHidden
+        onCancel={() => setSnMoveOpen(false)}
+        onOk={submitSnMove}
+      >
+        <Flex vertical gap={14}>
+          <div>
+            <Typography.Text type="secondary" style={{ fontSize: 13 }}>
+              序列号（扫码枪连续扫，或粘贴多个）
+            </Typography.Text>
+            <Input.TextArea
+              autoFocus
+              rows={3}
+              className="wms-sn"
+              value={snText}
+              onChange={(e) => setSnText(e.target.value)}
+              placeholder={'逐台扫码，或粘贴多个序列号（换行 / 空格 / 逗号分隔）'}
+              style={{ marginTop: 6, fontSize: 14 }}
+            />
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              已识别 <b className="wms-num">{snList.length}</b> 个号
+            </Typography.Text>
+          </div>
+          <Select
+            style={{ width: '100%' }}
+            placeholder="选择目标库位（这一批全部移到这里）"
+            value={snTarget}
+            onChange={setSnTarget}
+            showSearch
+            optionFilterProp="label"
+            options={locations.map((l) => ({ value: l.id, label: `${l.code}　${l.name}（现有 ${l.qty} 台）` }))}
+          />
+          {snList.length > 0 && (
+            <Table<SerialItem & { found: boolean }>
+              rowKey="sn"
+              size="small"
+              loading={snResolve.isFetching && snRows.length === 0}
+              dataSource={snRows}
+              pagination={false}
+              scroll={{ y: 220 }}
+              columns={[
+                { title: '序列号', dataIndex: 'sn', width: 150, render: (v) => <SnText value={v} /> },
+                { title: '型号', width: 200, ellipsis: true, render: (_, r) => r.product?.name ?? <EmptyCell /> },
+                {
+                  title: '当前库位',
+                  width: 120,
+                  render: (_, r) => (r.found ? r.location?.code ?? <Tag color="warning">未归位</Tag> : <EmptyCell />),
+                },
+                {
+                  title: '状态',
+                  width: 100,
+                  align: 'center',
+                  render: (_, r) => (r.found ? <SerialStatusTag status={r.status} /> : <Tag color="error">不存在</Tag>),
+                },
+              ]}
+            />
+          )}
+          {snProblems.length > 0 && (
+            <Alert
+              type="warning"
+              showIcon
+              title={`${snProblems.length} 台不会被移动`}
+              description={
+                <Flex vertical gap={2}>
+                  {snProblems.slice(0, 8).map((line) => (
+                    <Typography.Text key={line} style={{ fontSize: 12 }}>
+                      {line}
+                    </Typography.Text>
+                  ))}
+                  {snProblems.length > 8 && (
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                      还有 {snProblems.length - 8} 条…
+                    </Typography.Text>
+                  )}
+                </Flex>
+              }
+            />
+          )}
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            只改库位归属，不影响库存数量，也不需要重新入库；跨仓请走出库里的「调拨」。
+          </Typography.Text>
+        </Flex>
       </Modal>
 
       {/* 新建 / 编辑库位 */}
@@ -955,9 +1094,6 @@ export default function Locations() {
           </Form.Item>
         </Form>
       </Modal>
-
-      {/* 补打标签：渲染到 body 下的独立打印容器，打印时只打这一张 */}
-      <PrintLabel data={printData} />
     </PageContainer>
   );
 }

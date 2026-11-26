@@ -355,7 +355,22 @@ export default async function stockRoutes(app: FastifyInstance) {
     const serials = await prisma.serialItem.findMany({
       where: { sn: { in: sns } },
       include: {
-        product: { select: { id: true, sku: true, name: true, brand: true, model: true, priceCents: true, costCents: true } },
+        // 补打标签与出库核对都要展示/打印配置，缺了 cpu/gpu/ram/disk 会打出没有配置的标签
+        product: {
+          select: {
+            id: true,
+            sku: true,
+            name: true,
+            brand: true,
+            model: true,
+            cpu: true,
+            gpu: true,
+            ram: true,
+            disk: true,
+            priceCents: true,
+            costCents: true,
+          },
+        },
         location: { select: { id: true, code: true, name: true } },
         warehouse: { select: { id: true, name: true, code: true } },
       },
