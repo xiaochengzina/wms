@@ -5,7 +5,7 @@
  *
  * 运行：node scripts/label-check.mjs
  */
-import { chromium } from 'playwright-core';
+import { launchBrowser } from './lib/browser.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { cleanupDbUrl } from './lib/db-url.mjs';
@@ -19,7 +19,7 @@ const stamp = Date.now().toString(36).toUpperCase().slice(-4);
 const SN = `PF${stamp}${Math.random().toString(36).toUpperCase().slice(2, 6)}`;
 const MODEL = `ThinkPad X1 Carbon Gen 12 标签测试`;
 
-const browser = await chromium.launch({ channel: 'msedge', headless: true });
+const browser = await launchBrowser();
 const context = await browser.newContext({ viewport: { width: 1600, height: 900 }, locale: 'zh-CN' });
 
 // 拦截 window.print，否则无头浏览器会卡在打印对话框

@@ -8,7 +8,7 @@
  *
  * 运行：node scripts/scan-bench.mjs
  */
-import { chromium } from 'playwright-core';
+import { launchBrowser } from './lib/browser.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -29,7 +29,7 @@ if (!chunk) {
 }
 console.log(`zxing 分包：/assets/${chunk}\n`);
 
-const browser = await chromium.launch({ channel: 'msedge', headless: true });
+const browser = await launchBrowser();
 const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 800, height: 600 } });
 const page = await context.newPage();
 await page.goto(`https://${LAN ?? '127.0.0.1'}`, { waitUntil: 'networkidle' });

@@ -42,6 +42,8 @@ function rnd() {
 }
 const pick = (arr) => arr[Math.floor(rnd() * arr.length)];
 const chance = (p) => rnd() < p;
+/** 服务端强制挂客户的三种出库原因（与 routes/outbound.ts 的硬编码清单一致） */
+const PARTNER_TYPES = ['SALE', 'LOAN', 'REPAIR'];
 
 console.log(`\n完整性模糊测试：${N_OPS} 次随机操作，种子 ${SEED}，端口 ${PORT}`);
 
@@ -134,6 +136,14 @@ try {
   if (cust.status !== 200) throw new Error(`建客户失败：${JSON.stringify(cust.data)}`);
   const partnerId = cust.data.id;
 
+  // 第二个仓库：调拨（TRANSFER）必须有目标仓库才能走通两腿流水，
+  // 只有一个仓库时这条路径在模糊测试里永远覆盖不到。
+  const wh2res = await api('/api/warehouses', 'POST', { code: 'FZWH2', name: '模糊测试二号仓' });
+  if (wh2res.status !== 200) throw new Error(`建第二仓库失败：${JSON.stringify(wh2res.data)}`);
+  const wh2 = wh2res.data.id;
+  const loc2 = await api(`/api/warehouses/${wh2}/locations`, 'POST', { code: 'B-01', name: 'B区 1号架' });
+  if (loc2.status !== 200) throw new Error(`建二号仓库位失败：${JSON.stringify(loc2.data)}`);
+
   // 状态跟踪（服务端为准，本地只是加速选择）
   const allSns = [];
   const orders = []; // {id, kind:'in'|'out', status}
@@ -143,6 +153,9 @@ try {
   let nCancel = 0;
   let nReturn = 0;
   let nMove = 0;
+  let nTransfer = 0;
+  let nScrap = 0;
+  let nOther = 0;
   let rejected = 0;
 
   for (let i = 0; i < N_OPS; i++) {
@@ -177,13 +190,19 @@ try {
       const items = inStock.data?.items ?? [];
       if (!items.length) continue;
       const s = pick(items);
-      const type = pick(['SALE', 'LOAN', 'REPAIR']);
-      const c = await api('/api/outbound', 'POST', {
+      // 六种出库原因全覆盖：以前只随机 SALE/LOAN/REPAIR，
+      // 而调拨是"一张单写两腿流水"、最容易把时间口径写错的一条，一次都没被随机跑过。
+      const type = pick(['SALE', 'LOAN', 'REPAIR', 'SCRAP', 'OTHER', 'TRANSFER']);
+      const srcWh = s.warehouse?.id ?? whId;
+      const body = {
         type,
-        warehouseId: whId,
-        partnerId,
+        warehouseId: srcWh,
+        // SALE/LOAN/REPAIR 服务端强制挂客户；SCRAP/OTHER/TRANSFER 不要求，就不传
+        ...(PARTNER_TYPES.includes(type) ? { partnerId } : {}),
+        ...(type === 'TRANSFER' ? { targetWarehouseId: srcWh === whId ? wh2 : whId } : {}),
         lines: [{ productId: s.productId, qty: 1, unitPriceCents: 0, snList: [s.sn] }],
-      });
+      };
+      const c = await api('/api/outbound', 'POST', body);
       if (c.status !== 200) {
         rejected++;
         continue;
@@ -192,6 +211,25 @@ try {
       if (f.status === 200) {
         orders.push({ id: c.data.id, kind: 'out', status: 'CONFIRMED' });
         nOut++;
+        if (type === 'TRANSFER') {
+          nTransfer++;
+          // 调回来的那一腿也走一遍：既覆盖"两腿同 occurredAt"，
+          // 又不至于让机器散落在二号仓，把后面 move-location 用例全变成"跨仓被拒"
+          const back = await api('/api/outbound', 'POST', {
+            type: 'TRANSFER',
+            warehouseId: srcWh === whId ? wh2 : whId,
+            targetWarehouseId: srcWh,
+            lines: [{ productId: s.productId, qty: 1, unitPriceCents: 0, snList: [s.sn] }],
+          });
+          if (back.status === 200) {
+            const bf = await api(`/api/outbound/${back.data.id}/confirm`, 'POST');
+            if (bf.status === 200) {
+              orders.push({ id: back.data.id, kind: 'out', status: 'CONFIRMED' });
+              nOut++;
+            } else rejected++;
+          } else rejected++;
+        } else if (type === 'SCRAP') nScrap++;
+        else if (type === 'OTHER') nOther++;
       } else rejected++;
     } else if (roll < 0.72) {
       // 撤销一张已确认单（服务端可能因后续业务拒绝 —— 属正常）
@@ -342,7 +380,7 @@ try {
   await prisma.$disconnect();
 
   console.log(
-    `  操作统计：入库 ${nIn} / 出库 ${nOut} / 撤销 ${nCancel} / 归还返库 ${nReturn} / 移库 ${nMove} / 被拒 ${rejected}`,
+    `  操作统计：入库 ${nIn} / 出库 ${nOut}（其中调拨 ${nTransfer}、报废 ${nScrap}、其它 ${nOther}）/ 撤销 ${nCancel} / 归还返库 ${nReturn} / 移库 ${nMove} / 被拒 ${rejected}`,
   );
 
   // 覆盖面断言：随机序列必须真的动过每条路径，否则"八条不变量全过"是没有意义的。
@@ -351,6 +389,10 @@ try {
   assert('覆盖：出库确认至少发生 20 次', nOut >= 20, `实际 ${nOut} 次（出库路径没被跑到，B/C/F 等于没测）`);
   assert('覆盖：归还/返库至少发生 3 次', nReturn >= 3, `实际 ${nReturn} 次（收回类入库没被跑到）`);
   assert('覆盖：撤销至少发生 10 次', nCancel >= 10, `实际 ${nCancel} 次`);
+  // 调拨是唯一"一单写两腿"的路径，也是最容易把 occurredAt 写岔的路径 —— 必须真的跑到
+  assert('覆盖：调拨至少发生 3 次（两腿流水与同时间口径）', nTransfer >= 3, `实际 ${nTransfer} 次`);
+  assert('覆盖：报废至少发生 1 次', nScrap >= 1, `实际 ${nScrap} 次`);
+  assert('覆盖：其它出库至少发生 1 次', nOther >= 1, `实际 ${nOther} 次`);
 } catch (err) {
   failures.push(`执行异常：${err?.message ?? err}`);
 } finally {

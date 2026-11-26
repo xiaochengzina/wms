@@ -9,7 +9,7 @@
  *
  * 运行：node scripts/camera-check.mjs
  */
-import { chromium } from 'playwright-core';
+import { launchBrowser } from './lib/browser.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -32,9 +32,7 @@ if (!LAN) console.log('警告：没找到局域网 IP，HTTP 场景会跳过');
 
 const problems = [];
 
-const browser = await chromium.launch({
-  channel: 'msedge',
-  headless: true,
+const browser = await launchBrowser({
   args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'],
 });
 

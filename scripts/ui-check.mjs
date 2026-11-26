@@ -5,7 +5,7 @@
  * 运行：node scripts/ui-check.mjs
  * 只截图不写数据：$env:UI_CHECK_READONLY="1" (PowerShell)
  */
-import { chromium } from 'playwright-core';
+import { launchBrowser } from './lib/browser.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { cleanupDbUrl } from './lib/db-url.mjs';
@@ -27,7 +27,7 @@ const MODEL = `UITEST 自检机 ${stamp}`;
 /** 与真实 Excel 复制一致：制表符分隔 */
 const rowOf = (sn) => `2026-11-22\t${MODEL}\ti7-0000U\t\t16+512\t5999\t${sn}\t自检\t\t\t\t自动化测试`;
 
-const browser = await chromium.launch({ channel: 'msedge', headless: true });
+const browser = await launchBrowser();
 const context = await browser.newContext({ viewport: { width: 1600, height: 900 }, locale: 'zh-CN' });
 // 入库后会调起标签打印，无头模式下拦掉，否则会卡在打印对话框
 await context.addInitScript(() => {

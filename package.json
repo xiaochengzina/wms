@@ -38,7 +38,15 @@
     "db:seed": "tsx prisma/seed.ts",
     "db:seed:demo": "tsx prisma/seed.ts --demo",
     "db:clear": "tsx prisma/clear.ts",
-    "db:backup": "node scripts/backup.mjs"
+    "db:backup": "node scripts/backup.mjs",
+    "db:backfill-remark": "node scripts/backfill-serial-remark.mjs",
+    "start:bg": "node scripts/launch-hidden.mjs",
+    "start:console": "node scripts/start-console.mjs",
+    "stop": "node scripts/stop-server.mjs",
+    "import:inbound": "node scripts/import-inbound.mjs",
+    "xlsx:to-json": "python scripts/xlsx-to-json.py",
+    "test:load": "node scripts/make-loadtest.mjs && node scripts/load-bench.mjs",
+    "test:qr:fixture": "node scripts/make-qr-video.mjs"
   },
   "dependencies": {
     "@ant-design/icons": "^6.3.4",

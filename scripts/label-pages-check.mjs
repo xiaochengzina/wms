@@ -4,11 +4,11 @@
  *
  * 运行：node scripts/label-pages-check.mjs
  */
-import { chromium } from 'playwright-core';
+import { launchBrowser } from './lib/browser.mjs';
 
 const BASE = process.env.WMS_URL ?? 'http://127.0.0.1';
 
-const browser = await chromium.launch({ channel: 'msedge', headless: true });
+const browser = await launchBrowser();
 const context = await browser.newContext({ viewport: { width: 1600, height: 900 }, locale: 'zh-CN' });
 await context.addInitScript(() => {
   window.print = () => {

@@ -10,7 +10,7 @@
  *
  * 运行：node scripts/label-shot.mjs
  */
-import { chromium } from 'playwright-core';
+import { launchBrowser } from './lib/browser.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -29,7 +29,7 @@ const BASE = `http://${lanIp() ?? '127.0.0.1'}`;
 const SN = `LBL${Date.now().toString().slice(-8)}`;
 const ROW = `2026-11-24\tHP EliteBook 840 G11\ti7-1365U\tRTX 4050\t16+512\t3800\t${SN}\t张三\t\t\t\t客户预留`;
 
-const browser = await chromium.launch({ channel: 'msedge', headless: true });
+const browser = await launchBrowser();
 const context = await browser.newContext({
   viewport: { width: 1280, height: 900 },
   deviceScaleFactor: 3, // 放大截图，看清热敏纸上的细节

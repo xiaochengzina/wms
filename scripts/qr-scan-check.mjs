@@ -6,7 +6,7 @@
  *
  * 运行：node scripts/qr-scan-check.mjs
  */
-import { chromium } from 'playwright-core';
+import { launchBrowser } from './lib/browser.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -35,9 +35,7 @@ function lanIp() {
 const LAN = lanIp();
 const EXPECTED = 12;
 
-const browser = await chromium.launch({
-  channel: 'msedge',
-  headless: true,
+const browser = await launchBrowser({
   args: [
     '--use-fake-ui-for-media-stream',
     '--use-fake-device-for-media-stream',

@@ -168,6 +168,14 @@ if (GREEN) {
       if (fs.existsSync(target)) fs.rmSync(target, { recursive: true, force: true });
     }
   }
+  // 手工裁剪清单最容易出的问题不是"多删"，而是"删不掉还没人知道"：
+  // 依赖改名、装成传递依赖、或拼错一个字母，那一项就静默地留在包里，
+  // 绿色包一点点变胖而没人察觉。所以裁剪后要回头核对每一项确实处理过了。
+  const notFound = GREEN_PRUNE.filter((n) => !fs.existsSync(path.join(ROOT, 'node_modules', n)));
+  if (notFound.length) {
+    console.warn(`⚠️  GREEN_PRUNE 里这些包在本机 node_modules 找不到，等于没被裁剪：${notFound.join('、')}`);
+    console.warn('   依赖改名或换包时请同步这份清单（它不会自动跟着 package.json 变）。');
+  }
   for (const entry of fs.readdirSync(path.join(STAGE, 'node_modules'))) {
     if (entry.startsWith('rc-')) fs.rmSync(path.join(STAGE, 'node_modules', entry), { recursive: true, force: true });
   }
