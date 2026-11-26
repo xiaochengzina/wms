@@ -5,6 +5,8 @@
  *
  * 运行：node scripts/e2e-api.mjs
  */
+import { cleanupDbUrl } from './lib/db-url.mjs';
+
 const BASE = process.env.WMS_URL ?? 'http://127.0.0.1/api';
 const SN1 = `E2E${Date.now().toString(36).toUpperCase()}A`;
 const SN2 = `E2E${Date.now().toString(36).toUpperCase()}B`;
@@ -871,8 +873,8 @@ const { productIds = [], stocktakeIds = [], partnerIds = [] } = cleanupTargets;
 
 if (productIds.length > 0 || stocktakeIds.length > 0 || partnerIds.length > 0) {
   const { PrismaClient } = await import('@prisma/client');
-  // 默认清生产库里的回归数据；跑临时实例时用 DATABASE_URL 覆盖，避免误碰线上库
-  process.env.DATABASE_URL ??= `file:${process.cwd().replace(/\\/g, '/')}/data/wms.db`;
+  // 清理段必须跟着"这次自检到底跑的哪个库"走，见 scripts/lib/db-url.mjs
+  process.env.DATABASE_URL = cleanupDbUrl();
   const prisma = new PrismaClient();
   try {
     for (const id of partnerIds) {

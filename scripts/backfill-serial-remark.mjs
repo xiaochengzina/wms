@@ -10,9 +10,18 @@
  *
  * 运行：node scripts/backfill-serial-remark.mjs
  */
+import path from 'node:path';
 import { PrismaClient } from '@prisma/client';
 
-const prisma = new PrismaClient({ datasources: { db: { url: 'file:D:/WMS/data/wms.db' } } });
+// 库位置必须和别的脚本一个口径：写死 D:/WMS 会在"本仓库在别处、安装副本在 D:\WMS"的机器上
+// 静默改到另一份真实数据（同 backfill-product-spec.mjs 的写法：WMS_DB_FILE 优先）。
+const dbFile = process.env.WMS_DB_FILE
+  ? path.resolve(process.env.WMS_DB_FILE)
+  : path.resolve(process.cwd(), 'data', 'wms.db');
+process.env.DATABASE_URL = `file:${dbFile.replace(/\\/g, '/')}`;
+console.log(`目标数据库：${dbFile}`);
+
+const prisma = new PrismaClient();
 
 const targets = await prisma.serialItem.findMany({
   where: { remark: null, inboundOrderNo: { not: null } },

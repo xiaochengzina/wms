@@ -109,6 +109,22 @@ if (!fs.existsSync(path.join(ROOT, 'dist', 'web', 'index.html'))) {
   process.exit(1);
 }
 
+// 托盘 exe 是提交进仓库的编译产物，而 release 流程不含 build:tray（重编需要 .NET csc，
+// 不是每台机器都有）。源码改了忘了重编，发布包里就还是一个旧 exe —— 至少当场喊一声。
+const trayCs = path.join(ROOT, 'scripts', 'WMS-Tray.cs');
+const trayExe = path.join(ROOT, 'WMS-Tray.exe');
+if (fs.existsSync(trayCs) && fs.existsSync(trayExe) && fs.statSync(trayCs).mtimeMs > fs.statSync(trayExe).mtimeMs) {
+  console.warn('⚠️  scripts/WMS-Tray.cs 比 WMS-Tray.exe 新：发布包里的托盘是旧编译产物，请跑 npm run build:tray');
+}
+
+// 绿色版会删掉 @prisma/engines，运行时靠 node_modules/.prisma/client 里已生成的产物
+// （含 query_engine-windows.dll.node）。没跑过 prisma generate 的机器上打包，
+// 得到的是一个"双击即崩"的绿色包，而现场根本看不出原因。
+if (GREEN && !fs.existsSync(path.join(ROOT, 'node_modules', '.prisma', 'client', 'index.js'))) {
+  console.error('node_modules/.prisma/client 不存在：先跑 npx prisma generate 再打绿色包');
+  process.exit(1);
+}
+
 fs.rmSync(STAGE, { recursive: true, force: true });
 if (fs.existsSync(ZIP)) fs.rmSync(ZIP, { force: true });
 fs.mkdirSync(STAGE, { recursive: true });
@@ -171,10 +187,22 @@ if (GREEN) {
       'echo.',
       'set /p ok=确定要继续吗？输入 y 回车：',
       'if /i not "%ok%"=="y" ( echo 已取消。& pause & exit /b 0 )',
-      'if exist "data\\wms.db" copy /y "data\\wms.db" "data\\wms.db.bak" >nul',
+      // 必须先停服务：WAL 模式下服务还在写的话，覆盖 .db 之后活动连接的 WAL 会回放到新库上，
+      // 得到的是一个"模板 + 半截旧数据"的混合体。同文件里的恢复说明都写了"停服务→复制→删 wal"，
+      // 这个脚本原来却没停，等于把最危险的一步留给了不知情的人。
+      'echo 正在停止服务…',
+      'curl -s -m 3 -X POST http://127.0.0.1/api/system/shutdown >nul 2>&1',
+      'ping -n 6 127.0.0.1 >nul',
+      'move /y "data\\wms.db" "data\\wms.db.bak" >nul 2>&1',
+      'if errorlevel 1 (',
+      '  echo 数据库文件仍被占用，说明服务没停下来。',
+      '  echo 请先用右下角托盘右键「停止服务」，再重新运行本脚本。',
+      '  pause',
+      '  exit /b 1',
+      ')',
       'copy /y "data\\wms-template.db" "data\\wms.db" >nul',
       'del /q "data\\wms.db-wal" "data\\wms.db-shm" 2>nul',
-      'echo 已重置。原数据库备份为 data\\wms.db.bak',
+      'echo 已重置。原数据库另存为 data\\wms.db.bak',
       'pause',
       '',
     ].join('\r\n'),

@@ -8,6 +8,7 @@
 import { chromium } from 'playwright-core';
 import fs from 'node:fs';
 import path from 'node:path';
+import { cleanupDbUrl } from './lib/db-url.mjs';
 
 const BASE = process.env.WMS_URL ?? 'http://127.0.0.1';
 const OUT = path.resolve('.artifacts');
@@ -375,25 +376,31 @@ await step('stocktake', async () => {
     return;
   }
 
-  // 真建一张盘点单：A-01-01 这个库位
+  // 真建一张盘点单：挑一个当下**在库最多**的库位。
+  // 原来写死 A-01-01 —— 本步之前的出入库与移库会让它变空，后端按规则拒绝
+  // 「这个范围里没有在库机器，不需要盘点」，自检里就冒出一条只有状态码的 400。
+  const stLoc = await page.evaluate(async () => {
+    const sc = await (await fetch('/api/stock/screen')).json();
+    const best = (sc.locations ?? []).filter((l) => l.qty > 0).sort((a, b) => b.qty - a.qty)[0];
+    return best ? { id: best.id, code: best.code } : null;
+  });
+  if (!stLoc) throw new Error('库里没有在库机器，无法做盘点自检');
+
   await page.getByRole('button', { name: '新建盘点' }).click();
   await page.waitForTimeout(500);
   await page.locator('.ant-modal-container .ant-select-content').nth(0).click();
   await page.locator('.ant-select-item-option').first().click();
   await page.locator('.ant-modal-container .ant-select-content').nth(1).click();
-  await page.locator('.ant-select-item-option').filter({ hasText: 'A-01-01' }).first().click();
+  await page.locator('.ant-select-item-option').filter({ hasText: stLoc.code }).first().click();
   await page.getByRole('button', { name: '开始盘点' }).click();
   await page.getByText('应盘', { exact: true }).first().waitFor({ timeout: 15000 });
   await page.waitForTimeout(900);
 
   // 扫一台进去
-  const sn = await page.evaluate(async () => {
-    const sc = await (await fetch('/api/stock/screen')).json();
-    const loc = (sc.locations ?? []).find((l) => l.code === 'A-01-01');
-    if (!loc) return '';
-    const d = await (await fetch(`/api/stock/serials?status=IN_STOCK&locationId=${loc.id}&pageSize=1`)).json();
+  const sn = await page.evaluate(async (locId) => {
+    const d = await (await fetch(`/api/stock/serials?status=IN_STOCK&locationId=${locId}&pageSize=1`)).json();
     return d.items?.[0]?.sn ?? '';
-  });
+  }, stLoc.id);
   if (sn) {
     await page.locator('.ant-drawer textarea').first().fill(sn);
     await page.getByRole('button', { name: /登\s*记/ }).click();
@@ -443,7 +450,9 @@ await browser.close();
 // 删掉自检创建、且没有库存的测试型号
 if (!READONLY) {
   const { PrismaClient } = await import('@prisma/client');
-  process.env.DATABASE_URL = `file:${process.cwd().replace(/\\/g, '/')}/data/wms.db`;
+  // 原来这里用无条件赋值把库位钉死在 <cwd>/data/wms.db：即便前面指定了临时实例，
+  // 清理那几刀仍砍在默认库上。口径收进 scripts/lib/db-url.mjs。
+  process.env.DATABASE_URL = cleanupDbUrl();
   const prisma = new PrismaClient();
   try {
     const stale = await prisma.product.findMany({

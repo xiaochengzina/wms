@@ -10,12 +10,20 @@ import { chromium } from 'playwright-core';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 
 const OUT = path.resolve('.artifacts');
 const VIDEO = path.join(OUT, 'qr-test.y4m');
 if (!fs.existsSync(VIDEO)) {
-  console.error('缺少测试视频，先跑：node scripts/make-qr-video.mjs');
-  process.exit(1);
+  // 假摄像头视频是纯本地生成的（不联网、不开浏览器），缺了就现做一份。
+  // 原来只是提示"先跑 make-qr-video.mjs"，而那条命令既没注册进 package.json、
+  // 它用的 @zxing/library 也只是 @zxing/browser 的传递依赖 —— 新人照提示走会卡在半路。
+  console.log('缺少测试视频，正在生成…');
+  execFileSync(process.execPath, [path.join('scripts', 'make-qr-video.mjs')], { stdio: 'inherit' });
+  if (!fs.existsSync(VIDEO)) {
+    console.error('生成测试视频失败');
+    process.exit(1);
+  }
 }
 
 function lanIp() {

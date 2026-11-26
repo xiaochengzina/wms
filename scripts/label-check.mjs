@@ -8,6 +8,7 @@
 import { chromium } from 'playwright-core';
 import fs from 'node:fs';
 import path from 'node:path';
+import { cleanupDbUrl } from './lib/db-url.mjs';
 
 const BASE = process.env.WMS_URL ?? 'http://127.0.0.1';
 const OUT = path.resolve('.artifacts');
@@ -111,7 +112,8 @@ if (orderNo) {
 }
 
 const { PrismaClient } = await import('@prisma/client');
-process.env.DATABASE_URL = `file:${process.cwd().replace(/\\/g, '/')}/data/wms.db`;
+// 同 ui-check：清理段跟着本次实跑的库走，不能钉死在默认库
+process.env.DATABASE_URL = cleanupDbUrl();
 const prisma = new PrismaClient();
 const stale = await prisma.product.findMany({ where: { name: { startsWith: MODEL } } });
 for (const p of stale) {

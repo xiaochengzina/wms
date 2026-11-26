@@ -2,11 +2,22 @@
 """把 Sheet1 的数据整表导出成 JSON，并统计在库/已出库数量。"""
 import json
 import os
+import sys
 from datetime import datetime, date
 from openpyxl import load_workbook
 
-path = r"C:\Users\Admin\xwechat_files\wxid_rg3x8koi9z7v22_168f\msg\file\2026-11\新26年入库表 --11.23(1)(1).xlsx"
-out_dir = r"D:\WMS\.artifacts"
+# 输入表路径必须显式给。原来这里写死了某个人微信下载目录里的一个具体文件名，
+# 还写死了 D:\WMS —— 换台机器就只能改源码，README 说的"两步导入"第一步实际跑不起来。
+if len(sys.argv) < 2:
+    print("用法：python scripts/xlsx-to-json.py <入库表.xlsx> [输出目录]")
+    sys.exit(1)
+path = sys.argv[1]
+if not os.path.exists(path):
+    print("找不到表格文件：" + path)
+    sys.exit(1)
+
+root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+out_dir = sys.argv[2] if len(sys.argv) > 2 else os.path.join(root, ".artifacts")
 out = os.path.join(out_dir, "sheet1-rows.json")
 
 wb = load_workbook(path, data_only=True, read_only=True)

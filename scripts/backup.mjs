@@ -14,7 +14,13 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BACKUP_DIR = path.join(ROOT, 'backups');
 const KEEP = 30;
 
-process.env.DATABASE_URL = `file:${path.join(ROOT, 'data', 'wms.db').replace(/\\/g, '/')}`;
+// 库位置与服务侧 env.ts 同口径：WMS_DB_FILE 优先，否则 <ROOT>/data/wms.db。
+// 原来这里写死 ROOT/data/wms.db，用 WMS_DB_FILE 指到别处的部署，CLI 备份和服务端备份
+// 会不是同一个库 —— 备了一份空库还以为备了全部。
+const dbFile = process.env.WMS_DB_FILE
+  ? path.resolve(process.env.WMS_DB_FILE)
+  : path.join(ROOT, 'data', 'wms.db');
+process.env.DATABASE_URL = `file:${dbFile.replace(/\\/g, '/')}`;
 
 fs.mkdirSync(BACKUP_DIR, { recursive: true });
 
@@ -30,10 +36,12 @@ try {
   const size = (fs.statSync(target).size / 1024).toFixed(0);
   console.log(`备份完成：${target}（${size} KB）`);
 
-  // 只保留最近 30 份
+  // 只保留最近 30 份。筛选口径与服务端 backup.ts 的 FILE_PATTERN 一致：
+  // 只轮转系统自己生成的 wms-YYYYMMDD-HHMMSS.db。原来用 startsWith('wms-')，
+  // 手工改名留下的 wms-keep-2026.db 这种会被当成"最旧的一份"悄悄删掉 —— 丢的是唯一存档。
   const files = fs
     .readdirSync(BACKUP_DIR)
-    .filter((f) => f.startsWith('wms-') && f.endsWith('.db'))
+    .filter((f) => /^wms-\d{8}-\d{6}\.db$/.test(f))
     .sort();
   const excess = files.slice(0, Math.max(0, files.length - KEEP));
   for (const f of excess) {
