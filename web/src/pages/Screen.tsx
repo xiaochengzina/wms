@@ -28,6 +28,7 @@ import {
   LaptopOutlined,
   PayCircleOutlined,
   ReloadOutlined,
+  RightOutlined,
   ScanOutlined,
 } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
@@ -36,6 +37,7 @@ import { api, fmtDate, fmtDateTime } from '../api';
 import type { LedgerRow, ScreenData, SerialItem } from '../types';
 import { SERIAL_STATUS } from '@shared/constants';
 import { BRAND, CHART_COLORS } from '../theme';
+import { heatColor, heatRange, HEAT_LEGEND } from '../utils';
 import PageContainer from '../ui/PageContainer';
 import { EmptyCell, Money, SnText } from '../ui/Bits';
 
@@ -44,16 +46,6 @@ interface ActiveLoc {
   code: string;
   name: string;
 }
-
-/** 库位热度色阶：antd 官方蓝 1→6 级，越深机器越多 */
-const HEAT = [
-  { bg: '#f5faff', border: '#e6f0fa', text: '#8298b8' },
-  { bg: '#e6f4ff', border: '#bae0ff', text: '#0958d9' },
-  { bg: '#bae0ff', border: '#91caff', text: '#0958d9' },
-  { bg: '#91caff', border: '#69b1ff', text: '#002c8c' },
-  { bg: '#69b1ff', border: '#4096ff', text: '#001a52' },
-  { bg: '#1677ff', border: '#0958d9', text: '#ffffff' },
-];
 
 /**
  * 中部两卡固定等高。
@@ -64,15 +56,6 @@ const HEAT = [
  * 第 4 行起才滚；机型列表 8 条本来就会滚，两条路径都覆盖到了。
  */
 const PANEL_H = 452;
-
-function heat(qty: number) {
-  if (qty <= 0) return HEAT[0];
-  if (qty <= 2) return HEAT[1];
-  if (qty <= 5) return HEAT[2];
-  if (qty <= 10) return HEAT[3];
-  if (qty <= 20) return HEAT[4];
-  return HEAT[5];
-}
 
 // ---------------------------------------------------------------- 近 7 日出入库折线图
 
@@ -149,6 +132,8 @@ function TrendSpark({
   const total = points.reduce((s, d) => s + d.qty, 0);
   const avg = (total / n).toFixed(1);
   const peakIdx = points.reduce((best, d, i) => (d.qty > points[best].qty ? i : best), 0);
+  /** 多数天为 0 时线会贴着基线走，容易被当成图没数据，页脚直接说明 */
+  const zeroDays = points.filter((d) => d.qty === 0).length;
 
   return (
     <div>
@@ -225,7 +210,9 @@ function TrendSpark({
 
       <Typography.Text type="secondary" style={{ fontSize: 12 }}>
         {hover === null
-          ? `日均 ${avg} 台 · 峰值 ${points[peakIdx].qty} 台（${dayLabel(points[peakIdx].day).label}）`
+          ? `日均 ${avg} 台 · 峰值 ${points[peakIdx].qty} 台（${dayLabel(points[peakIdx].day).label}）${
+              zeroDays > 0 ? ` · ${zeroDays} 天为 0` : ''
+            }`
           : `${dayLabel(points[hover].day).label}（${dayLabel(points[hover].day).md}）· ${points[hover].qty} 台 / ${points[hover].orders} 单`}
       </Typography.Text>
     </div>
@@ -327,6 +314,9 @@ export default function Screen() {
     return Array.from(groups.values());
   }, [data?.locations]);
 
+  /** 热力取色的归一区间：整屏所有库位一起算，切仓库不会让颜色整体变浅 */
+  const heatAll = useMemo(() => heatRange((data?.locations ?? []).map((l) => l.qty)), [data?.locations]);
+
   const locate = async (raw?: string) => {
     const sn = (raw ?? keyword).trim().toUpperCase();
     if (!sn) return;
@@ -352,9 +342,15 @@ export default function Screen() {
 
   const trend = useMemo(() => data?.trend ?? [], [data?.trend]);
   const trendSum = useMemo(
-    () => trend.reduce((s, d) => ({ in: s.in + d.inQty, out: s.out + d.outQty }), { in: 0, out: 0 }),
+    () =>
+      trend.reduce(
+        (s, d) => ({ in: s.in + d.inQty, out: s.out + d.outQty, inOrders: s.inOrders + d.inOrders, outOrders: s.outOrders + d.outOrders }),
+        { in: 0, out: 0, inOrders: 0, outOrders: 0 },
+      ),
     [trend],
   );
+  /** 今日那一格：大屏 30 秒轮询，出入库数字要跟着当天走，不能显示成 7 日合计 */
+  const todayPoint = useMemo(() => trend.find((d) => dayLabel(d.day).label === '今天') ?? null, [trend]);
   /** 两张卡共用同一 y 轴上限，否则出库会被自己的峰值拉满，看着和入库一样多 */
   const trendTop = useMemo(() => niceCeil(Math.max(1, ...trend.map((d) => Math.max(d.inQty, d.outQty))) / 4) * 4, [trend]);
   const inPoints = useMemo(() => trend.map((d) => ({ day: d.day, qty: d.inQty, orders: d.inOrders })), [trend]);
@@ -408,111 +404,193 @@ export default function Screen() {
                 pointerEvents: 'none',
               }}
             />
-            <Typography.Text style={{ color: 'rgba(255,255,255,0.92)', fontSize: 18, fontWeight: 600 }}>
-              <ScanOutlined style={{ marginRight: 8 }} />
-              找机器，扫一下就行
-            </Typography.Text>
-            <div style={{ marginTop: 6, color: 'rgba(255,255,255,0.6)', fontSize: 13 }}>
-              扫码枪或输入序列号，立刻知道这台笔记本放在哪个库位
-            </div>
-            <Input.Search
-              size="large"
-              allowClear
-              autoFocus
-              value={keyword}
-              onChange={(e) => setKeyword(e.target.value)}
-              onSearch={locate}
-              placeholder="扫描 / 输入序列号后回车"
-              enterButton="定位库位"
-              loading={locating}
-              style={{ marginTop: 18, maxWidth: 560 }}
-            />
-            <Flex gap={20} wrap style={{ marginTop: 16, fontSize: 13, color: 'rgba(255,255,255,0.75)' }}>
-              <span>
-                在库 <b className="wms-num" style={{ fontSize: 16 }}>{totals?.qty ?? '-'}</b> 台
-              </span>
-              <span>
-                库位 <b className="wms-num" style={{ fontSize: 16 }}>{totals?.locationCount ?? '-'}</b> 个
-              </span>
-              <span>
-                未归位{' '}
-                <b className="wms-num" style={{ fontSize: 16, color: (totals?.unassigned ?? 0) > 0 ? '#ffc53d' : undefined }}>
-                  {totals?.unassigned ?? '-'}
-                </b>{' '}
-                台
-              </span>
+            <Flex gap={24} wrap align="center" justify="space-between">
+              <div style={{ flex: '1 1 340px', minWidth: 0 }}>
+                <Typography.Text style={{ color: 'rgba(255,255,255,0.92)', fontSize: 18, fontWeight: 600 }}>
+                  <ScanOutlined style={{ marginRight: 8 }} />
+                  找机器，扫一下就行
+                </Typography.Text>
+                <div style={{ marginTop: 6, color: 'rgba(255,255,255,0.6)', fontSize: 13 }}>
+                  扫码枪或输入序列号，立刻知道这台笔记本放在哪个库位
+                </div>
+                <Input.Search
+                  size="large"
+                  allowClear
+                  autoFocus
+                  value={keyword}
+                  onChange={(e) => setKeyword(e.target.value)}
+                  onSearch={locate}
+                  placeholder="扫描 / 输入序列号后回车"
+                  enterButton="定位库位"
+                  loading={locating}
+                  style={{ marginTop: 18, maxWidth: 520 }}
+                />
+              </div>
+              {/* 三步引导：新仓管一眼看懂流程，挂在电视上也能当操作提示。
+                  只留序号+文字：带上图标时手机端第三步会带着箭头换到第二行。 */}
+              <Flex align="center" gap={8} wrap style={{ flex: '0 1 auto', minWidth: 0 }}>
+                {['扫码', '识别', '看库位'].map((label, i) => (
+                  <Flex key={label} align="center" gap={8}>
+                    {i > 0 && <RightOutlined style={{ fontSize: 10, color: 'rgba(255,255,255,0.35)' }} />}
+                    <Flex
+                      align="center"
+                      gap={7}
+                      style={{
+                        padding: '6px 11px 6px 7px',
+                        borderRadius: 999,
+                        background: 'rgba(255,255,255,0.10)',
+                        border: '1px solid rgba(255,255,255,0.16)',
+                        color: 'rgba(255,255,255,0.88)',
+                        fontSize: 13,
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      <span
+                        className="wms-num"
+                        style={{
+                          width: 18,
+                          height: 18,
+                          borderRadius: '50%',
+                          background: 'rgba(255,255,255,0.2)',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          fontSize: 11,
+                          color: '#fff',
+                        }}
+                      >
+                        {i + 1}
+                      </span>
+                      {label}
+                    </Flex>
+                  </Flex>
+                ))}
+              </Flex>
             </Flex>
           </div>
         </Col>
         <Col xs={24} lg={9}>
-          <Row gutter={[16, 16]} style={{ height: '100%' }}>
-            {(
-              [
-                {
-                  title: '在库机器',
-                  value: totals?.qty,
-                  prefix: undefined,
-                  suffix: '台',
-                  icon: <DatabaseOutlined />,
-                  color: CHART_COLORS[0],
-                  hint: '当前状态为「在库」的序列号总数',
-                },
-                {
-                  title: '在库货值',
-                  value: totals ? (totals.valueCents / 100).toLocaleString('zh-CN', { maximumFractionDigits: 0 }) : undefined,
-                  prefix: '¥',
-                  suffix: '元',
-                  icon: <PayCircleOutlined />,
-                  color: CHART_COLORS[2],
-                  hint: '按各机入库成本合计',
-                },
-                {
-                  title: '在库机型',
-                  value: totals?.productKinds,
-                  prefix: undefined,
-                  suffix: '种',
-                  icon: <LaptopOutlined />,
-                  color: CHART_COLORS[4],
-                  hint: (data?.modelsTotal ?? 0) > 0 ? `细分配置 ${data?.modelsTotal} 种` : '含不同 CPU / 显卡配置',
-                },
-                {
-                  title: '外借未还',
-                  value: totals?.loaned,
-                  prefix: undefined,
-                  suffix: '台',
-                  icon: <FieldTimeOutlined />,
-                  color: (totals?.loaned ?? 0) > 0 ? '#fa8c16' : CHART_COLORS[1],
-                  hint: '借出 + 送修，需走归还流程',
-                },
-              ] as const
-            ).map((k) => (
-              <Col xs={12} key={k.title}>
-                <Card className="wms-card" styles={{ body: { padding: 18 } }} style={{ height: '100%' }}>
-                  <Flex align="center" gap={8}>
-                    <span style={{ color: k.color, fontSize: 18 }}>{k.icon}</span>
-                    <Typography.Text type="secondary" style={{ fontSize: 13 }}>
-                      {k.title}
-                    </Typography.Text>
-                  </Flex>
-                  {totals === undefined ? (
-                    <Skeleton active paragraph={false} title={{ width: '50%' }} style={{ marginTop: 12 }} />
-                  ) : (
-                    <div className="wms-num" style={{ marginTop: 6, fontSize: 26, fontWeight: 600 }}>
-                      {k.prefix ?? ''}
-                      {k.value ?? 0}
+          <Card
+            className="wms-card"
+            style={{ height: '100%' }}
+            styles={{ body: { padding: 18 } }}
+          >
+            <Typography.Text type="secondary" style={{ fontSize: 13 }}>
+              今日出入库
+            </Typography.Text>
+            {totals === undefined ? (
+              <Skeleton active paragraph={{ rows: 2 }} title={false} style={{ marginTop: 12 }} />
+            ) : (
+              <Flex gap={16} wrap style={{ marginTop: 12 }}>
+                {(
+                  [
+                    {
+                      label: '今日入库',
+                      icon: <ImportOutlined style={{ color: TREND_IN }} />,
+                      qty: todayPoint?.inQty,
+                      orders: todayPoint?.inOrders,
+                      sum: trendSum.in,
+                    },
+                    {
+                      label: '今日出库',
+                      icon: <ExportOutlined style={{ color: TREND_OUT }} />,
+                      qty: todayPoint?.outQty,
+                      orders: todayPoint?.outOrders,
+                      sum: trendSum.out,
+                    },
+                  ] as const
+                ).map((s) => (
+                  <div key={s.label} style={{ flex: '1 1 180px', minWidth: 0 }}>
+                    <Flex align="center" gap={8}>
+                      <span style={{ fontSize: 18 }}>{s.icon}</span>
+                      <Typography.Text type="secondary" style={{ fontSize: 13 }}>
+                        {s.label}
+                      </Typography.Text>
+                    </Flex>
+                    <div className="wms-num" style={{ marginTop: 6, fontSize: 26, fontWeight: 600, whiteSpace: 'nowrap' }}>
+                      {s.qty ?? 0}
                       <span style={{ fontSize: 13, fontWeight: 400, color: 'rgba(0,0,0,0.45)', marginLeft: 5 }}>
-                        {k.suffix}
+                        台
                       </span>
                     </div>
-                  )}
-                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                    {k.hint}
-                  </Typography.Text>
-                </Card>
-              </Col>
-            ))}
-          </Row>
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                      近 7 日 {s.sum} 台 · 今日 {s.orders ?? 0} 单
+                    </Typography.Text>
+                  </div>
+                ))}
+              </Flex>
+            )}
+          </Card>
         </Col>
+      </Row>
+
+      {/* 核心指标：拆出今日卡后右侧放不下 2×2，改成通栏一行四张 */}
+      <Row gutter={[16, 16]} style={{ marginTop: 16 }}>
+        {(
+          [
+            {
+              title: '在库机器',
+              value: totals?.qty,
+              prefix: undefined,
+              suffix: '台',
+              icon: <DatabaseOutlined />,
+              color: CHART_COLORS[0],
+              hint: '当前状态为「在库」的序列号总数',
+            },
+            {
+              title: '在库货值',
+              value: totals ? (totals.valueCents / 100).toLocaleString('zh-CN', { maximumFractionDigits: 0 }) : undefined,
+              prefix: '¥',
+              suffix: '元',
+              icon: <PayCircleOutlined />,
+              color: CHART_COLORS[2],
+              hint: '按各机入库成本合计',
+            },
+            {
+              title: '在库机型',
+              value: totals?.productKinds,
+              prefix: undefined,
+              suffix: '种',
+              icon: <LaptopOutlined />,
+              color: CHART_COLORS[4],
+              hint: (data?.modelsTotal ?? 0) > 0 ? `细分配置 ${data?.modelsTotal} 种` : '含不同 CPU / 显卡配置',
+            },
+            {
+              title: '外借未还',
+              value: totals?.loaned,
+              prefix: undefined,
+              suffix: '台',
+              icon: <FieldTimeOutlined />,
+              color: (totals?.loaned ?? 0) > 0 ? '#fa8c16' : CHART_COLORS[1],
+              hint: '借出 + 送修，需走归还流程',
+            },
+          ] as const
+        ).map((k) => (
+          <Col xs={12} lg={6} key={k.title}>
+            <Card className="wms-card" styles={{ body: { padding: 18 } }} style={{ height: '100%' }}>
+              <Flex align="center" gap={8}>
+                <span style={{ color: k.color, fontSize: 18 }}>{k.icon}</span>
+                <Typography.Text type="secondary" style={{ fontSize: 13 }}>
+                  {k.title}
+                </Typography.Text>
+              </Flex>
+              {totals === undefined ? (
+                <Skeleton active paragraph={false} title={{ width: '50%' }} style={{ marginTop: 12 }} />
+              ) : (
+                <div className="wms-num" style={{ marginTop: 6, fontSize: 26, fontWeight: 600, whiteSpace: 'nowrap' }}>
+                  {k.prefix ?? ''}
+                  {k.value ?? 0}
+                  <span style={{ fontSize: 13, fontWeight: 400, color: 'rgba(0,0,0,0.45)', marginLeft: 5 }}>
+                    {k.suffix}
+                  </span>
+                </div>
+              )}
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                {k.hint}
+              </Typography.Text>
+            </Card>
+          </Col>
+        ))}
       </Row>
 
       {/* 近 7 日出入库：入库、出库各一张卡 */}
@@ -553,16 +631,37 @@ export default function Screen() {
               <Flex align="center" gap={8}>
                 <AppstoreOutlined style={{ color: BRAND.primary }} />
                 库位分布
+                <Typography.Text type="secondary" style={{ fontSize: 13, fontWeight: 400 }}>
+                  {totals?.locationCount ?? '-'} 个库位
+                </Typography.Text>
               </Flex>
             }
             extra={
-              (totals?.unassigned ?? 0) > 0 ? (
-                <Tag color="error">未归位 {totals?.unassigned} 台 · 请入库时指定库位</Tag>
-              ) : (
-                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                  颜色越深机器越多 · 点击查看明细
-                </Typography.Text>
-              )
+              <Flex align="center" gap={12} wrap style={{ rowGap: 6, justifyContent: 'flex-end' }}>
+                {(totals?.unassigned ?? 0) > 0 && (
+                  <Tag color="error" style={{ marginInlineEnd: 0 }}>
+                    未归位 {totals?.unassigned} 台 · 请入库时指定库位
+                  </Tag>
+                )}
+                {/* 色阶图例 + 实际区间：光说"越深越多"看不出这批库位到底差在哪 */}
+                <Flex align="center" gap={5}>
+                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                    少
+                  </Typography.Text>
+                  {HEAT_LEGEND.map((c) => (
+                    <span
+                      key={c.bg}
+                      style={{ width: 18, height: 12, borderRadius: 3, background: c.bg, border: `1px solid ${c.border}` }}
+                    />
+                  ))}
+                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                    多
+                  </Typography.Text>
+                  <Typography.Text type="secondary" className="wms-num" style={{ fontSize: 12, marginLeft: 4 }}>
+                    {heatAll.min}~{heatAll.max} 台/库位
+                  </Typography.Text>
+                </Flex>
+              </Flex>
             }
             styles={{
               header: { flex: 'none' },
@@ -593,7 +692,7 @@ export default function Screen() {
                     }}
                   >
                     {g.items.map((l) => {
-                      const st = heat(l.qty);
+                      const st = heatColor(l.qty, heatAll);
                       return (
                         <Tooltip key={l.id} title={`${l.code} ${l.name} · ${l.qty} 台`}>
                           <div

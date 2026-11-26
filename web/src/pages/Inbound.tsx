@@ -15,12 +15,13 @@ import dayjs from 'dayjs';
 import { api, fmtDate } from '../api';
 import { parsePastedRow, type PastedRow } from '@shared/pastedRow';
 import { INBOUND_TYPES } from '@shared/constants';
-import { parseSn, qtyColor } from '../utils';
+import { heatColor, heatRange, parseSn } from '../utils';
 import SerialLabel, { PrintLabel, type LabelData } from '../components/SerialLabel';
 import CameraScanner from '../components/CameraScanner';
 import { LABEL } from '../label';
 import { useAuth } from '../auth';
 import PageContainer from '../ui/PageContainer';
+import { useIsMobile } from '../hooks/useIsMobile';
 import { EmptyCell, Money, SerialStatusTag, SnText } from '../ui/Bits';
 import type { Options, Order, Paged, ScreenData } from '../types';
 
@@ -110,6 +111,9 @@ export default function Inbound() {
     [screen.data?.locations, activeWarehouseId],
   );
   const selectedLocation = locations.find((l) => l.id === locationId);
+  /** 色阶按当前仓库可见的库位归一，切仓库时以这一屏的疏密为准 */
+  const heatAll = useMemo(() => heatRange(locations.map((l) => l.qty)), [locations]);
+  const isMobile = useIsMobile();
 
   // 手输 / 扫码的 SN 实时查重（≥4 位才查，避免每个按键打一次接口）
   const snValue = Form.useWatch('sn', form) as string | undefined;
@@ -454,15 +458,16 @@ export default function Inbound() {
             ) : (
               <Flex wrap gap={8}>
                 {locations.map((l) => {
-                  const st = qtyColor(l.qty);
+                  const st = heatColor(l.qty, heatAll);
                   const active = l.id === locationId;
                   return (
                     <div
                       key={l.id}
                       onClick={() => setLocationId(l.id)}
                       style={{
-                        ...st,
-                        border: `1px solid ${active ? token.colorPrimary : st.border.replace(/^1px solid /, '')}`,
+                        background: st.bg,
+                        color: st.text,
+                        border: `1px solid ${active ? token.colorPrimary : st.border}`,
                         borderRadius: 10,
                         padding: '8px 12px',
                         minWidth: 96,
@@ -505,7 +510,8 @@ export default function Inbound() {
         </Col>
 
         <Col xs={24} lg={8}>
-          <Card className="wms-card" title="这行数据按这个顺序读取">
+          {/* 左列比这张说明卡高得多，跟随滚动才不会让右下一路空到底 */}
+          <Card className="wms-card" title="这行数据按这个顺序读取" style={isMobile ? undefined : { position: 'sticky', top: 16 }}>
             <Flex vertical gap={6}>
               {COLUMN_HINT.map(([n, label]) => (
                 <Flex key={n} justify="space-between" style={{ fontSize: 13 }}>

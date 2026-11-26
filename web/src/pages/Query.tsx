@@ -189,7 +189,8 @@ export default function Query() {
               { title: '显卡', width: 100, render: (_, r) => r.product?.gpu || <EmptyCell /> },
               {
                 title: '内存 / 硬盘',
-                width: 120,
+                width: 150,
+                ellipsis: true,
                 render: (_, r) =>
                   [r.product?.ram, r.product?.disk].filter(Boolean).join(' / ') || <EmptyCell />,
               },

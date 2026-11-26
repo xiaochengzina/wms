@@ -68,7 +68,10 @@ export function StatCard({
       {loading ? (
         <Skeleton active paragraph={false} title={{ width: '55%' }} style={{ marginTop: 12 }} />
       ) : (
-        <div className="wms-num" style={{ marginTop: 8, fontSize: 28, fontWeight: 600, lineHeight: 1.3, color: accent }}>
+        <div
+          className="wms-num"
+          style={{ marginTop: 8, fontSize: 28, fontWeight: 600, lineHeight: 1.3, color: accent, whiteSpace: 'nowrap' }}
+        >
           {value}
           {suffix && (
             <Typography.Text type="secondary" style={{ fontSize: 14, marginLeft: 6, fontWeight: 400 }}>

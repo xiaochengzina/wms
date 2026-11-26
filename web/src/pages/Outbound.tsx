@@ -303,7 +303,11 @@ export default function Outbound() {
             className="wms-card"
             style={{ marginTop: 16 }}
             title="② 核对机器"
-            styles={{ body: { padding: items.length ? 0 : 32 } }}
+            styles={{
+              body: items.length
+                ? { padding: 0 }
+                : { padding: 32, minHeight: 260, display: 'flex', flexDirection: 'column', justifyContent: 'center' },
+            }}
           >
             <Flex vertical gap={12} style={items.length && hasNotices ? { padding: '12px 16px 8px' } : undefined}>
               {sns.length === 0 && (

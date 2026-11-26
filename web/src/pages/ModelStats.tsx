@@ -71,7 +71,7 @@ export default function ModelStats() {
   const [byDisk, setByDisk] = useState(false);
   const [sort, setSort] = useState<SortDir>('desc');
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(50);
+  const [pageSize, setPageSize] = useState(20);
   const [exporting, setExporting] = useState<ExportKind | null>(null);
 
   /** 筛选条件集中一处，查询与导出共用，保证「导出所见即所得」 */

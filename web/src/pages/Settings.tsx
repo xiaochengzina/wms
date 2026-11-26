@@ -355,6 +355,7 @@ function BackupSection() {
               {
                 title: '文件名',
                 dataIndex: 'name',
+                width: 420,
                 render: (v: string) => (
                   <Typography.Text className="wms-num" style={{ fontSize: 12 }}>
                     {v}

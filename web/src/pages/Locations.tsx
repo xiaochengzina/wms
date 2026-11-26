@@ -38,7 +38,7 @@ import { api, ApiError, fmtDate, fmtDateTime } from '../api';
 import { useAuth } from '../auth';
 import type { Location, Paged, ScreenData, SerialItem, Warehouse } from '../types';
 import { BRAND } from '../theme';
-import { qtyColor } from '../utils';
+import { heatColor, heatRange, HEAT_LEGEND } from '../utils';
 import PageContainer from '../ui/PageContainer';
 import { EmptyCell, Money, SerialStatusTag, SnText, StatCard } from '../ui/Bits';
 import { buildSpec, PrintLabel, type LabelData } from '../components/SerialLabel';
@@ -458,6 +458,9 @@ export default function Locations() {
   const totalQty = locations.reduce((s, l) => s + l.qty, 0);
   const busyCount = locations.filter((l) => l.qty > 0).length;
   const freeCount = locations.length - busyCount;
+  const heatAll = heatRange(locations.map((l) => l.qty));
+  const maxLoc = locations.length ? locations.reduce((a, b) => (b.qty > a.qty ? b : a)) : undefined;
+  const minLoc = locations.length ? locations.reduce((a, b) => (b.qty < a.qty ? b : a)) : undefined;
 
   /* ---------------- Tab 1：库位总览 ---------------- */
 
@@ -525,12 +528,33 @@ export default function Locations() {
         </Col>
       </Row>
 
-      <Row gutter={[16, 16]}>
+      <Row gutter={[16, 16]} align="stretch">
         <Col xs={24} lg={12}>
           <Card
             className="wms-card"
             title="库位分布"
-            extra={<Typography.Text type="secondary" style={{ fontSize: 12 }}>点库位查看机器</Typography.Text>}
+            style={{ height: '100%' }}
+            extra={
+              <Flex align="center" gap={12} wrap style={{ rowGap: 6, justifyContent: 'flex-end' }}>
+                <Flex align="center" gap={5}>
+                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                    少
+                  </Typography.Text>
+                  {HEAT_LEGEND.map((c) => (
+                    <span
+                      key={c.bg}
+                      style={{ width: 16, height: 11, borderRadius: 3, background: c.bg, border: `1px solid ${c.border}` }}
+                    />
+                  ))}
+                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                    多
+                  </Typography.Text>
+                </Flex>
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                  点库位查看机器
+                </Typography.Text>
+              </Flex>
+            }
           >
             {locations.length === 0 ? (
               <Empty description={screen.isLoading ? '加载中…' : '这个仓库还没有库位'}>
@@ -543,14 +567,16 @@ export default function Locations() {
             ) : (
               <Flex gap={8} wrap>
                 {locations.map((l) => {
-                  const st = qtyColor(l.qty);
+                  const st = heatColor(l.qty, heatAll);
                   const isActive = l.id === activeId;
                   return (
                     <div
                       key={l.id}
                       onClick={() => setActiveId(l.id)}
                       style={{
-                        ...st,
+                        background: st.bg,
+                        border: `1px solid ${st.border}`,
+                        color: st.text,
                         width: 116,
                         borderRadius: token.borderRadius,
                         padding: '8px 12px',
@@ -567,6 +593,22 @@ export default function Locations() {
                     </div>
                   );
                 })}
+                {maxLoc && minLoc && locations.length > 1 && (
+                  <Flex
+                    vertical
+                    gap={2}
+                    style={{ width: '100%', paddingTop: 14, marginTop: 6, borderTop: `1px solid ${token.colorBorderSecondary}` }}
+                  >
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                      最满 <b className="wms-num">{maxLoc.code}</b> {maxLoc.qty} 台 · 最空{' '}
+                      <b className="wms-num">{minLoc.code}</b> {minLoc.qty} 台 · 平均每库位{' '}
+                      <b className="wms-num">{Math.round(totalQty / locations.length)}</b> 台
+                    </Typography.Text>
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                      库位之间相差 <b className="wms-num">{maxLoc.qty - minLoc.qty}</b> 台
+                    </Typography.Text>
+                  </Flex>
+                )}
               </Flex>
             )}
           </Card>
@@ -639,6 +681,8 @@ export default function Locations() {
                   { title: '序列号', dataIndex: 'sn', width: 150, render: (v) => <SnText value={v} /> },
                   {
                     title: '型号',
+                    width: 180,
+                    ellipsis: true,
                     render: (_, r) =>
                       r.product ? (
                         <Tooltip title={buildSpec(r.product)}>

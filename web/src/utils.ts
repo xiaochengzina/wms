@@ -17,10 +17,40 @@ export function parseSn(text: unknown): string[] {
   return out;
 }
 
-/** 库位数量的配色，大屏和入库页共用 */
-export function qtyColor(qty: number): { background: string; border: string; color: string } {
-  if (qty <= 0) return { background: '#f5f7fa', border: '1px solid #e4e9f0', color: '#93a3b8' };
-  if (qty <= 2) return { background: '#e8f3ff', border: '1px solid #b7d8ff', color: '#1668dc' };
-  if (qty <= 5) return { background: '#d0e6ff', border: '1px solid #7fbcf7', color: '#0d4fa8' };
-  return { background: '#a8d3ff', border: '1px solid #4a9ded', color: '#06325f' };
+/**
+ * 库位热度色阶：antd 官方蓝 1→6 级，越深机器越多。
+ * 大屏、入库选库位、库位管理三处共用同一份，保证同一个数字在任何页面都是同一个颜色。
+ */
+const HEAT_LEVELS = [
+  { bg: '#f5faff', border: '#e6f0fa', text: '#8298b8' },
+  { bg: '#e6f4ff', border: '#bae0ff', text: '#0958d9' },
+  { bg: '#bae0ff', border: '#91caff', text: '#0958d9' },
+  { bg: '#91caff', border: '#69b1ff', text: '#002c8c' },
+  { bg: '#69b1ff', border: '#4096ff', text: '#001a52' },
+  { bg: '#1677ff', border: '#0958d9', text: '#ffffff' },
+];
+
+/** 一批库位台数的热度区间；0 台是空档，不参与归一，否则一个空库位就把整批压到最浅 */
+export function heatRange(qtys: number[]): { min: number; max: number } {
+  const pos = qtys.filter((q) => q > 0);
+  if (!pos.length) return { min: 0, max: 0 };
+  return { min: Math.min(...pos), max: Math.max(...pos) };
 }
+
+/**
+ * 相对归一取色：按这一批库位的 min–max 把台数摊到 1~5 档。
+ *
+ * 原来用绝对阈值（≤2 / ≤5 / ≤10 / ≤20），是演示数据时代的产物：仓库实际有 1600 台、
+ * 每个库位 120~150 台时全部落进最后一档，"颜色越深机器越多"这条编码等于没编码。
+ * max === min（比如只有一个库位）时取中间档，避免整批同色又突然跳深。
+ */
+export function heatColor(qty: number, range: { min: number; max: number }) {
+  if (qty <= 0) return HEAT_LEVELS[0];
+  const { min, max } = range;
+  if (max <= min) return HEAT_LEVELS[3];
+  const ratio = (qty - min) / (max - min);
+  return HEAT_LEVELS[1 + Math.min(4, Math.floor(ratio * 5))];
+}
+
+/** 色阶图例用的 5 档实色（不含 0 台空档） */
+export const HEAT_LEGEND = HEAT_LEVELS.slice(1);
