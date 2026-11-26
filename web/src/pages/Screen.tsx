@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import {
   App as AntApp,
@@ -104,10 +104,24 @@ function TrendSpark({
   top: number;
 }) {
   const [hover, setHover] = useState<number | null>(null);
+  const boxRef = useRef<HTMLDivElement>(null);
+  const [boxW, setBoxW] = useState(0);
   const n = points.length;
+
+  // viewBox 宽度必须等于容器实际像素宽：SVG 会把 viewBox 等比拉伸到 100% 宽，
+  // 而 fontSize / strokeWidth / r 用的都是用户单位 —— 固定 560 时 1080p 倍率约 1、
+  // 2K 约 2，图上的日期和数字就跟着放大一倍。量到真实宽度后 1 用户单位 == 1 CSS px。
+  useEffect(() => {
+    const el = boxRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(([e]) => setBoxW(e.contentRect.width));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [n]);
+
   if (!n) return null;
 
-  const W = 560;
+  const W = Math.max(240, Math.round(boxW) || 560);
   const H = 152;
   const PAD = { top: 24, right: 12, bottom: 42, left: 12 };
   const iw = W - PAD.left - PAD.right;
@@ -126,7 +140,7 @@ function TrendSpark({
   const zeroDays = points.filter((d) => d.qty === 0).length;
 
   return (
-    <div>
+    <div ref={boxRef}>
       <svg
         viewBox={`0 0 ${W} ${H}`}
         role="img"
@@ -172,13 +186,13 @@ function TrendSpark({
               x={x(i)}
               y={base + 20}
               textAnchor="middle"
-              fontSize={11}
+              fontSize={12}
               fontWeight={dayLabel(d.day).label === '今天' ? 600 : 400}
               fill={hover === i ? BRAND.primary : 'rgba(0,0,0,0.62)'}
             >
               {dayLabel(d.day).label}
             </text>
-            <text x={x(i)} y={base + 35} textAnchor="middle" fontSize={10} fill="rgba(0,0,0,0.38)" className="wms-num">
+            <text x={x(i)} y={base + 35} textAnchor="middle" fontSize={11} fill="rgba(0,0,0,0.38)" className="wms-num">
               {dayLabel(d.day).md}
             </text>
           </g>
