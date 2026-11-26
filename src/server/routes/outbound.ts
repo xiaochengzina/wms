@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { prisma } from '../db.js';
 import { badRequest, conflict, notFound, nextOrderNo, pageParams, paged, parse, toDate } from '../lib/http.js';
-import { readExtra, writeExtra } from '../lib/extra.js';
+import { readExtra } from '../lib/extra.js';
 import { currentUser, requirePermission } from '../lib/auth.js';
 import { writeAudit } from '../lib/audit.js';
 import { cancelOutboundOrder, confirmOutboundOrder, parseSnList } from '../services/stock.js';
@@ -170,7 +170,9 @@ export default async function outboundRoutes(app: FastifyInstance) {
     return {
       ...order,
       extra: undefined,
-      targetWarehouseId: readExtra<{ targetWarehouseId?: string }>(order.extra).targetWarehouseId ?? null,
+      // 目标仓现在有自己的列；读老库（没跑迁移或绿色包老部署）时回落到 extra
+      targetWarehouseId:
+        order.targetWarehouseId ?? readExtra<{ targetWarehouseId?: string }>(order.extra).targetWarehouseId ?? null,
       // 响应形状不变：lines[].sns 仍是字符串数组，只是来源从 JSON 列换成子表
       lines: order.lines.map((l) => ({ ...l, serials: undefined, sns: lineSns(l) })),
     };
@@ -182,8 +184,6 @@ export default async function outboundRoutes(app: FastifyInstance) {
     await validateRefs(body);
     const { rows, totalQty, totalAmount } = normalizeLines(body.lines, body.type);
 
-    const extra = writeExtra({ targetWarehouseId: body.targetWarehouseId });
-
     const order = await prisma.$transaction(async (tx) => {
       const orderNo = await nextOrderNo(tx as any, 'CK');
       const created = await tx.outboundOrder.create({
@@ -193,11 +193,12 @@ export default async function outboundRoutes(app: FastifyInstance) {
           status: 'DRAFT',
           partnerId: body.partnerId || null,
           warehouseId: body.warehouseId,
+          // 调拨目标仓是自己的列（以前塞在 extra 的 JSON 里，查不了也加不了索引）
+          targetWarehouseId: body.targetWarehouseId || null,
           bizDate: body.bizDate ? toDate(body.bizDate, '业务日期') : new Date(),
           dueDate: body.dueDate ? toDate(body.dueDate, '应还日期') : null,
           refNo: body.refNo || null,
           remark: body.remark || null,
-          extra,
           operatorId: user.id,
           totalQty,
           totalAmountCents: totalAmount,
@@ -230,7 +231,6 @@ export default async function outboundRoutes(app: FastifyInstance) {
     // 改草稿时不能把自己那张单当成"别人占位"
     await validateRefs(body, id);
     const { rows, totalQty, totalAmount } = normalizeLines(body.lines, body.type);
-    const extra = writeExtra({ targetWarehouseId: body.targetWarehouseId });
 
     const order = await prisma.$transaction(async (tx) => {
       await tx.outboundLine.deleteMany({ where: { orderId: id } });
@@ -240,11 +240,11 @@ export default async function outboundRoutes(app: FastifyInstance) {
           type: body.type,
           partnerId: body.partnerId || null,
           warehouseId: body.warehouseId,
+          targetWarehouseId: body.targetWarehouseId || null,
           bizDate: body.bizDate ? toDate(body.bizDate, '业务日期') : existing.bizDate,
           dueDate: body.dueDate ? toDate(body.dueDate, '应还日期') : null,
           refNo: body.refNo || null,
           remark: body.remark || null,
-          extra,
           totalQty,
           totalAmountCents: totalAmount,
           lines: { create: rows },

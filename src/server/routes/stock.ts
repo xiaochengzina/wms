@@ -29,7 +29,7 @@ async function attachHandler<
   const orders = orderNos.length
     ? await prisma.inboundOrder.findMany({
         where: { orderNo: { in: orderNos } },
-        select: { orderNo: true, extra: true, remark: true },
+        select: { orderNo: true, handler: true, extra: true, remark: true },
       })
     : [];
   const orderByNo = new Map(orders.map((o) => [o.orderNo, o]));

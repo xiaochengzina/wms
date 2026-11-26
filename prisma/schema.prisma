@@ -21,9 +21,12 @@
 //
 //  5. 业务类型 bizType 是字符串而非枚举，方便后期新增业务而不改表。
 //
-//  6. `extra` 只允许出现在两张单据表上（InboundOrder / OutboundOrder），存的是**已文档化**的
-//     弱结构附加信息：`handler`（入库人）、`source`（来源，如 excel-paste）、
-//     `targetWarehouseId`（调拨目标仓）。**读写一律走 `src/server/lib/extra.ts`** ——
+//  6. `extra` 只允许出现在两张单据表上（InboundOrder / OutboundOrder），而且**只放诊断性信息**：
+//     `source`（来源，如 excel-paste）、`raw`（粘贴的原始整行）。
+//     原来塞在这里的两个**业务事实**已经提成真列：
+//     `InboundOrder.handler`（入库人）、`OutboundOrder.targetWarehouseId`（调拨目标仓），
+//     旧 JSON 键由迁移 20261127180100 清掉，不留两份真相。
+//     **读写一律走 `src/server/lib/extra.ts`** ——
 //     这一列不保证是合法 JSON，裸 `JSON.parse` 会把读接口打成 500（真实踩过）。
 //     Product / SerialItem / 明细行上原来各留了一个
 //     extra 占位，全项目零读写 —— 未上线就删干净。以后档案要加字段（保修期、批次…）
@@ -310,7 +313,14 @@ model InboundOrder {
 
   operatorId String?
   remark     String?
-  extra      String?
+  /// 入库人（谁收的这批货）。以前只存在 `extra.handler`，更早是拼在 `remark` 开头
+  /// （「入库人：张三；真备注」）—— 都是"界面要长期看到的东西寄存在弱结构字段里"。
+  /// 现在这一列是权威来源；`shared/remark.ts` 仍按 列 → extra → 备注前缀 的顺序读，
+  /// 为的是老库还没跑迁移时也能显示，而不是留三条写入路径。
+  handler String?
+  /// 只放**诊断性**附加信息（`source`: excel-paste / return-ui、`raw`: 粘贴的原始整行）。
+  /// 业务事实请加列（见文件顶部设计约定第 6 条）。
+  extra String?
 
   confirmedAt DateTime?
   /// 这笔账真正记到流水上的时间点（= 该单流水的 occurredAt）。
@@ -398,9 +408,15 @@ model OutboundOrder {
 
   operatorId String?
   /// 借出类单据的预计归还日期
-  dueDate    DateTime?
-  remark     String?
-  extra      String?
+  dueDate DateTime?
+  /// 调拨目标仓。**故意不建外键**：一张已确认的历史调拨单不该因为目标仓后来被删而删不掉、
+  /// 也读不出来 —— 和 `SerialItem.inboundOrderNo`、`LocationMove.toCode` 同一个取舍（历史记录
+  /// 要能独立成立）。存在性在写入与确认时校验（见 `routes/outbound.ts` 的 validateRefs）。
+  /// 以前它塞在 `extra` JSON 里，查不了、也没法加约束。
+  targetWarehouseId String?
+  remark            String?
+  /// 只放诊断性附加信息；业务事实请加列（见文件顶部设计约定第 6 条）
+  extra String?
 
   confirmedAt DateTime?
   /// 见 InboundOrder.bookedAt：记账时间存在单据上，撤销时复用，不再按时间差猜
@@ -417,6 +433,7 @@ model OutboundOrder {
   @@index([status])
   @@index([bizDate])
   @@index([type])
+  @@index([targetWarehouseId])
 }
 
 model OutboundLine {

@@ -250,7 +250,7 @@ export default async function inboundRoutes(app: FastifyInstance) {
 
     const costCents = costYuan != null && costYuan >= 0 ? Math.round(costYuan * 100) : null;
 
-    // 入库人只存 extra.handler（见下方 extra），不再拼进备注：
+    // 入库人存自己的列 InboundOrder.handler（见下方 create），不再拼进备注：
     // 备注是给人写的，拼进前缀后前端就得拆字符串才能分列显示。
     const remarkText = remark?.trim() || null;
 
@@ -269,7 +269,9 @@ export default async function inboundRoutes(app: FastifyInstance) {
           locationId: body.locationId,
           bizDate,
           remark: remarkText || null,
-          extra: writeExtra({ source: "excel-paste", handler, raw: parsed.raw }),
+          // 入库人进自己的列；extra 只留诊断信息（来源 + 粘贴的原始整行）
+          handler: handler || null,
+          extra: writeExtra({ source: 'excel-paste', raw: parsed.raw }),
           operatorId: user.id,
           totalQty: 1,
           totalAmountCents: product.costCents,
@@ -367,7 +369,8 @@ export default async function inboundRoutes(app: FastifyInstance) {
             locationId: body.locationId || null,
             bizDate: new Date(),
             remark: body.remark || null,
-            extra: writeExtra({ source: "return-ui", handler: body.handler }),
+            handler: body.handler || null,
+            extra: writeExtra({ source: 'return-ui' }),
             operatorId: user.id,
             totalQty: 1,
             totalAmountCents: costCents,

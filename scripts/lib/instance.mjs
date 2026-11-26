@@ -140,8 +140,15 @@ export async function startTempInstance({ name = 'tmp', demo = true, https = fal
   const server = spawn(process.execPath, ['--import', 'tsx', 'src/server/index.ts'], {
     cwd: ROOT,
     env,
-    stdio: 'ignore',
+    // 原来这里是 'ignore'：起不来时只能报"退出码 未知"，什么线索都没有。
+    // 改成收集 stderr 尾部，失败时一并打印（正常路径下不刷屏）。
+    stdio: ['ignore', 'ignore', 'pipe'],
     windowsHide: true,
+  });
+  const stderrTail = [];
+  server.stderr?.on('data', (b) => {
+    stderrTail.push(String(b));
+    if (stderrTail.length > 40) stderrTail.shift();
   });
 
   let exited = null;
@@ -176,7 +183,9 @@ export async function startTempInstance({ name = 'tmp', demo = true, https = fal
   const base = `http://127.0.0.1:${port}`;
   const httpsBase = httpsPort ? `https://127.0.0.1:${httpsPort}` : null;
   let ready = false;
-  for (let i = 0; i < 60 && !exited; i++) {
+  // 90 次 × 500ms = 45 秒。原来 30 秒在机器忙（几个自检连着跑、杀软在扫新建的 db 文件）时
+  // 会假报"起不来"——一次 test:browser 里 test:mobile 就这么红过一回，单独重跑立刻绿。
+  for (let i = 0; i < 90 && !exited; i++) {
     try {
       if ((await fetch(`${base}/api/health`)).ok) {
         ready = true;
@@ -188,8 +197,12 @@ export async function startTempInstance({ name = 'tmp', demo = true, https = fal
     await new Promise((r) => setTimeout(r, 500));
   }
   if (!ready) {
+    const why = stderrTail.join('').trim().split('\n').slice(-12).join('\n');
     await stop();
-    throw new Error(`临时实例没能在 30 秒内就绪（端口 ${port}，退出码 ${exited ?? '未知'}）`);
+    throw new Error(
+      `临时实例没能在 45 秒内就绪（端口 ${port}，退出码 ${exited ?? '进程还活着但没响应健康检查'}）` +
+        (why ? `\n  服务端 stderr 尾部：\n${why}` : ''),
+    );
   }
 
   // 证书生成失败时服务只记日志不退出，httpsBase 会是个"看起来有其实没监听"的地址 ——

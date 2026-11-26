@@ -1077,28 +1077,94 @@ async function main() {
     const free = (await call('/stock/serials?status=IN_STOCK&pageSize=20')).data?.items ?? [];
     const pickSerial = free[0];
     const srcWh = pickSerial?.warehouse?.id ?? whs[0]?.id;
+    const dstWh2 = whs.find((w) => w.id !== srcWh)?.id ?? wh2.data?.id;
     const tr = await call('/outbound', 'POST', {
       type: 'TRANSFER',
       warehouseId: srcWh,
-      targetWarehouseId: whs.find((w) => w.id !== srcWh)?.id ?? wh2.data?.id,
+      targetWarehouseId: dstWh2,
       lines: [{ productId: pickSerial?.productId ?? productId, qty: 1, unitPriceCents: 0, snList: [pickSerial?.sn ?? SN2] }],
     });
     if (tr.status === 200 && tr.data?.id) {
       await px.outboundOrder.update({ where: { id: tr.data.id }, data: { extra: '{坏掉的 JSON' } });
       const read = await call(`/outbound/${tr.data.id}`);
       check('extra 是坏 JSON 时读接口仍返回 200（不再 500）', read.status === 200, JSON.stringify(read.data?.message ?? read.status));
-      check('坏 extra 读出来是 null 而不是崩', read.data?.targetWarehouseId === null, String(read.data?.targetWarehouseId));
+      check(
+        '坏 extra 不能盖掉列里的目标仓（列才是权威）',
+        read.data?.targetWarehouseId === dstWh2,
+        JSON.stringify({ got: read.data?.targetWarehouseId, want: dstWh2 }),
+      );
+      // targetWarehouseId 已经有自己的列，extra 坏掉就不再能影响确认 ——
+      // 这正是"业务事实不寄存在弱结构字段里"要买到的东西（改之前：坏 extra 让确认必失败）
       const cf = await call(`/outbound/${tr.data.id}/confirm`, 'POST');
       check(
-        '坏 extra 时确认给出人能看懂的 400（而不是 500）',
-        cf.status === 400 && /目标仓库/.test(String(cf.data?.message ?? '')),
+        'extra 坏掉时确认仍然成功（目标仓读的是列，不是 JSON）',
+        cf.status === 200,
         JSON.stringify({ status: cf.status, message: cf.data?.message }),
       );
+      const cfDetail = (await call(`/outbound/${tr.data.id}`)).data;
+      check('确认后详情仍报得出目标仓', !!cfDetail?.targetWarehouseId, JSON.stringify(cfDetail?.targetWarehouseId));
       await call(`/outbound/${tr.data.id}/cancel`, 'POST');
     } else {
       check('extra 是坏 JSON 时读接口仍返回 200（不再 500）', false, `调拨草稿没建起来：${JSON.stringify(tr.data?.message ?? tr.status)}`);
     }
     await px.$disconnect();
+  }
+
+  // ---------------------------------------------------------------- 业务事实必须落在自己的列上
+  // targetWarehouseId 和 handler 以前塞在 extra 的 JSON 里，和 schema 顶部那条
+  // "业务事实不寄存在弱结构字段里"自相矛盾。这一组断言盯的就是"别又塞回去"。
+  {
+    const { PrismaClient } = await import('@prisma/client');
+    const px2 = new PrismaClient();
+    const whs2 = (await call('/warehouses')).data ?? [];
+    const free2 = (await call('/stock/serials?status=IN_STOCK&pageSize=5')).data?.items ?? [];
+    const m = free2[0];
+    const srcWh = m?.warehouse?.id ?? whs2[0]?.id;
+    const dstWh = whs2.find((w) => w.id !== srcWh)?.id;
+    const tr2 = await call('/outbound', 'POST', {
+      type: 'TRANSFER',
+      warehouseId: srcWh,
+      targetWarehouseId: dstWh,
+      lines: [{ productId: m?.productId ?? productId, qty: 1, unitPriceCents: 0, snList: [m?.sn ?? SN2] }],
+    });
+    const tr2detail = (await call(`/outbound/${tr2.data?.id}`)).data;
+    check('调拨单详情返回目标仓', tr2detail?.targetWarehouseId === dstWh, JSON.stringify(tr2detail?.targetWarehouseId));
+    const tr2row = await px2.outboundOrder.findUnique({ where: { id: tr2.data?.id }, select: { targetWarehouseId: true, extra: true } });
+    check('目标仓存在自己的列里', tr2row?.targetWarehouseId === dstWh, JSON.stringify(tr2row));
+    check(
+      '目标仓不再塞进 extra',
+      !tr2row?.extra || !readExtraish(tr2row.extra).targetWarehouseId,
+      String(tr2row?.extra),
+    );
+    await call(`/outbound/${tr2.data?.id}/cancel`, 'POST');
+
+    // /inbound/quick 的响应本来就不回显 handler（界面用的是表单里自己填的值），
+    // 所以这里验的是**读取链路**：/stock/serials 带出来的 handler 必须来自那一列
+    const hSn = `E2EHN${Date.now().toString(36).toUpperCase().slice(-6)}`;
+    const qh = await call('/inbound/quick', 'POST', {
+      raw: `2026-11-25\tThinkPad X1 Carbon Gen 12\ti7-1365U\t核显\t16+512\t3999\t${hSn}\t测试入库人\t\t\t\t`,
+      warehouseId,
+      locationId,
+    });
+    check('粘贴入库建单成功', qh.status === 200, JSON.stringify(qh.data?.message ?? qh.status));
+    const hSerial = (await call(`/stock/serials?q=${hSn}`)).data?.items?.[0];
+    check('机器档案读得出的入库人来自新列', hSerial?.handler === '测试入库人', JSON.stringify(hSerial?.handler));
+    const hRow = await px2.inboundOrder.findFirst({
+      where: { lines: { some: { serials: { some: { sn: hSn } } } } },
+      select: { handler: true, extra: true, orderNo: true },
+    });
+    check('入库人存在自己的列里', hRow?.handler === '测试入库人', JSON.stringify(hRow));
+    check('入库人不再塞进 extra', !hRow?.extra || !readExtraish(hRow.extra).handler, String(hRow?.extra));
+    await px2.$disconnect();
+  }
+
+  /** 只用于断言"没再塞回 JSON"：坏 JSON 当空对象 */
+  function readExtraish(json) {
+    try {
+      return json ? JSON.parse(json) : {};
+    } catch {
+      return {};
+    }
   }
 
   // ---------------------------------------------------------------- 在库机型统计导出
