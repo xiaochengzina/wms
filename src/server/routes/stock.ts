@@ -13,6 +13,46 @@ import { SERIAL_STATUS, OUT_ON_LOAN_STATUS } from '../../shared/constants.js';
 /** 下拉选项一次最多带多少个商品；超过就标记 productsTruncated，让前端提示改用搜索 */
 const PRODUCTS_OPTIONS_LIMIT = 5000;
 
+/** 本机时区的第 offsetDays 天零点的 UTC 时刻（offsetDays=0 即今天 00:00） */
+function localDayStart(offsetDays: number) {
+  const d = new Date();
+  d.setHours(0, 0, 0, 0);
+  d.setDate(d.getDate() + offsetDays);
+  return d;
+}
+
+/** 本机时区的 YYYY-MM-DD（与 SQL 里 strftime(..., 'localtime') 同口径） */
+function localDayKey(d: Date) {
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+interface TrendRow {
+  day: string;
+  inQty: number;
+  outQty: number;
+  inOrders: number;
+  outOrders: number;
+}
+
+/** 大屏折线图用：近 7 个自然日，缺数据的日期补 0，保证 x 轴恒为 7 个点 */
+function buildTrend(rows: TrendRow[]): TrendRow[] {
+  const byDay = new Map(rows.map((r) => [r.day, r]));
+  const out: TrendRow[] = [];
+  for (let i = 6; i >= 0; i--) {
+    const day = localDayKey(localDayStart(-i));
+    const r = byDay.get(day);
+    out.push({
+      day,
+      inQty: Number(r?.inQty ?? 0),
+      outQty: Number(r?.outQty ?? 0),
+      inOrders: Number(r?.inOrders ?? 0),
+      outOrders: Number(r?.outOrders ?? 0),
+    });
+  }
+  return out;
+}
+
 export default async function stockRoutes(app: FastifyInstance) {
   /** 按 商品 × 仓库 汇总的库存 */
   app.get('/summary', { preHandler: requirePermission('stock:read') }, async (req) => {
@@ -321,8 +361,33 @@ export default async function stockRoutes(app: FastifyInstance) {
     const q = req.query as Record<string, string>;
     const scope = q.warehouseId ? { warehouseId: q.warehouseId } : {};
 
-    const [locations, countsByLocation, countsByProduct, countsByWarehouse, inStockAgg, loaned, warehouses, unassigned] =
-      await Promise.all([
+    // 近 7 个自然日的出入库趋势。
+    // 两个坑，都是实测出来的：
+    //   1. Prisma + SQLite 把 DateTime 存成 **整数毫秒**（typeof = integer），不是文本日期。
+    //      直接 strftime('%Y-%m-%d', occurredAt, 'localtime') 会让 SQLite 把这个整数当
+    //      儒略日序号解释，静默返回 NULL / 2000-01-01 之类的垃圾值 —— 必须先 /1000 再走 unixepoch。
+    //   2. occurredAt 存的是 UTC 毫秒，按 UTC 切日会把本机时区早上 8 点前的单据归到前一天，
+    //      所以分组用 'localtime'，与前端 toLocaleDateString 的口径一致。
+    const trendFrom = localDayStart(-6);
+    const trendWhere = ['occurredAt >= ?'];
+    // 显式传整数毫秒：ISO 文本参数会因 SQLite 类型序（TEXT 恒大于 INTEGER）静默匹配 0 行
+    const trendParams: unknown[] = [trendFrom.getTime()];
+    if (q.warehouseId) {
+      trendWhere.push('warehouseId = ?');
+      trendParams.push(q.warehouseId);
+    }
+
+    const [
+      locations,
+      countsByLocation,
+      countsByProduct,
+      countsByWarehouse,
+      inStockAgg,
+      loaned,
+      warehouses,
+      unassigned,
+      trendRows,
+    ] = await Promise.all([
         prisma.location.findMany({
           where: { active: true, ...(q.warehouseId ? { warehouseId: q.warehouseId } : {}) },
           orderBy: [{ warehouseId: 'asc' }, { code: 'asc' }],
@@ -353,6 +418,19 @@ export default async function stockRoutes(app: FastifyInstance) {
         prisma.serialItem.count({ where: { status: { in: OUT_ON_LOAN_STATUS } } }),
         prisma.warehouse.findMany({ where: { active: true }, select: { id: true, code: true, name: true } }),
         prisma.serialItem.count({ where: { status: 'IN_STOCK', locationId: null, ...scope } }),
+        // 出入库趋势：流水是 append-only，撤销以反向行冲销，所以按 direction 汇总即为净额
+        prisma.$queryRawUnsafe<TrendRow[]>(
+          `SELECT strftime('%Y-%m-%d', occurredAt/1000, 'unixepoch', 'localtime') AS day,
+                  COALESCE(SUM(CASE WHEN direction = 'IN'  THEN qty  ELSE 0 END), 0) AS inQty,
+                  COALESCE(SUM(CASE WHEN direction = 'OUT' THEN -qty ELSE 0 END), 0) AS outQty,
+                  COUNT(DISTINCT CASE WHEN direction = 'IN'  THEN bizNo END) AS inOrders,
+                  COUNT(DISTINCT CASE WHEN direction = 'OUT' THEN bizNo END) AS outOrders
+             FROM StockLedger
+            WHERE ${trendWhere.join(' AND ')}
+            GROUP BY day
+            ORDER BY day`,
+          ...trendParams,
+        ),
       ]);
 
     const locQty = new Map(countsByLocation.map((c) => [c.locationId ?? '', c._count._all]));
@@ -372,6 +450,8 @@ export default async function stockRoutes(app: FastifyInstance) {
 
     return {
       updatedAt: new Date().toISOString(),
+      /** 近 7 个自然日的出入库净额（本机时区切日），大屏折线图用 */
+      trend: buildTrend(trendRows as TrendRow[]),
       totals: {
         qty: inStockAgg._count._all ?? 0,
         valueCents: inStockAgg._sum.costCents ?? 0,

@@ -176,9 +176,24 @@ export interface DashboardData {
   overdueLoans: { sn: string; product: string; dueDate: string; overdueDays: number; orderNo: string }[];
 }
 
+/** 大屏折线图的一天：入库/出库净额与涉及单据数 */
+export interface TrendPoint {
+  /** 本机时区的 YYYY-MM-DD */
+  day: string;
+  inQty: number;
+  outQty: number;
+  inOrders: number;
+  outOrders: number;
+}
+
 /** 库存大屏的聚合数据 */
 export interface ScreenData {
   updatedAt: string;
+  /**
+   * 近 7 个自然日的出入库净额（按服务器本机时区切日，无数据的日期补 0，恒为 7 项）。
+   * 口径：流水按 direction 汇总，撤销已用反向行冲销，所以这里是净额而非开单量。
+   */
+  trend: TrendPoint[];
   totals: {
     qty: number;
     valueCents: number;
