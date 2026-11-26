@@ -48,7 +48,8 @@
     "import:inbound": "node scripts/import-inbound.mjs",
     "xlsx:to-json": "python scripts/xlsx-to-json.py",
     "test:load": "node scripts/make-loadtest.mjs && node scripts/load-bench.mjs",
-    "test:qr:fixture": "node scripts/make-qr-video.mjs"
+    "test:qr:fixture": "node scripts/make-qr-video.mjs",
+    "test:browser": "npm run test:ui && npm run test:mobile && npm run test:label && npm run test:label-pages && npm run test:label-shot && npm run test:camera && npm run test:qr"
   },
   "dependencies": {
     "@ant-design/icons": "^6.3.4",

@@ -6,11 +6,18 @@
  * 只截图不写数据：$env:UI_CHECK_READONLY="1" (PowerShell)
  */
 import { launchBrowser } from './lib/browser.mjs';
+import { checkTarget } from './lib/instance.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { cleanupDbUrl } from './lib/db-url.mjs';
 
-const BASE = process.env.WMS_URL ?? 'http://127.0.0.1';
+/**
+ * 界面自检必须跑在**当前这份前端代码**上，否则"22 张截图无报错"这句话是空的：
+ * 对着一个旧 dist 或旧进程截图，绿色只说明那个版本没问题。
+ * 所以默认自建临时实例（含按需 vite build）+ 独立库 + 演示数据。
+ */
+const inst = await checkTarget({ name: 'ui', web: true });
+const BASE = inst.base;
 const OUT = path.resolve('.artifacts');
 fs.mkdirSync(OUT, { recursive: true });
 
@@ -479,6 +486,7 @@ if (!READONLY) {
 }
 
 console.log(`\n截图 ${shots.length} 张 → ${OUT}`);
+await inst.stop();
 if (errors.length) {
   console.log(`\n发现 ${errors.length} 个问题：`);
   for (const e of errors) console.log(`  - ${e}`);

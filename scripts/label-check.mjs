@@ -6,11 +6,14 @@
  * 运行：node scripts/label-check.mjs
  */
 import { launchBrowser } from './lib/browser.mjs';
+import { checkTarget } from './lib/instance.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { cleanupDbUrl } from './lib/db-url.mjs';
 
-const BASE = process.env.WMS_URL ?? 'http://127.0.0.1';
+// 标签版式是渲染出来的结果，必须跑在当前前端代码上：自建临时实例 + 按需重建 dist/web
+const inst = await checkTarget({ name: 'label', web: true });
+const BASE = inst.base;
 const OUT = path.resolve('.artifacts');
 fs.mkdirSync(OUT, { recursive: true });
 
@@ -128,3 +131,4 @@ for (const p of stale) {
 }
 console.log(`  已清理测试型号 ${stale.length} 个`);
 await prisma.$disconnect();
+await inst.stop();

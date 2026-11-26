@@ -11,20 +11,16 @@
  * 运行：node scripts/label-shot.mjs
  */
 import { launchBrowser } from './lib/browser.mjs';
+import { checkTarget } from './lib/instance.mjs';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 
 const OUT = path.resolve('.artifacts');
 fs.mkdirSync(OUT, { recursive: true });
 
-function lanIp() {
-  for (const list of Object.values(os.networkInterfaces())) {
-    for (const n of list ?? []) if (n.family === 'IPv4' && !n.internal) return n.address;
-  }
-  return null;
-}
-const BASE = `http://${lanIp() ?? '127.0.0.1'}`;
+// 截图即交付物，必须来自当前前端代码：自建临时实例 + 按需重建 dist/web
+const inst = await checkTarget({ name: 'label-shot', web: true });
+const BASE = inst.base;
 
 const SN = `LBL${Date.now().toString().slice(-8)}`;
 const ROW = `2026-11-24\tHP EliteBook 840 G11\ti7-1365U\tRTX 4050\t16+512\t3800\t${SN}\t张三\t\t\t\t客户预留`;
@@ -123,6 +119,7 @@ await label.screenshot({ path: path.join(OUT, '24-label.png') });
 await page.screenshot({ path: path.join(OUT, '25-label-page.png') });
 
 await browser.close();
+await inst.stop();
 
 console.log(`\n截图：.artifacts/24-label.png（标签特写）、25-label-page.png`);
 if (problems.length) {

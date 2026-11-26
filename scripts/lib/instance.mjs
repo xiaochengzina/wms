@@ -1,0 +1,277 @@
+/**
+ * 自检脚本的临时服务实例 —— 让每个自检都"自带环境"。
+ *
+ * 存在的理由（这一轮被咬了四次，都是同一个根因）：
+ *   - 服务没起 → ECONNREFUSED，整条 npm run check 中断；
+ *   - 服务起着但跑的是**改动前的代码** → 全绿，但测的不是这次改动；
+ *   - 库里没有演示数据 → 14 项断言假失败，看着像代码坏了；
+ *   - 全线 500 时，报告只表现为「覆盖：出库 0 次」。
+ * 也就是说："自检通过"以前并不蕴含"当前这份代码是对的"。这是验证架构的问题，
+ * 补断言治不了，只能把环境收进脚本自己手里。
+ *
+ * 做法照搬 integrity-fuzz 里已经验证过的那套：独立临时库 + 独立端口 + demo seed +
+ * 自起自停。模糊测试本来就是自包含的，现在其它脚本向它看齐。
+ *
+ * 用法：
+ *   const inst = await startTempInstance({ name: 'e2e' });            // 只测接口
+ *   const inst = await startTempInstance({ name: 'ui', web: true });   // 要开浏览器
+ *   ... fetch(inst.base + '/api/...')
+ *   await inst.stop();          // 一定要在 finally 里停，否则留下孤儿 node 进程占着库文件
+ *
+ * `WMS_URL` 仍然优先：想对着一个已在跑的实例复现问题，设它即可跳过自建。
+ */
+import fs from 'node:fs';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn, execFileSync } from 'node:child_process';
+
+const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname).replace(/^\/([A-Za-z]:)/, '$1'), '../..');
+const WEB_DIST = path.join(ROOT, 'dist', 'web');
+
+/** 前端源码里是否有人比已构建的 index.html 更新 —— 是则必须重建，否则 UI 自检测的是旧页面 */
+function webIsStale() {
+  const marker = path.join(WEB_DIST, 'index.html');
+  if (!fs.existsSync(marker)) return { stale: true, newestFile: '' };
+  const builtAt = fs.statSync(marker).mtimeMs;
+  const roots = ['web', 'src/shared', 'vite.config.ts', 'package.json'];
+  let newest = 0;
+  let newestFile = '';
+  const walk = (p) => {
+    let st;
+    try {
+      st = fs.statSync(p);
+    } catch {
+      return;
+    }
+    if (st.isDirectory()) {
+      if (path.basename(p) === 'node_modules' || path.basename(p) === 'dist') return;
+      for (const e of fs.readdirSync(p)) walk(path.join(p, e));
+    } else if (st.mtimeMs > newest) {
+      newest = st.mtimeMs;
+      newestFile = path.relative(ROOT, p);
+    }
+  };
+  for (const r of roots) walk(path.join(ROOT, r));
+  return { stale: newest > builtAt, newestFile, builtAt };
+}
+
+/** 等 TCP 端口可连（服务起 HTTPS listener 是异步的，且失败不退出） */
+async function waitForPort(port, tries = 30) {
+  for (let i = 0; i < tries; i++) {
+    const ok = await new Promise((resolve) => {
+      const s = net.connect(port, '127.0.0.1');
+      s.on('connect', () => {
+        s.destroy();
+        resolve(true);
+      });
+      s.on('error', () => resolve(false));
+      setTimeout(() => {
+        s.destroy();
+        resolve(false);
+      }, 700);
+    });
+    if (ok) return;
+    await new Promise((r) => setTimeout(r, 300));
+  }
+  throw new Error(`HTTPS 端口 ${port} 没有在监听（证书生成失败？）`);
+}
+
+/** 占一个真空闲端口：随机端口会撞（8100+random 撞上用户自己起的服务就是假绿/假红） */
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.on('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const port = srv.address().port;
+      srv.close(() => resolve(port));
+    });
+  });
+}
+
+/**
+ * @param {object} opts
+ * @param {string} opts.name     临时目录前缀，便于出错时认出是谁留下的
+ * @param {boolean} opts.demo    是否灌演示数据（界面类自检必须有数据才有可断言的内容）
+ * @param {boolean} opts.https   需要安全上下文的场景（摄像头 API 只在 https/localhost 下可用）
+ * @param {boolean} opts.web     需要前端资源（会先按需 vite build）
+ * @param {boolean} opts.adoptEnv 把 WMS_DB_FILE/DATABASE_URL 写进父进程 env，让脚本自己的 Prisma 清理段指向临时库
+ */
+export async function startTempInstance({ name = 'tmp', demo = true, https = false, web = false, adoptEnv = true } = {}) {
+  const port = await freePort();
+  // 服务是"HTTP 端口 + 可选 HTTPS 端口"两个 listener（见 src/server/index.ts）。
+  // HTTPS_PORT 默认 443，临时实例不显式指定的话会直接撞用户正在跑的实例，
+  // 而且在 Windows 上以普通权限根本 bind 不上 —— 必须也占一个空闲端口。
+  const httpsPort = https ? await freePort() : null;
+  const tmpDir = path.join(ROOT, '.artifacts', `${name}-${Date.now()}`);
+  fs.mkdirSync(tmpDir, { recursive: true });
+  const dbFile = path.join(tmpDir, `${name}.db`);
+
+  const quiet = process.env.CHECK_VERBOSE !== '1';
+  const env = {
+    ...process.env,
+    WMS_DB_FILE: dbFile,
+    DATABASE_URL: `file:${dbFile.replace(/\\/g, '/')}`,
+    PORT: String(port),
+    HTTPS: https ? '1' : '0',
+    ...(httpsPort ? { HTTPS_PORT: String(httpsPort) } : {}),
+    LOG_LEVEL: quiet ? 'error' : 'info',
+  };
+  // 让父进程自己的 Prisma 清理段也指到同一个库（否则"前面测得再干净，最后几刀砍在默认库上"）
+  if (adoptEnv) {
+    process.env.WMS_DB_FILE = dbFile;
+    process.env.DATABASE_URL = env.DATABASE_URL;
+  }
+
+  const run = (args) =>
+    execFileSync(process.execPath, args, { cwd: ROOT, env, stdio: quiet ? 'pipe' : 'inherit', timeout: 600_000 });
+
+  if (web) {
+    const staleness = webIsStale();
+    if (staleness.stale) {
+      console.log(`  构建前端（${staleness.newestFile || '无已构建产物'} 比 dist/web 新）…`);
+      run([path.join('node_modules', 'vite', 'bin', 'vite.js'), 'build']);
+    }
+  }
+
+  run([path.join('node_modules', 'prisma', 'build', 'index.js'), 'db', 'push', '--skip-generate']);
+  run([path.join('node_modules', 'tsx', 'dist', 'cli.mjs'), 'prisma/seed.ts', ...(demo ? ['--demo'] : [])]);
+
+  const server = spawn(process.execPath, ['--import', 'tsx', 'src/server/index.ts'], {
+    cwd: ROOT,
+    env,
+    stdio: 'ignore',
+    windowsHide: true,
+  });
+
+  let exited = null;
+  server.on('exit', (code) => (exited = code));
+
+  // 自检脚本大量用 process.exit(1) / 顶层 await 抛错来报告失败，那些路径不会走到脚本末尾的
+  // stop()。留着的孤儿进程会占住临时库文件（后续结构变更撞 database is locked），
+  // 所以把回收挂到退出钩子上：谁先结束都收干净，而不是指望调用方记得 finally。
+  const kill = () => {
+    try {
+      server.kill();
+    } catch {
+      /* 已经退了 */
+    }
+    // 抛错路径（比如选择器等不到）不会走到 stop()，目录也得一起收掉，
+    // 否则跑几次自检就攒一堆临时库占着磁盘，而且分不清是哪条命令留下的
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    } catch {
+      /* 句柄还没释放，留着下次清 */
+    }
+  };
+  process.on('exit', kill);
+  for (const sig of ['SIGINT', 'SIGTERM']) {
+    process.on(sig, () => {
+      kill();
+      process.exit(sig === 'SIGINT' ? 130 : 143);
+    });
+  }
+
+  // 就绪探测走 HTTP：自签证书下 fetch 会因 TLS 校验失败，探测不到不代表服务没起
+  const base = `http://127.0.0.1:${port}`;
+  const httpsBase = httpsPort ? `https://127.0.0.1:${httpsPort}` : null;
+  let ready = false;
+  for (let i = 0; i < 60 && !exited; i++) {
+    try {
+      if ((await fetch(`${base}/api/health`)).ok) {
+        ready = true;
+        break;
+      }
+    } catch {
+      /* 还没起来 */
+    }
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  if (!ready) {
+    await stop();
+    throw new Error(`临时实例没能在 30 秒内就绪（端口 ${port}，退出码 ${exited ?? '未知'}）`);
+  }
+
+  // 证书生成失败时服务只记日志不退出，httpsBase 会是个"看起来有其实没监听"的地址 ——
+  // 相机自检会报成"页面打不开"而不是"证书没起来"，所以这里确认端口真的在听
+  if (httpsPort) await waitForPort(httpsPort);
+
+  async function stop() {
+    try {
+      server.kill();
+    } catch {
+      /* 已经退了 */
+    }
+    await new Promise((r) => setTimeout(r, 600));
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    } catch {
+      /* Windows 上偶尔句柄还没释放，留着下次清 */
+    }
+  }
+
+  const lan = lanIp();
+  console.log(
+    `  临时实例：端口 ${port}${httpsPort ? ` / https ${httpsPort}` : ''}，` +
+      `库 ${path.relative(ROOT, dbFile)}${demo ? '（含演示数据）' : ''}`,
+  );
+  return {
+    base,
+    httpsBase,
+    // 摄像头/扫码自检要"非安全上下文"的对照组，只能用局域网 IP 访问（127.0.0.1 本身算安全）
+    lanHttp: lan ? `http://${lan}:${port}` : null,
+    lanHttps: lan && httpsPort ? `https://${lan}:${httpsPort}` : null,
+    port,
+    httpsPort,
+    dbFile,
+    // 给"脚本自己 new PrismaClient 复核数据库"用的连接串：SQLite 在 Windows 上要正斜杠，
+    // 这个转换散在几个脚本里各写一遍过，收在这儿一份
+    dbUrl: `file:${dbFile.replace(/\\/g, '/')}`,
+    tmpDir,
+    webDist: WEB_DIST,
+    // 暴露出去是为了让模糊测试能监听"服务中途崩了"这种失败模式（比一堆 ECONNREFUSED 好读）
+    server,
+    stop,
+  };
+}
+
+/**
+ * 界面类自检的统一入口：默认自建临时实例，设了 WMS_URL 就复用外部实例。
+ *
+ * 保留 WMS_URL 这条后门是有意为之：对着正在跑的实例复现一次线上现象时，
+ * 不希望脚本又另起一个干净库把现象盖掉。
+ */
+export async function checkTarget(opts = {}) {
+  if (process.env.WMS_URL) {
+    const u = new URL(process.env.WMS_URL.replace(/\/+$/, '') + '/');
+    const httpPort = u.port || (u.protocol === 'https:' ? 443 : 80);
+    const lan = lanIp();
+    console.log(`  使用外部实例 ${process.env.WMS_URL}（未自建临时环境）`);
+    return {
+      base: u.origin,
+      httpsBase: u.protocol === 'https:' ? u.origin : `https://127.0.0.1:${opts.https ? 443 : httpPort}`,
+      lanHttp: lan ? `http://${lan}:${httpPort}` : null,
+      lanHttps: lan ? `https://${lan}:${opts.https ? 443 : httpPort}` : null,
+      port: Number(httpPort),
+      httpsPort: opts.https ? 443 : null,
+      dbFile: null,
+      dbUrl: process.env.DATABASE_URL ?? null,
+      webDist: path.join(ROOT, 'dist', 'web'),
+      server: null,
+      external: true,
+      async stop() {},
+    };
+  }
+  const inst = await startTempInstance(opts);
+  return { ...inst, external: false };
+}
+
+/** 局域网 IP：摄像头/扫码类自检要用非 127.0.0.1 的地址才构成真"不安全上下文"对照组 */
+export function lanIp() {
+  for (const list of Object.values(os.networkInterfaces())) {
+    for (const n of list ?? []) {
+      if (n.family === 'IPv4' && !n.internal) return n.address;
+    }
+  }
+  return null;
+}

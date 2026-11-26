@@ -6,8 +6,18 @@
  * 运行：node scripts/e2e-api.mjs
  */
 import { cleanupDbUrl } from './lib/db-url.mjs';
+import { checkTarget } from './lib/instance.mjs';
 
-const BASE = process.env.WMS_URL ?? 'http://127.0.0.1/api';
+/**
+ * 默认**自带环境**：起一个独立临时库 + 独立端口的实例，seed 演示数据，跑完自己收掉。
+ *
+ * 以前这里写死 `WMS_URL ?? 'http://127.0.0.1/api'`，于是"接口回归 181 项全绿"
+ * 并不蕴含"当前这份代码是对的"：服务没起会 ECONNREFUSED；服务起着但跑的是改动前的代码
+ * 会全绿但测的不是这次改动；库里没演示数据会 14 项假失败。这一轮四种都踩过。
+ * 想对着现成实例跑（比如调试部署问题）仍然可以显式给 WMS_URL（只写站点地址，不含 /api）。
+ */
+const inst = await checkTarget({ name: 'e2e' });
+const BASE = `${inst.base}/api`;
 const SN1 = `E2E${Date.now().toString(36).toUpperCase()}A`;
 const SN2 = `E2E${Date.now().toString(36).toUpperCase()}B`;
 /** 专给「退货入库」回归用的机器：入库 → 销售出库 → 退货入库，全程独立不干扰别的用例 */
@@ -1002,3 +1012,8 @@ if (productIds.length > 0 || stocktakeIds.length > 0 || partnerIds.length > 0) {
     await prisma.$disconnect();
   }
 }
+
+// 自己起的实例必须自己收掉：留着会变成占着库文件的孤儿 node 进程，
+// 后续任何结构变更都撞 "database is locked"（这一轮真的撞过一次）。
+// 异常退出路径由 instance.mjs 的 process.on('exit') 兜底，这里是正常路径。
+await inst.stop();

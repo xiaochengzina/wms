@@ -9,22 +9,18 @@
  * 运行：node scripts/scan-bench.mjs
  */
 import { launchBrowser } from './lib/browser.mjs';
+import { checkTarget } from './lib/instance.mjs';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 
-function lanIp() {
-  for (const list of Object.values(os.networkInterfaces())) {
-    for (const n of list ?? []) if (n.family === 'IPv4' && !n.internal) return n.address;
-  }
-  return null;
-}
-const LAN = lanIp();
+// 基准测的是"当前构建出来的 zxing 分包"，所以必须先确保 dist/web 是新的，再去目录里找那个 chunk
+const inst = await checkTarget({ name: 'scan-bench', web: true, demo: false });
 
-const assets = path.join('dist', 'web', 'assets');
+const assets = path.join(inst.webDist, 'assets');
 const chunk = fs.readdirSync(assets).find((f) => /^esm-.*\.js$/.test(f));
 if (!chunk) {
-  console.error('没找到 zxing 分包，先 npm run build');
+  console.error('没找到 zxing 分包（构建产物里没有 @zxing 的 esm chunk？）');
+  await inst.stop();
   process.exit(1);
 }
 console.log(`zxing 分包：/assets/${chunk}\n`);
@@ -32,7 +28,7 @@ console.log(`zxing 分包：/assets/${chunk}\n`);
 const browser = await launchBrowser();
 const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 800, height: 600 } });
 const page = await context.newPage();
-await page.goto(`https://${LAN ?? '127.0.0.1'}`, { waitUntil: 'networkidle' });
+await page.goto(inst.base, { waitUntil: 'networkidle' });
 
 const r = await page.evaluate(async (chunkUrl) => {
   const mod = await import(chunkUrl);
@@ -118,3 +114,4 @@ if (r.a / r.c < 2) {
   console.log('\n⚠️ 提速不足 2 倍');
   process.exitCode = 1;
 }
+await inst.stop();

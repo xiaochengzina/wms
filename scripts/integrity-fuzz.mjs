@@ -18,18 +18,11 @@
  *
  * 运行：node scripts/integrity-fuzz.mjs [操作次数，默认 300] [随机种子]
  */
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-import { spawn } from 'node:child_process';
-import { execFileSync } from 'node:child_process';
 import { PrismaClient } from '@prisma/client';
+import { startTempInstance } from './lib/instance.mjs';
 
-const ROOT = process.cwd();
 const N_OPS = Number(process.argv[2]) || 300;
 const SEED = Number(process.argv[3]) || Math.floor(Math.random() * 1e9);
-const PORT = 8090 + Math.floor(Math.random() * 60);
-const BASE = `http://127.0.0.1:${PORT}`;
 
 // 可复现随机数（mulberry32）
 let seed = SEED >>> 0;
@@ -45,34 +38,16 @@ const chance = (p) => rnd() < p;
 /** 服务端强制挂客户的三种出库原因（与 routes/outbound.ts 的硬编码清单一致） */
 const PARTNER_TYPES = ['SALE', 'LOAN', 'REPAIR'];
 
-console.log(`\n完整性模糊测试：${N_OPS} 次随机操作，种子 ${SEED}，端口 ${PORT}`);
-
-// ---------------------------------------------------------------- 临时环境
-const tmpDir = path.join(ROOT, '.artifacts', `fuzz-${Date.now()}`);
-fs.mkdirSync(tmpDir, { recursive: true });
-const dbFile = path.join(tmpDir, 'fuzz.db');
-const env = {
-  ...process.env,
-  WMS_DB_FILE: dbFile,
-  DATABASE_URL: `file:${dbFile.replace(/\\/g, '/')}`,
-  PORT: String(PORT),
-  HTTPS: '0',
-  LOG_LEVEL: 'error',
-};
-
-// 直接调用本地二进制（node + 包内脚本），避免 npx/.cmd 在 Node 20+ 的 spawn 限制
-const run = (args) =>
-  execFileSync(process.execPath, args, { cwd: ROOT, env, stdio: 'pipe', timeout: 120_000 });
-
-run([path.join('node_modules', 'prisma', 'build', 'index.js'), 'db', 'push', '--skip-generate']);
-run([path.join('node_modules', 'tsx', 'dist', 'cli.mjs'), 'prisma/seed.ts']);
-
-const server = spawn(process.execPath, ['--import', 'tsx', 'src/server/index.ts'], {
-  cwd: ROOT,
-  env,
-  stdio: 'ignore',
-  windowsHide: true,
-});
+/**
+ * 临时环境：独立临时库 + 空闲端口 + 基础 seed（**不灌演示数据**）。
+ *
+ * 这里故意用 demo:false：模糊测试要的是自己造出来的、可复现的随机业务，
+ * 混进一批固定演示单据会让"覆盖：出库 N 次"这类计数失真。
+ * launcher 原本是照这段写的，现在反过来由这段调用它 —— 一份实现，别留第二份。
+ */
+const inst = await startTempInstance({ name: 'fuzz', demo: false });
+const BASE = inst.base;
+console.log(`\n完整性模糊测试：${N_OPS} 次随机操作，种子 ${SEED}，端口 ${inst.port}`);
 
 let cookie = '';
 async function api(p, method = 'GET', body) {
@@ -95,32 +70,11 @@ function assert(name, cond, detail = '') {
 }
 
 let serverExited = false;
-server.on('exit', () => (serverExited = true));
+inst.server.on('exit', () => (serverExited = true));
 
-async function waitReady() {
-  for (let i = 0; i < 60; i++) {
-    if (serverExited) throw new Error('服务进程提前退出');
-    try {
-      const r = await fetch(`${BASE}/api/health`);
-      if (r.ok) return;
-    } catch {}
-    await new Promise((r) => setTimeout(r, 300));
-  }
-  throw new Error('服务 18 秒内没有就绪');
-}
-
-const cleanup = async () => {
-  try {
-    server.kill();
-  } catch {}
-  await new Promise((r) => setTimeout(r, 800));
-  try {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  } catch {}
-};
+const cleanup = inst.stop;
 
 try {
-  await waitReady();
   const login = await api('/api/auth/login', 'POST', { username: 'admin', password: '123456' });
   if (login.status !== 200) throw new Error('登录失败');
 
@@ -322,7 +276,7 @@ try {
   }
 
   // ---------------------------------------------------------------- A–E. 直接查库断言
-  const prisma = new PrismaClient({ datasources: { db: { url: `file:${dbFile.replace(/\\/g, '/')}` } } });
+  const prisma = new PrismaClient({ datasources: { db: { url: inst.dbUrl } } });
 
   const verify = await api('/api/stock/verify');
   assert('A 对账通过', verify.data?.ok === true, JSON.stringify(verify.data?.issues ?? []).slice(0, 200));

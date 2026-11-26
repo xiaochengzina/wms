@@ -8,10 +8,13 @@
  * 运行：node scripts/mobile-check.mjs
  */
 import { launchBrowser } from './lib/browser.mjs';
+import { checkTarget } from './lib/instance.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 
-const BASE = process.env.WMS_URL ?? 'http://127.0.0.1';
+// 同 ui-check：逐页查横向溢出必须跑在当前前端代码上，所以自建临时实例并按需重建 dist/web
+const inst = await checkTarget({ name: 'mobile', web: true });
+const BASE = inst.base;
 const OUT = path.resolve('.artifacts/mobile');
 fs.mkdirSync(OUT, { recursive: true });
 
@@ -220,3 +223,4 @@ if (errors.length) {
 }
 if (!problems.length && !errors.length) console.log('\n手机端布局正常，无溢出、无报错。');
 else process.exitCode = 1;
+await inst.stop();

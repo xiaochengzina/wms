@@ -519,15 +519,19 @@ npm run release -- --green         # 绿色版，约 80MB：零安装，解压�
 ```bash
 npm run check
 # = 类型检查 + Excel解析41项 + 完整性模糊测试（8 条不变量）
-#   + 接口回归181项 + 文档漂移自检
+#   + 接口回归181项 + 文档漂移自检         （约 20 秒）
+
+npm run test:browser   # 上面那五条之外的 7 条界面自检一次跑完   （约 2 分 10 秒）
 ```
 
-两个必须知道的坑（踩过两次以上）：
+**所有自检都不需要你先起服务**（v0.1.3 起）。它们统一走 `scripts/lib/instance.mjs`：
+自己建一个临时数据库、挑一个空闲端口、灌好演示数据、把服务拉起来测，测完自己收掉；
+界面类的还会先看 `dist/web` 是否落后于前端源码，落后就重建——
+不然对着旧页面截图，"全绿"只说明旧页面没问题。要对着现成实例复现问题，显式设
+`WMS_URL=http://127.0.0.1` 即可跳过自建（此时清理段仍然跟着 `WMS_DB_FILE` 走，不会砍到正式库）。
 
-- **`test:api` 要连一个已经在跑的服务**（默认 `http://127.0.0.1/api`），而且依赖库里有在库演示数据
-  （`npm run db:seed:demo`）。服务没起会 `ECONNREFUSED`；缺演示数据会有 14 项假失败——
-  看着像代码坏了，其实只是环境没数据。想隔离跑就用 `WMS_DB_FILE` 起独立实例（不是 `DATABASE_URL`，
-  服务侧会覆盖它），参照 `scripts/integrity-fuzz.mjs`。
+剩下一个必须知道的坑（踩过两次以上）：
+
 - **别把自检管道进 `tail`/`head`**：`npm run check | tail -80` 的退出码是 `tail` 的，失败会看起来像成功。
 
 其余专项自检：
@@ -538,15 +542,16 @@ npm run build       # 构建前端
 npm run typecheck   # 只跑类型检查（tsx 直跑不做检查，这一步不能省）
 npm run test:ui     # 界面自检：真实浏览器走一遍并截图
 npm run test:label  # 标签打印自检：尺寸、条码、是否只出一页
-npm run test:label-pages # 标签分页自检
+npm run test:label-pages # 标签分页自检：勾 N 台 → N 次串行出纸、每张只占一页
 npm run test:label-shot # 标签版式自检：真入库一次，放大截图并核对 8 项内容与尺寸
 npm run test:mobile # 手机端自检：390×844 视口逐页检查横向溢出与报错（覆盖全部 14 页）
-npm run test:camera # 相机自检：https 能出画面、http 有提示
+npm run test:camera # 相机自检：https 下拿到高分辨率轨道、http 有明确提示
+                    #（假摄像头只吐 2×2 的帧，"能不能真认出条码"必须真机验）
 npm run test:qr     # 扫码端到端：12 个二维码喂给假摄像头，验证全部识别（缺测试视频会现生成）
 npm run test:integrity  # 完整性模糊测试（下面详述）
 npm run test:docs   # 接口文档与代码对账（见 AGENTS.md 的硬性规定）
 npm run test:bench  # 扫码识别耗时基准
-node scripts/make-loadtest.mjs && node scripts/load-bench.mjs  # 万级规模压测
+node scripts/make-loadtest.mjs && node scripts/load-bench.mjs  # 万级规模压测（需要独立大库，仍不自带环境）
 ```
 
 ### 可靠性设计（v0.1.0 起）

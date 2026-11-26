@@ -7,8 +7,8 @@
  * 运行：node scripts/qr-scan-check.mjs
  */
 import { launchBrowser } from './lib/browser.mjs';
+import { checkTarget } from './lib/instance.mjs';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 
@@ -26,13 +26,8 @@ if (!fs.existsSync(VIDEO)) {
   }
 }
 
-function lanIp() {
-  for (const list of Object.values(os.networkInterfaces())) {
-    for (const n of list ?? []) if (n.family === 'IPv4' && !n.internal) return n.address;
-  }
-  return null;
-}
-const LAN = lanIp();
+// 相机链路要 https（安全上下文），且被测的必须是当前前端代码 —— 自建临时实例并按需重建 dist/web
+const inst = await checkTarget({ name: 'qr', web: true, https: true });
 const EXPECTED = 12;
 
 const browser = await launchBrowser({
@@ -53,7 +48,7 @@ const page = await context.newPage();
 const errors = [];
 page.on('pageerror', (e) => errors.push(e.message));
 
-await page.goto(`https://${LAN ?? '127.0.0.1'}`, { waitUntil: 'networkidle' });
+await page.goto(inst.lanHttps ?? inst.httpsBase, { waitUntil: 'networkidle' });
 await page.getByPlaceholder('用户名').fill('admin');
 await page.getByPlaceholder('密码').fill('123456');
 await page.getByRole('button', { name: /登\s*录/ }).click();
@@ -97,6 +92,7 @@ if (inTextarea < EXPECTED) problems.push(`扫码框只填入了 ${inTextarea} �
 if (errors.length) problems.push(`页面报错：${errors[0]}`);
 
 await browser.close();
+await inst.stop();
 
 if (problems.length) {
   console.log('\n失败：');
