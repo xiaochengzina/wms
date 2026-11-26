@@ -142,7 +142,11 @@ body {
   font-variant-numeric: tabular-nums;
 }
 .wms-sn {
-  font-family: 'JetBrains Mono', 'Cascadia Mono', Consolas, 'Courier New', monospace;
+  /* 序列号/单据号用等线：Courier New 太细像打字机，等线干净利落，且「0」中间没有墨点
+     （Consolas / Cascadia Mono / JetBrains Mono 的零都带点，实测字形中心墨点 48~49，不能用）。
+     配合 tabular-nums 让数字位宽一致，SN 列上下仍然对齐。 */
+  font-family: 'DengXian', '等线', 'Segoe UI', 'Microsoft YaHei', sans-serif;
+  font-variant-numeric: tabular-nums;
   font-size: 13px;
   letter-spacing: 0.2px;
 }

@@ -19,7 +19,7 @@ export function OrderStatusTag({ status }: { status?: string | null }) {
   return <Tag color={meta?.color}>{meta?.label ?? status}</Tag>;
 }
 
-/** 序列号：等宽字体，扫码场景一眼可辨 */
+/** 序列号：等线 + tabular-nums（数字位宽一致，零不带墨点，扫码场景一眼可辨） */
 export function SnText({ value }: { value?: string | null }) {
   if (!value) return <EmptyCell />;
   return (
