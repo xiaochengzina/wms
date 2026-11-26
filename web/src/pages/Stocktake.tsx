@@ -39,6 +39,7 @@ import PageContainer from '../ui/PageContainer';
 import { EmptyCell, SnText, StatCard } from '../ui/Bits';
 import { PAGINATION } from '@shared/constants';
 import type { Options, Paged } from '../types';
+import { stockKey } from '../queryKeys';
 
 /* ------------------------------------------------------------------ 类型 */
 
@@ -139,7 +140,7 @@ export default function Stocktake() {
   /* ------------------------------------------------ 数据查询 */
 
   const listQuery = useQuery({
-    queryKey: ['stocktakes', { page, pageSize, status: statusFilter }],
+    queryKey: stockKey('stocktakes', { page, pageSize, status: statusFilter }),
     queryFn: () =>
       api
         .get<Paged<StocktakeRow>>('/stocktakes', {
@@ -154,7 +155,7 @@ export default function Stocktake() {
   });
 
   const optionsQuery = useQuery({
-    queryKey: ['options'],
+    queryKey: stockKey('options'),
     queryFn: () =>
       api
         .get<Options>('/options')
@@ -165,7 +166,7 @@ export default function Stocktake() {
   });
 
   const detailQuery = useQuery({
-    queryKey: ['stocktake', detailId],
+    queryKey: stockKey('stocktake', detailId),
     queryFn: () =>
       api
         .get<StocktakeDetail>(`/stocktakes/${detailId}`)
@@ -177,8 +178,8 @@ export default function Stocktake() {
   });
 
   const refreshAll = (id?: string | null) => {
-    qc.invalidateQueries({ queryKey: ['stocktakes'] });
-    if (id) qc.invalidateQueries({ queryKey: ['stocktake', id] });
+    qc.invalidateQueries({ queryKey: stockKey('stocktakes') });
+    if (id) qc.invalidateQueries({ queryKey: stockKey('stocktake', id) });
   };
 
   /**

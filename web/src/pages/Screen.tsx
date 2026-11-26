@@ -43,6 +43,7 @@ import { heatColor, heatRange, HEAT_LEGEND } from '../utils';
 import { specLine } from '@shared/spec';
 import PageContainer from '../ui/PageContainer';
 import { EmptyCell, Money, SnText } from '../ui/Bits';
+import { stockKey } from '../queryKeys';
 
 interface ActiveLoc {
   id: string;
@@ -288,13 +289,13 @@ export default function Screen() {
   const [activeLoc, setActiveLoc] = useState<ActiveLoc | null>(null);
 
   const { data, dataUpdatedAt, isFetching, isError, error, refetch } = useQuery({
-    queryKey: ['screen'],
+    queryKey: stockKey('screen'),
     queryFn: () => api.get<ScreenData>('/stock/screen'),
     refetchInterval: 30_000,
   });
 
   const locSerials = useQuery({
-    queryKey: ['screen-location-serials', activeLoc?.id],
+    queryKey: stockKey('screen-location-serials', activeLoc?.id),
     queryFn: () =>
       api.get<{ items: SerialItem[]; total: number }>('/stock/serials', {
         locationId: activeLoc!.id,
@@ -304,7 +305,7 @@ export default function Screen() {
   });
 
   const recent = useQuery({
-    queryKey: ['screen-recent'],
+    queryKey: stockKey('screen-recent'),
     queryFn: () => api.get<{ items: LedgerRow[] }>('/stock/ledger', { pageSize: 8 }),
     refetchInterval: 30_000,
   });

@@ -299,6 +299,32 @@ await step('location-move', async () => {
   await page.getByText(/已把 1 台移到/).first().waitFor({ timeout: 10000 });
   await page.waitForTimeout(900);
   await shot('12b-location-moved');
+
+  // 断言"界面真的刷新了"，而不是只截一张图。
+  // 移位后卡片上的台数必须等于服务端真值 —— 这个查询的 staleTime 是 10 秒（web/src/main.tsx），
+  // 所以现在看到的数字只可能来自 refreshStockViews() 触发的那次重取。
+  // 历史上"漏一条 invalidate"的表现就是界面停在旧数字上、且不报错（refresh.ts 改成按
+  // ['stock'] 前缀整体失效之后，破掉约定的方式是绕过 stockKey 写字面量数组）。
+  const truth = await page.evaluate(async () => {
+    const sc = await (await fetch('/api/stock/screen')).json();
+    return Object.fromEntries((sc.locations ?? []).map((l) => [l.code, l.qty]));
+  });
+  const stale = [];
+  for (const el of await page.locator('[role="button"][aria-label^="库位 "]').all()) {
+    const label = (await el.getAttribute('aria-label')) ?? '';
+    // aria-label 形如：库位 A-01-01 A区 1号架 1层，5 台
+    const m = label.match(/^库位 (\S+) .*?(\d+)\s*台$/);
+    const code = m?.[1];
+    const shown = Number(m?.[2] ?? NaN);
+    if (!code || Number.isNaN(shown)) {
+      stale.push(`aria-label 读不出台数：${label}`);
+      continue;
+    }
+    if (truth[code] === undefined) continue;
+    if (truth[code] !== shown) stale.push(`${code} 界面 ${shown} 台 / 接口 ${truth[code]} 台`);
+  }
+  if (stale.length) errors.push(`[location-move] 移位后界面台数没跟上接口：${stale.slice(0, 4).join(' ; ')}`);
+  else console.log(`     台数已刷新（${Object.keys(truth).length} 个库位逐个核对）`);
 });
 
 // 只截图模式：打开空库位的删除确认框（不提交）

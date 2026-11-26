@@ -17,6 +17,7 @@ import type { Order, Paged } from '../types';
 import PageContainer from '../ui/PageContainer';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { EmptyCell, Money, OrderStatusTag, SnText } from '../ui/Bits';
+import { stockKey } from '../queryKeys';
 
 /** 后端导出接口的条数上限（超过只给最近的一部分） */
 const EXPORT_MAX = 20000;
@@ -212,7 +213,7 @@ function OrderDrawer({ row, onClose }: { row: FlowRow; onClose: () => void }) {
   const isMobile = useIsMobile();
 
   const { data, isLoading } = useQuery({
-    queryKey: ['history-order', row.direction, row.id],
+    queryKey: stockKey('history-order', row.direction, row.id),
     queryFn: () => api.get<Order>(`/${isIn ? 'inbound' : 'outbound'}/${row.id}`),
   });
 
@@ -311,7 +312,7 @@ function FlowTab() {
   const params = useMemo(() => ({ page, pageSize, ...baseQuery }), [page, pageSize, baseQuery]);
 
   const { data, isLoading, isFetching } = useQuery({
-    queryKey: ['history', params],
+    queryKey: stockKey('history', params),
     queryFn: () =>
       api
         .get<Paged<FlowRow>>('/history', params)
@@ -657,7 +658,7 @@ function MoveTab() {
   const params = useMemo(() => ({ page, pageSize, ...baseQuery }), [page, pageSize, baseQuery]);
 
   const { data, isLoading, isFetching } = useQuery({
-    queryKey: ['history-moves', params],
+    queryKey: stockKey('history-moves', params),
     queryFn: () =>
       api
         .get<Paged<MoveRow>>('/history/moves', params)

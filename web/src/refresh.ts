@@ -1,34 +1,18 @@
 import type { QueryClient } from '@tanstack/react-query';
+import { STOCK_ROOT } from './queryKeys';
 
 /**
- * 动过库存之后必须一起刷新的视图。
+ * 动过库存的写操作成功之后调这一个函数。
  *
- * 原来每个页面各写各的 invalidateQueries，已经漏过三次：借出后「待还清单」看不到那条、
- * 刚入库的机器在「库位查询」里查不到、移位后「库位移动记录」不更新。
- * 漏掉的那一条不会报错，只会让人以为数据丢了 —— 所以把清单收在一处，加页面时只改这里。
+ * 它只按前缀失效（见 `web/src/queryKeys.ts` 的约定）：所有库存派生视图的 queryKey
+ * 都以 `stockKey(...)` 起头，所以第一条数据回来后整个域一起重取。
  *
- * 不含 'system'/'users'/'health' 这类与库存无关的域，避免每次入库都去重拉审计和备份列表。
+ * 原来这里维护一份 17 条的字符串清单，逐条 invalidate —— 那个设计把"新页面会不会跟着刷新"
+ * 变成了一个人会忘的细节，而且漏掉不报错，只让人以为数据丢了（历史上真漏过三次）。
+ * 现在加页面**不需要在这里登记任何东西**：只要 queryKey 用 `stockKey()` 起头就自动覆盖。
+ *
+ * 不含 users / partners / system / health 这些与库存无关的域，避免每次入库都去重拉审计和备份列表。
  */
-const STOCK_VIEWS = [
-  'screen',
-  'screen-location-serials',
-  'screen-recent',
-  'query-serials',
-  'loc-machines',
-  'locations-move-by-sn',
-  'warehouses',
-  'warehouse-locations',
-  'loans',
-  'outbound',
-  'inbound-drafts',
-  'history',
-  'history-moves',
-  'model-stats',
-  'stocktakes',
-  'options',
-  'sn-check',
-];
-
 export function refreshStockViews(qc: QueryClient): void {
-  for (const key of STOCK_VIEWS) qc.invalidateQueries({ queryKey: [key] });
+  qc.invalidateQueries({ queryKey: [STOCK_ROOT] });
 }

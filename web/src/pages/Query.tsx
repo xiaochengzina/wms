@@ -8,6 +8,7 @@ import { SERIAL_STATUS } from '@shared/constants';
 import { BRAND } from '../theme';
 import PageContainer from '../ui/PageContainer';
 import { EmptyCell, Money, SerialStatusTag, SnText } from '../ui/Bits';
+import { stockKey } from '../queryKeys';
 
 interface Filters {
   sn?: string;
@@ -52,7 +53,7 @@ export default function Query() {
   }, [filters, page, pageSize]);
 
   const { data, isLoading, isFetching } = useQuery({
-    queryKey: ['query-serials', params],
+    queryKey: stockKey('query-serials', params),
     queryFn: () =>
       api
         .get<Paged<SerialItem>>('/stock/serials', params)

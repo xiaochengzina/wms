@@ -442,7 +442,8 @@ D:\WMS
 │   │                         Users / Customers / Settings / Login
 │   ├── api.ts                唯一出网络的封装
 │   ├── auth.tsx              useAuth() → { user, can, ... }
-│   ├── refresh.ts            动过库存后要刷新哪些视图（收在一处）
+│   ├── queryKeys.ts          库存派生视图的 queryKey 前缀约定（stockKey）
+│   ├── refresh.ts            动过库存后刷新哪些视图（按前缀整体失效，加页面不用登记）
 │   ├── label.ts              标签尺寸与版式（换纸改这里）
 │   ├── labelPrint.tsx        全局标签打印队列（顶栏补打与批量补打共用）
 │   ├── components\           CameraScanner / SerialLabel / LabelReprintButton
@@ -519,7 +520,7 @@ npm run release -- --green         # 绿色版，约 80MB：零安装，解压�
 ```bash
 npm run check
 # = 类型检查 + Excel解析41项 + 完整性模糊测试（8 条不变量）
-#   + 接口回归192项 + 文档漂移自检         （约 20 秒）
+#   + 接口回归192项 + queryKey约定5项 + 文档漂移自检         （约 20 秒）
 
 npm run test:browser   # 上面那五条之外的 7 条界面自检一次跑完   （约 2 分 10 秒）
 ```

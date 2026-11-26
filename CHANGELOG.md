@@ -444,6 +444,31 @@
   该单全部流水与 `bookedAt` 同一时刻、当天作业 `bookedAt ≈ confirmedAt`（没退化成 00:00）、
   **撤销不产生"今天"的流水**（冲销腿复用原时刻）。
 
+### 架构调整第五批：刷新改成 queryKey 前缀约定，"忘登记"从根上做不出来
+
+`web/src/refresh.ts` 原来维护一份 17 条的视图清单，`refreshStockViews()` 逐条 invalidate。
+那个设计把"新页面会不会跟着刷新"交给人的记性 —— 历史上已经漏过三次（借出后待还清单看不到那条、
+刚入库的机器在库位查询里查不到、移位后库位移动记录不动），**而漏掉不会报错**，
+只会让人以为数据丢了。补断言治不了这类问题，只能让正确的做法成为唯一可行的做法。
+
+- 新增 `web/src/queryKeys.ts`：库存派生视图的 key 一律 `stockKey('视图名', 参数)` → `['stock', '视图名', …]`。
+  `refreshStockViews()` 因此只剩一行 `invalidateQueries({ queryKey: [STOCK_ROOT] })`，
+  **加页面不需要再去任何地方登记**。文件里的 `STOCK_VIEWS` 降级成给人看的目录（漏了也不会不刷新），
+  这是它和原清单的本质区别。
+- 30 处调用点改写（10 个页面 + `refresh.ts`）；与库存无关的域（`system`/`users`/`partners`/
+  `health`/`label-reprint`）保留自己的字面量前缀，避免每次入库都去重拉审计和备份列表。
+- 新增 `npm run test:querykey`（已并入 `npm run check`，5 项）拦住约定的三种破法：
+  库存派生视图写字面量数组、来历不明的新前缀（逼人显式表态它是不是库存派生）、
+  `STOCK_VIEWS` 里留过期条目。思路同 `test:docs`：靠机械校验，不靠自觉。
+- **`test:ui` 补上真正能失败的断言**：`screen-after` / `12b-location-moved` 这两步原来只截图不判定，
+  所以"刷新没发生"这种失效模式在界面上完全看不出来。现在移位之后逐个核对 12 个库位卡片
+  （`aria-label` 里的台数）与 `/api/stock/screen` 的真值。查询的 `staleTime` 是 10 秒，
+  所以看到的数字只可能来自那次 invalidate —— **把 `refreshStockViews()` 临时改成空函数，
+  这条断言立刻红**（`A-01-01 界面 4 台 / 接口 3 台`），改回来即绿。
+- `stockKey()` 的参数类型放宽到 `unknown[]`：视图参数有对象（分页筛选）、有数组（一批 SN）、
+  也有 null（还没选中库位时的明细查询）。收窄成 `string|number` 只会逼人绕回字面量数组，
+  正是这个文件要消灭的写法。
+
 ### 已知缺口（本轮之后仍然存在的）
 
 到这里，四路审查列出的问题只剩这些：

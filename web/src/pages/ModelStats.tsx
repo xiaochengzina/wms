@@ -28,6 +28,7 @@ import { BRAND } from '../theme';
 import { useIsMobile } from '../hooks/useIsMobile';
 import PageContainer from '../ui/PageContainer';
 import { EmptyCell, Money, StatCard } from '../ui/Bits';
+import { stockKey } from '../queryKeys';
 
 /** 一行细分配置（与后端 ModelGroup 对应，types.ts 未收录，页面内声明） */
 interface ModelGroup {
@@ -86,7 +87,7 @@ export default function ModelStats() {
   );
 
   const { data, isLoading, isFetching, refetch } = useQuery({
-    queryKey: ['model-stats', params],
+    queryKey: stockKey('model-stats', params),
     queryFn: () =>
       api
         .get<StatsResp>('/stock/model-stats', params)
@@ -97,7 +98,7 @@ export default function ModelStats() {
   });
 
   const options = useQuery({
-    queryKey: ['options'],
+    queryKey: stockKey('options'),
     queryFn: () => api.get<Options>('/options').catch((err) => { message.error((err as Error).message); throw err; }),
     retry: 0,
   });

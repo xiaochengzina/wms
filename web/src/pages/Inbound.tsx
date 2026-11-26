@@ -26,6 +26,7 @@ import PageContainer from '../ui/PageContainer';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { EmptyCell, Money, SerialStatusTag, SnText } from '../ui/Bits';
 import type { Options, Order, Paged, ScreenData } from '../types';
+import { stockKey } from '../queryKeys';
 
 /** POST /inbound/quick 的返回（costYuan / inboundAt / handler 为前端补齐，仅用于打标签） */
 interface QuickResult {
@@ -97,13 +98,13 @@ export default function Inbound() {
 
   // ---------------------------------------------------------------- 数据
   const options = useQuery({
-    queryKey: ['options'],
+    queryKey: stockKey('options'),
     // 下拉数据取不到时必须说一声：否则仓库/库位下拉是空的，操作员只会觉得"系统没反应"
     queryFn: () => api.get<Options>('/options').catch((err) => { message.error((err as Error).message); throw err; }),
     retry: 0,
   });
   const screen = useQuery({
-    queryKey: ['screen'],
+    queryKey: stockKey('screen'),
     queryFn: () => api.get<ScreenData>('/stock/screen'),
     refetchInterval: 30_000,
   });
@@ -125,7 +126,7 @@ export default function Inbound() {
   // 手输 / 扫码的 SN 实时查重（≥4 位才查，避免每个按键打一次接口）
   const snValue = Form.useWatch('sn', form) as string | undefined;
   const dupCheck = useQuery({
-    queryKey: ['sn-check', snValue],
+    queryKey: stockKey('sn-check', snValue),
     queryFn: () => api.post<{ items: ResolveItem[] }>('/stock/resolve', { sns: [String(snValue).trim().toUpperCase()] }),
     enabled: !!snValue && String(snValue).trim().length >= 4,
     staleTime: 5_000,
@@ -134,7 +135,7 @@ export default function Inbound() {
 
   // 草稿入库单（借出归还等流程留下），可确认 / 作废
   const drafts = useQuery({
-    queryKey: ['inbound-drafts'],
+    queryKey: stockKey('inbound-drafts'),
     queryFn: () => api.get<Paged<Order>>('/inbound', { status: 'DRAFT', page: 1, pageSize: 20 }),
     refetchInterval: 60_000,
   });

@@ -48,6 +48,7 @@ import PageContainer from '../ui/PageContainer';
 import { EmptyCell, Money, SerialStatusTag, SnText, StatCard } from '../ui/Bits';
 import { useLabelPrint, labelOfSerial } from '../labelPrint';
 import { LABEL } from '../label';
+import { stockKey } from '../queryKeys';
 
 interface LocFormValues {
   code: string;
@@ -104,7 +105,7 @@ function WarehouseLocations({
   const { message } = AntApp.useApp();
 
   const { data, isLoading } = useQuery({
-    queryKey: ['warehouse-locations', warehouse.id],
+    queryKey: stockKey('warehouse-locations', warehouse.id),
     queryFn: () =>
       api
         .get<Location[]>(`/warehouses/${warehouse.id}/locations`)
@@ -219,7 +220,7 @@ export default function Locations() {
   /* ---------------- 数据 ---------------- */
 
   const screen = useQuery({
-    queryKey: ['screen'],
+    queryKey: stockKey('screen'),
     queryFn: () =>
       api.get<ScreenData>('/stock/screen').catch((err) => {
         message.error((err as ApiError).message);
@@ -229,7 +230,7 @@ export default function Locations() {
   });
 
   const warehouses = useQuery({
-    queryKey: ['warehouses'],
+    queryKey: stockKey('warehouses'),
     queryFn: () =>
       api.get<Warehouse[]>('/warehouses').catch((err) => {
         message.error((err as ApiError).message);
@@ -269,7 +270,7 @@ export default function Locations() {
   }, [activeId]);
 
   const machines = useQuery({
-    queryKey: ['loc-machines', activeId],
+    queryKey: stockKey('loc-machines', activeId),
     queryFn: () =>
       api
         .get<Paged<SerialItem>>('/stock/serials', { locationId: activeId, pageSize: 300 })
@@ -862,7 +863,7 @@ export default function Locations() {
 
   const snList = useMemo(() => parseSn(snText), [snText]);
   const snResolve = useQuery({
-    queryKey: ['locations-move-by-sn', snList],
+    queryKey: stockKey('locations-move-by-sn', snList),
     queryFn: () => api.post<{ items: (SerialItem & { found: boolean })[] }>('/stock/resolve', { sns: snList }),
     enabled: snMoveOpen && snList.length > 0,
     staleTime: 5_000,

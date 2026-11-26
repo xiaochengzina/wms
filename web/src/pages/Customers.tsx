@@ -22,6 +22,7 @@ import type { Partner } from '../types';
 import { useAuth } from '../auth';
 import PageContainer from '../ui/PageContainer';
 import { EmptyCell } from '../ui/Bits';
+import { stockKey } from '../queryKeys';
 
 interface FilterValues {
   q?: string;
@@ -89,7 +90,7 @@ export default function Customers() {
       form.resetFields();
       qc.invalidateQueries({ queryKey: ['partners'] });
       // 出库页的客户下拉吃的是 /options，新建完要让它一起失效，否则得刷新整页
-      qc.invalidateQueries({ queryKey: ['options'] });
+      qc.invalidateQueries({ queryKey: stockKey('options') });
     },
     onError: (err) => message.error((err as ApiError).message),
   });
@@ -99,7 +100,7 @@ export default function Customers() {
     onSuccess: (_d, v) => {
       message.success(v.active ? `已启用「${v.name}」` : `已停用「${v.name}」，历史单据不受影响，但出库时不再能选它`);
       qc.invalidateQueries({ queryKey: ['partners'] });
-      qc.invalidateQueries({ queryKey: ['options'] });
+      qc.invalidateQueries({ queryKey: stockKey('options') });
     },
     onError: (err) => message.error((err as ApiError).message),
   });

@@ -19,7 +19,7 @@
     "typecheck": "tsc --noEmit",
     "test:parser": "tsx scripts/parser-check.ts",
     "test:integrity": "node scripts/integrity-fuzz.mjs",
-    "check": "npm run typecheck && npm run test:parser && npm run test:integrity && npm run test:api && npm run test:docs",
+    "check": "npm run typecheck && npm run test:parser && npm run test:integrity && npm run test:api && npm run test:querykey && npm run test:docs",
     "test:api": "node scripts/e2e-api.mjs",
     "test:docs": "node scripts/docs-drift-check.mjs",
     "test:ui": "node scripts/ui-check.mjs",
@@ -49,7 +49,8 @@
     "xlsx:to-json": "python scripts/xlsx-to-json.py",
     "test:load": "node scripts/make-loadtest.mjs && node scripts/load-bench.mjs",
     "test:qr:fixture": "node scripts/make-qr-video.mjs",
-    "test:browser": "npm run test:ui && npm run test:mobile && npm run test:label && npm run test:label-pages && npm run test:label-shot && npm run test:camera && npm run test:qr"
+    "test:browser": "npm run test:ui && npm run test:mobile && npm run test:label && npm run test:label-pages && npm run test:label-shot && npm run test:camera && npm run test:qr",
+    "test:querykey": "node scripts/querykey-check.mjs"
   },
   "dependencies": {
     "@ant-design/icons": "^6.3.4",

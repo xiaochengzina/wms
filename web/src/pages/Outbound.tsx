@@ -32,6 +32,7 @@ import { useIsMobile } from '../hooks/useIsMobile';
 import CameraScanner from '../components/CameraScanner';
 import PageContainer from '../ui/PageContainer';
 import { EmptyCell, Money, SerialStatusTag, SnText } from '../ui/Bits';
+import { stockKey } from '../queryKeys';
 
 /** /stock/resolve 的单条结果：找到则带完整序列号档案，找不到只有 sn */
 type ResolvedHit = SerialItem & { found: true };
@@ -99,7 +100,7 @@ export default function Outbound() {
 
   /** 往来单位下拉：出库 / 借出要挂客户，只列客户类单位 */
   const options = useQuery({
-    queryKey: ['options'],
+    queryKey: stockKey('options'),
     queryFn: () => api.get<Options>('/options'),
     enabled: needPartner,
     staleTime: 60_000,
@@ -114,7 +115,7 @@ export default function Outbound() {
   const partnerName = partnerOptions.find((p) => p.value === partnerId)?.label;
 
   const resolve = useQuery({
-    queryKey: ['outbound', 'resolve', sns],
+    queryKey: stockKey('outbound', 'resolve', sns),
     queryFn: () => api.post<{ items: Resolved[] }>('/stock/resolve', { sns }),
     enabled: sns.length > 0 && !tooMany,
     staleTime: 0,

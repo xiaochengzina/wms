@@ -49,6 +49,7 @@ import { INBOUND_TYPES, OUTBOUND_TYPES, PAGINATION, RETURN_INBOUND_TYPE, SERIAL_
 import { useIsMobile } from '../hooks/useIsMobile';
 import PageContainer from '../ui/PageContainer';
 import { EmptyCell, Money, SnText, StatCard } from '../ui/Bits';
+import { stockKey } from '../queryKeys';
 
 type LoanKind = 'LOAN' | 'REPAIR';
 
@@ -193,7 +194,7 @@ export default function Loans() {
   );
 
   const { data, isLoading, isFetching, refetch } = useQuery({
-    queryKey: ['loans', params],
+    queryKey: stockKey('loans', params),
     queryFn: () =>
       api
         .get<LoanResp>('/loans', params)
@@ -207,7 +208,7 @@ export default function Loans() {
   const canExtend = can('outbound:write');
 
   const screen = useQuery({
-    queryKey: ['screen'],
+    queryKey: stockKey('screen'),
     queryFn: () => api.get<ScreenData>('/stock/screen'),
     staleTime: 30_000,
     enabled: canReturn,
@@ -263,7 +264,7 @@ export default function Loans() {
   const openReturn = (row: LoanRow) => {
     setReturning(row);
     // 库位存量要新鲜，打开时顺带刷一次大屏数据
-    qc.invalidateQueries({ queryKey: ['screen'] });
+    qc.invalidateQueries({ queryKey: stockKey('screen') });
   };
 
   const openExtend = (row: LoanRow) => setExtending(row);

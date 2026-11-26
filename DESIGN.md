@@ -25,7 +25,8 @@
 | `web/src/components/CameraScanner.tsx` | 相机扫码（`<CameraScanner open onClose onDetect title? />`） |
 | `web/src/components/SerialLabel.tsx` | 单张标签的渲染，`PrintLabel` 与 `LabelData` 都在这里；`label.ts` 只放尺寸与版式开关，`print.css` 管 `@page`。**保持原样** |
 | `web/src/labelPrint.tsx` | 全局打印队列（`LabelPrintProvider`、`labelOfSerial`），顶栏补打与库位批量补打共用同一个引擎 |
-| `web/src/refresh.ts` | `refreshStockViews(qc)` —— 动过库存的写操作成功后必须调它，不要在页面里各写各的 `invalidateQueries` |
+| `web/src/queryKeys.ts` | `stockKey(...)` —— **库存派生视图的 queryKey 必须用它起头**；`STOCK_VIEWS` 只是给人看的目录，不再参与刷新逻辑 |
+| `web/src/refresh.ts` | `refreshStockViews(qc)` —— 动过库存的写操作成功后必须调它，不要在页面里各写各的 `invalidateQueries`。它只失效 `['stock']` 前缀，所以**新页面不需要在这里登记任何东西**，只要 key 用了 `stockKey()` 就自动被覆盖 |
 | `web/src/hooks/useIsMobile.ts` | 移动端判断 |
 
 ## 页面结构规范
@@ -61,8 +62,14 @@
 
 ## 数据与交互规范
 
-- 查询一律 `useQuery({ queryKey: ['<域>', 参数对象], queryFn })`；写操作 `useMutation`，
-  成功后 `queryClient.invalidateQueries({ queryKey: ['<域>'] })` + `message.success(...)`。
+- 查询一律 `useQuery({ queryKey, queryFn })`。**与库存派生有关的 key 必须写成
+  `stockKey('视图名', 参数)`**（`web/src/queryKeys.ts`），不要写字面量数组 `queryKey: ['screen']` ——
+  那样它就落在 `['stock']` 前缀之外，入库/出库之后不会刷新，而且**不报错，只让人以为数据丢了**。
+  `npm run check` 里的 `test:querykey` 会拦这种写法。
+  确实与库存无关的域（`system`/`users`/`partners`/`health`）保持自己的字面量前缀，
+  并加进 `scripts/querykey-check.mjs` 的 `NON_STOCK_DOMAINS`，免得每次入库都去重拉审计和备份列表。
+- 写操作 `useMutation`，成功后 `refreshStockViews(queryClient)` + `message.success(...)`；
+  非库存的域才自己 `invalidateQueries({ queryKey: ['<域>'] })`。
 - 反馈只允许 `App.useApp()` 拿到的 `message` / `modal` / `notification`，
   **禁止 import antd 静态 `message.*` / `Modal.confirm`**（v6 不吃全局 context）。
 - 错误处理：`catch (err) { message.error((err as ApiError).message) }`，不得吞掉。
@@ -107,5 +114,6 @@
    **类型检查和测试证明的是代码正确，不是界面正确**。
 4. 手机端也要看：`npm run test:mobile`（390×844 逐页查横向溢出）。
 5. 不得改上面「固定基建」清单里的文件；确实缺件就在自己页面文件内解决，并把缺口记进 CHANGELOG。
-6. 新增页面要同时改三处：`web/src/pages/` 建文件 → `App.tsx` 的 `PAGES` → `AppShell.tsx` 的 `NAV`（带 `perm`），
-   刷新域加进 `web/src/refresh.ts`。
+6. 新增页面要同时改三处：`web/src/pages/` 建文件 → `App.tsx` 的 `PAGES` → `AppShell.tsx` 的 `NAV`（带 `perm`）。
+   **刷新不用登记**：queryKey 用 `stockKey()` 起头就自动被 `refreshStockViews()` 覆盖
+   （以前还要往 `refresh.ts` 的清单里补一行，忘了就静默不刷新）。

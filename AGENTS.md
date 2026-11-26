@@ -81,12 +81,15 @@ npm run db:migrate     # 已经包含 generate，见下
 - 反馈只用 `App.useApp()` 拿到的 `message`/`modal`，**不要** import antd 静态方法（v6 不吃全局 context）。
 - 页面内不写魔法色值，走 `theme.useToken()` 或从 `../theme` 引 `BRAND`/`CHART_COLORS`。
 - 动过库存的写操作成功后调 `refreshStockViews(queryClient)`（[web/src/refresh.ts](web/src/refresh.ts)）——不要在页面里各写各的 `invalidateQueries`，漏掉一条不会报错，只会让人以为数据丢了。
+- 库存派生视图的 queryKey 一律用 `stockKey('视图名', 参数)`（[web/src/queryKeys.ts](web/src/queryKeys.ts)）起头，**不要写 `queryKey: ['视图名']` 字面量**。
+  刷新是按 `['stock']` 前缀整体失效，所以新页面用对了写法就自动被覆盖、不需要登记；用字面量数组就会落在前缀之外，又是一个"不报错、只让人以为数据丢了"的坑。
+  这条有机械校验：`npm run test:querykey`（已并入 `npm run check`）。
 - 认机的表格必须有「配置」列，拼法只用 `src/shared/spec.ts` 的 `specLine()`。
 
 ## 四、自检命令
 
 ```bash
-npm run check          # 类型检查 + 解析 41 项 + 完整性模糊测试 + 接口回归 192 项 + 文档漂移（约 20 秒）
+npm run check          # 类型检查 + 解析 41 项 + 完整性模糊测试 + 接口回归 192 项 + queryKey 约定 5 项 + 文档漂移（约 20 秒）
 npm run test:browser   # 7 条界面自检：桌面全流程 / 手机端 14 页 / 标签 3 条 / 相机 / 二维码（约 2 分 10 秒）
 npm run test:ui        # 单独跑某一条：桌面端全流程 + 截图
 npm run test:mobile    # 390×844 逐页查横向溢出（覆盖全部 14 页）
