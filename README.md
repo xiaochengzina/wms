@@ -465,12 +465,12 @@ npm run release -- --green         # 绿色版，约 100MB：零安装，解压�
 
 绿色版里另附 **`重置数据.bat`**：一键把数据库恢复成刚装好的样子（会先把当前库另存为 `wms.db.bak`）。
 
-包内都附带《安装说明.txt》；发版流程：改 `package.json` 的 `version` → `npm run release -- --green` → `git tag v0.1.2 && git push --tags` → 把 zip 传到 Gitee 的「发行版」里。
+包内都附带《安装说明.txt》。
 
 发版流程：
 
 1. 改 `package.json` 的 `version`
-2. `npm run release`
+2. `npm run release`（按目标机器情况选包，见上面「打一个发布包」）
 3. 提交并打标签：`git tag v0.1.2 && git push --tags`
 4. 把 `release/wms-0.1.2.zip` 传到 Gitee 的「发行版」里，或直接拷给要部署的机器
 
