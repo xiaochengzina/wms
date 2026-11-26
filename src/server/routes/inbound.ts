@@ -19,10 +19,9 @@ const lineSchema = z.object({
 });
 
 const orderSchema = z.object({
-  // 注意这里没有 TRANSFER：跨仓移动是由「调拨出库」一张单写完两腿流水的，
-  // 调拨入库从来没有被实现过确认路径（RETURN_INBOUND_STATUS 里没有它，确认必失败）。
-  // 留在枚举里只会让人建出一张永远确认不了的死单，所以直接不接受建单；
-  // constants.ts 的 INBOUND_TYPES.TRANSFER 保留，是为了让历史草稿还能渲染出中文名。
+  // 没有 TRANSFER：跨仓移动由「调拨出库」一张单写完两腿流水，"调拨入库"既没有创建入口
+  // 也没有确认路径（RETURN_INBOUND_STATUS 里没有它），是个建出来就确认不了的死类型，
+  // 已从 INBOUND_TYPES 一并删除。要恢复它请先回答：两腿流水归谁写、余额怎么对冲、撤销怎么办。
   type: z.enum(['PURCHASE', 'RETURN', 'LOAN_BACK', 'REPAIR_BACK', 'OTHER']).default('PURCHASE'),
   partnerId: z.string().optional().nullable(),
   warehouseId: z.string().min(1, '请选择仓库'),

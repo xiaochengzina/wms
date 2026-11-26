@@ -20,6 +20,12 @@
 //     只有 CONFIRMED 才产生库存；作废已确认单据必须反向冲销流水。
 //
 //  5. 业务类型 bizType 是字符串而非枚举，方便后期新增业务而不改表。
+//
+//  6. `extra` 只允许出现在两张单据表上（InboundOrder / OutboundOrder），存的是**已文档化**的
+//     弱结构附加信息：`handler`（入库人）、`source`（来源，如 excel-paste）、
+//     `targetWarehouseId`（调拨目标仓）。Product / SerialItem / 明细行上原来各留了一个
+//     extra 占位，全项目零读写 —— 未上线就删干净。以后档案要加字段（保修期、批次…）
+//     请**加一列并写迁移**，不要往 JSON 里塞：JSON 塞进去就再也查不了、索引不了、也校验不了。
 // ============================================================================
 
 generator client {
@@ -101,8 +107,6 @@ model Product {
   minStock   Int @default(0)
 
   remark String?
-  /// JSON 字符串，预留给后期自定义字段（如保修期、批次），避免频繁改表
-  extra  String?
   active Boolean @default(true)
 
   createdAt DateTime @default(now())
@@ -200,7 +204,6 @@ model SerialItem {
   outboundAt      DateTime?
 
   remark String?
-  extra  String?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -333,7 +336,6 @@ model InboundLine {
   snList String?
 
   remark String?
-  extra  String?
 
   order   InboundOrder @relation(fields: [orderId], references: [id], onDelete: Cascade)
   product Product      @relation(fields: [productId], references: [id])
@@ -395,7 +397,6 @@ model OutboundLine {
   snList String?
 
   remark String?
-  extra  String?
 
   order   OutboundOrder @relation(fields: [orderId], references: [id], onDelete: Cascade)
   product Product       @relation(fields: [productId], references: [id])

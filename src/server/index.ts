@@ -42,6 +42,17 @@ export async function shutdown(reason: string): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
   console.log(`\n正在优雅停止（${reason}）…`);
+
+  // 看门狗：优雅关闭本身必须有上界。实测过一次 /shutdown 之后端口已经不再监听，
+  // 但进程卡在 prisma.$disconnect() 上没退出 —— 于是数据库连接一直被占着，
+  // 后续任何结构变更都撞 "database is locked"，而托盘那边显示"已停止"，很难联想到一起。
+  // 检查点已经做完（数据落盘），这时候保命的是"进程一定要退出"，不是"一定要干净断开"。
+  const watchdog = setTimeout(() => {
+    console.warn('  优雅关闭超过 8 秒仍未退出，强制结束（数据已在检查点落盘）。');
+    process.exit(0);
+  }, 8000);
+  watchdog.unref?.();
+
   try {
     await prisma.$queryRawUnsafe('PRAGMA wal_checkpoint(TRUNCATE);');
   } catch {
@@ -59,6 +70,7 @@ export async function shutdown(reason: string): Promise<void> {
   } catch {
     // 断开失败也要退出
   }
+  clearTimeout(watchdog);
   console.log('服务已停止，数据已落盘。');
   process.exit(0);
 }

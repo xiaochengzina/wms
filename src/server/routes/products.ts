@@ -22,7 +22,6 @@ const productSchema = z.object({
   priceCents: z.number().int().min(0).default(0),
   minStock: z.number().int().min(0).default(0),
   remark: z.string().trim().max(500).optional().nullable(),
-  extra: z.string().optional().nullable(),
   active: z.boolean().default(true),
 });
 

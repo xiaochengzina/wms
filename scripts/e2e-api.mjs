@@ -634,10 +634,17 @@ async function main() {
   const scanAfterDone = await call(`/stocktakes/${stId}/scan`, 'POST', { sns: ['ANY-SN'] });
   check('结束后不能再扫码', expectFail(scanAfterDone, '已经结束'), JSON.stringify(scanAfterDone.data));
 
-  const st2 = await call('/stocktakes', 'POST', { warehouseId, locationId, remark: '待作废' });
-  createdStocktakes.push(st2.data.id);
-  const st2Cancel = await call(`/stocktakes/${st2.data.id}/cancel`, 'POST');
-  check('作废盘点单', st2Cancel.data?.status === 'CANCELLED');
+  // 第二张（用来作废）也必须建在**确定有机器**的范围内。
+  // 原来这里还用 locs[0]：那个库位常被本段之前的出入库/移位掏空，
+  // 于是建单返回 400、st2.data.id 是 undefined、cancel 打到 /stocktakes/undefined 变 404，
+  // 最后报一条不带任何信息的"作废盘点单 ✗" —— 又是环境依赖造成的假失败。
+  const st2 = await call('/stocktakes', 'POST', stLoc
+    ? { warehouseId, locationId: stLoc.id, remark: '待作废' }
+    : { warehouseId, remark: '待作废' });
+  check('建第二张盘点单（用来作废）', st2.status === 200 && !!st2.data?.id, JSON.stringify(st2.data));
+  if (st2.data?.id) createdStocktakes.push(st2.data.id);
+  const st2Cancel = await call(`/stocktakes/${st2.data?.id}/cancel`, 'POST');
+  check('作废盘点单', st2Cancel.data?.status === 'CANCELLED', JSON.stringify(st2Cancel.data));
 
   const verifyAfterSt = await call('/stock/verify');
   check('盘点不改库存（对账仍一致）', verifyAfterSt.data?.ok === true);

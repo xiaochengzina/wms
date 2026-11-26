@@ -141,11 +141,10 @@ export const INBOUND_TYPES: Record<string, BizTypeMeta> = {
     requireSn: true,
     description: '维修完成的机器重新入库',
   },
-  TRANSFER: {
-    label: '调拨入库',
-    requireSn: true,
-    description: '其它仓库调入',
-  },
+  // 注意这里**没有 TRANSFER**：跨仓移动是「调拨出库」一张单写完一出一进两条流水的，
+  // 不存在"调拨入库单"这种东西。以前留着这个类型时，它的确认路径恒定失败
+  // （RETURN_INBOUND_STATUS 里没有它），等于让人建出一张永远确认不了的死单。
+  // 要加回来必须先想清楚：两腿流水归谁写、余额怎么对冲、撤销时另一腿怎么办。
   OTHER: {
     label: '其它入库',
     requireSn: true,
@@ -211,6 +210,11 @@ export const INBOUND_BIZ_TYPE = {
   RETURN: 'RETURN_IN',
   LOAN_BACK: 'RETURN_IN_LOAN',
   REPAIR_BACK: 'REPAIR_IN',
+  /**
+   * 这不是"调拨入库单"的类型 —— 入库单据里没有 TRANSFER 这一种（见 INBOUND_TYPES 上方注释）。
+   * 它是「调拨出库」那张单写进来的**第二条腿**（转入腿）的流水 bizType，
+   * 由 confirmOutboundOrder 直接写，不经过任何入库单据。
+   */
   TRANSFER: 'TRANSFER_IN',
   OTHER: 'ADJUST_IN',
 } as const;
