@@ -1,12 +1,12 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { prisma, writeTx } from '../db.ts';
-import { badRequest, conflict, listQuery, nextOrderNo, notFound, pageParams, paged, parse, toDate } from '../lib/http.ts';
+import { badRequest, conflict, forbidden, listQuery, nextOrderNo, notFound, pageParams, paged, parse, toDate } from '../lib/http.ts';
 import { readExtra } from '../lib/extra.ts';
 import { currentUser, requirePermission } from '../lib/auth.ts';
 import { writeAudit } from '../lib/audit.ts';
 import { cancelOutboundOrder, confirmOutboundOrder, parseSnList } from '../services/stock.ts';
-import { OUTBOUND_TYPE_KEYS, OUTBOUND_TYPES, outboundRequiresPartner, outboundRequiresTargetWarehouse } from '../../shared/constants.ts';
+import { OUTBOUND_TYPE_KEYS, OUTBOUND_TYPES, hasPermission, outboundRequiresPartner, outboundRequiresTargetWarehouse } from '../../shared/constants.ts';
 import { claimDraft, findDraftHold, lineSns, serialCreates } from '../services/orderSerials.ts';
 
 const lineSchema = z.object({
@@ -181,6 +181,13 @@ export default async function outboundRoutes(app: FastifyInstance) {
   app.post('/', { preHandler: requirePermission('outbound:write') }, async (req) => {
     const user = currentUser(req);
     const body = parse(orderSchema, req.body);
+    // 按类型再抬一档（报废 / 调拨需要 stock:adjust，见 shared 的 minPermission）。
+    // 只有 outbound:write 的角色（销售）能开卖出和借出，但开不了报废与调拨 ——
+    // 前者不可逆、后者跨仓搬两腿账，都不该由"只能开单"的人独立完成。
+    const meta = OUTBOUND_TYPES[body.type];
+    if (meta?.minPermission && !hasPermission(user.role, meta.minPermission)) {
+      throw forbidden(`${meta.label ?? body.type}需要「${meta.minPermission}」权限，你不能直接开这种单`);
+    }
     await validateRefs(body);
     const { rows, totalQty, totalAmount } = normalizeLines(body.lines, body.type);
 
@@ -273,6 +280,12 @@ export default async function outboundRoutes(app: FastifyInstance) {
   app.post('/:id/cancel', { preHandler: requirePermission('outbound:write') }, async (req) => {
     const { id } = req.params as { id: string };
     const user = currentUser(req);
+    // 与入库同一套区分：作废草稿留在 outbound:write，撤销**已确认**的出库单才要 order:cancel
+    const before = await prisma.outboundOrder.findUnique({ where: { id }, select: { status: true } });
+    if (!before) throw notFound('出库单不存在');
+    if (before.status === 'CONFIRMED' && !hasPermission(user.role, 'order:cancel')) {
+      throw forbidden('撤销已确认的出库单需要「order:cancel」权限；草稿可以直接作废');
+    }
     const order = await cancelOutboundOrder(id, { userId: user.id, username: user.username });
     await writeAudit(req, { action: 'OUTBOUND_CANCEL', targetType: 'OutboundOrder', targetId: id, detail: { orderNo: order.orderNo } });
     return order;

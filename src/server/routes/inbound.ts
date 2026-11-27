@@ -1,13 +1,13 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { prisma, writeTx } from '../db.ts';
-import { badRequest, conflict, listQuery, nextOrderNo, notFound, pageParams, paged, parse, toDate } from '../lib/http.ts';
+import { badRequest, conflict, forbidden, listQuery, nextOrderNo, notFound, pageParams, paged, parse, toDate } from '../lib/http.ts';
 import { currentUser, requirePermission } from '../lib/auth.ts';
 import { writeAudit } from '../lib/audit.ts';
 import { cancelInboundOrder, confirmInboundOrder, parseSnList, TX_OPTIONS } from '../services/stock.ts';
 import { findOrCreateProduct } from '../lib/sku.ts';
 import { parsePastedRow } from '../../shared/pastedRow.ts';
-import { INBOUND_TYPE_KEYS, INBOUND_TYPES, SERIAL_STATUS } from '../../shared/constants.ts';
+import { INBOUND_TYPE_KEYS, INBOUND_TYPES, SERIAL_STATUS, hasPermission } from '../../shared/constants.ts';
 import { handlerFromRemark, orderHandler } from '../../shared/remark.ts';
 import { claimDraft, findDraftHold, lineSns, serialCreates } from '../services/orderSerials.ts';
 import { writeExtra } from '../lib/extra.ts';
@@ -479,6 +479,15 @@ export default async function inboundRoutes(app: FastifyInstance) {
   app.post('/:id/cancel', { preHandler: requirePermission('inbound:write') }, async (req) => {
     const { id } = req.params as { id: string };
     const user = currentUser(req);
+    // **作废草稿**和**撤销已确认单**是两件不同风险的事，不能共用一档：
+    //   · 草稿只占着 SN、没动过库存 —— 那是"丢弃自己点错的那一下"，留在 inbound:write，
+    //     否则销售连自己误建的草稿都清不掉。
+    //   · 已确认单被撤销会产生反向流水、改变机器状态 —— 这才是需要 order:cancel 的动作。
+    const before = await prisma.inboundOrder.findUnique({ where: { id }, select: { status: true } });
+    if (!before) throw notFound('入库单不存在');
+    if (before.status === 'CONFIRMED' && !hasPermission(user.role, 'order:cancel')) {
+      throw forbidden('撤销已确认的入库单需要「order:cancel」权限；草稿可以直接作废');
+    }
     const order = await cancelInboundOrder(id, { userId: user.id, username: user.username });
     await writeAudit(req, { action: 'INBOUND_CANCEL', targetType: 'InboundOrder', targetId: id, detail: { orderNo: order.orderNo } });
     return order;

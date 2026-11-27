@@ -49,7 +49,7 @@ import { INBOUND_TYPES, LIMITS, OUTBOUND_TYPES, PAGINATION, RETURN_INBOUND_TYPE,
 import { useIsMobile } from '../hooks/useIsMobile';
 import PageContainer from '../ui/PageContainer';
 import ExportButton from '../ui/ExportButton';
-import { EmptyCell, Money, SnText, StatCard } from '../ui/Bits';
+import { EmptyCell, LoadError, Money, SnText, StatCard } from '../ui/Bits';
 import { stockKey } from '../queryKeys';
 import CameraScanner from '../components/CameraScanner';
 
@@ -166,7 +166,7 @@ export default function Loans() {
     [page, pageSize, filters],
   );
 
-  const { data, isLoading, isFetching, refetch } = useQuery({
+  const { data, isLoading, isFetching, refetch, isError, error } = useQuery({
     queryKey: stockKey('loans', params),
     queryFn: () =>
       api
@@ -415,7 +415,15 @@ export default function Loans() {
         styles={{ body: rows.length || isLoading ? { padding: 0 } : { padding: 32 } }}
       >
         {!isLoading && rows.length === 0 ? (
-          <Empty description={filteredEmpty ? '没有符合条件的机器，试试清空关键词或改成全部' : '机器都在库里，没有外借未还的'} />
+          isError ? (
+            // 失败时说"机器都在库里，没有外借未还的"是最坏情况：那正是这个清单要回答的问题
+            <Empty
+              image={Empty.PRESENTED_IMAGE_SIMPLE}
+              description={<LoadError error={error} onRetry={() => refetch()} retrying={isFetching} what="待还清单" />}
+            />
+          ) : (
+            <Empty description={filteredEmpty ? '没有符合条件的机器，试试清空关键词或改成全部' : '机器都在库里，没有外借未还的'} />
+          )
         ) : (
           <Table<LoanRow>
             rowKey="id"
@@ -595,7 +603,13 @@ export default function Loans() {
                   placeholder={returning.kind === 'REPAIR' ? '选一个返库库位' : '选一个归还库位'}
                   options={locationOptions}
                   notFoundContent={
-                    <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有可选库位，请先到库位管理新建" />
+                    // 归还弹窗里的库位下拉：取数失败说成"没有可选库位，请先去新建"是最坏的一种误导 ——
+                    // 操作员正站在要收机的机器前面，看到这句就会去新建一个重复库位。
+                    screen.isError ? (
+                      <LoadError error={screen.error} onRetry={() => screen.refetch()} retrying={screen.isFetching} what="库位" />
+                    ) : (
+                      <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有可选库位，请先到库位管理新建" />
+                    )
                   }
                 />
               </Form.Item>

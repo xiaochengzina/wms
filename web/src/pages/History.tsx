@@ -591,14 +591,21 @@ function FlowTab() {
                 render: (_, r) => (
                   <Flex gap={4} wrap={false}>
                     {can(r.direction === 'IN' ? 'inbound:read' : 'outbound:read') && (
-                      <Typography.Link onClick={() => setDetail(r)}>详情</Typography.Link>
+                      // Button type="link" 而不是 Typography.Link：没有 href 的 <a> 拿不到
+                      // 键盘焦点，"详情 / 作废" 就只能用鼠标点（同 Loans:381、Outbound:290 的写法）
+                      <Button type="link" size="small" onClick={() => setDetail(r)}>
+                        详情
+                      </Button>
                     )}
                     {r.status !== 'CANCELLED' &&
-                      can(r.direction === 'IN' ? 'inbound:write' : 'outbound:write') && (
+                      // 撤销已确认单要 order:cancel，作废草稿只要对应的 :write
+                      // （服务端也是这么分的，两边不一致就会留一个"点了只报错"的按钮）
+                      can(r.direction === 'IN' ? 'inbound:write' : 'outbound:write') &&
+                      (r.status === 'DRAFT' ? true : can('order:cancel')) && (
                         <Tooltip title={r.status === 'CONFIRMED' ? '作废并反向冲销库存（红冲）' : '作废这张草稿单'}>
-                          <Typography.Link type="danger" onClick={() => askCancel(r)}>
+                          <Button type="link" size="small" danger onClick={() => askCancel(r)}>
                             <StopOutlined /> 作废
-                          </Typography.Link>
+                          </Button>
                         </Tooltip>
                       )}
                   </Flex>

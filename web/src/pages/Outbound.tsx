@@ -26,17 +26,13 @@ import { useAuth } from '../auth';
 import { refreshStockViews } from '../refresh';
 import { LIMITS, OUTBOUND_TYPE_KEYS, OUTBOUND_TYPES, SERIAL_STATUS, outboundRequiresPartner, outboundRequiresTargetWarehouse } from '@shared/constants';
 import type { Options, SerialItem } from '../types';
-import { parseSn } from '../utils';
 import { specLine } from '@shared/spec';
 import { useIsMobile } from '../hooks/useIsMobile';
+import { useSnResolve, type ResolvedSn } from '../hooks/useSnResolve';
 import CameraScanner from '../components/CameraScanner';
 import PageContainer from '../ui/PageContainer';
 import { EmptyCell, Money, SerialStatusTag, SnText } from '../ui/Bits';
 import { stockKey } from '../queryKeys';
-
-/** /stock/resolve 的单条结果：找到则带完整序列号档案，找不到只有 sn */
-type ResolvedHit = SerialItem & { found: true };
-type Resolved = ResolvedHit | { sn: string; found: false };
 
 /**
  * 出库原因：卖出/借出/送修是日常三种，另外三种补齐系统里已经存在但界面进不去的路径 ——
@@ -48,7 +44,11 @@ type Resolved = ResolvedHit | { sn: string; found: false };
 // 注释还写着"与后端 validateRefs 一致"——那种一致靠人记得改两处。现在后端和界面读同一个 requiresPartner。
 const TYPE_KEYS = OUTBOUND_TYPE_KEYS;
 
-/** 后端 /stock/resolve 一次最多核对多少个，超了先拦住，别发注定失败的请求（同一个常量，不会各说各话） */
+/**
+ * 后端 /stock/resolve 一次最多核对多少个：数字来自 `LIMITS.serialResolve`，
+ * 与后端 zod 校验同一个出处（超了先拦住，别发注定失败的请求）。
+ * 真正的预检/去抖/失败可见都在 `useSnResolve` 里，这里只留文案要用的常量。
+ */
 const MAX_RESOLVE = LIMITS.serialResolve;
 
 /** 按商品分组后的出库明细行 */
@@ -73,7 +73,6 @@ export default function Outbound() {
   const navigate = useNavigate();
 
   const [snText, setSnText] = useState('');
-  const [debounced, setDebounced] = useState('');
   const [type, setType] = useState<string>('SALE');
   /** 调拨的目标仓库（type=TRANSFER 时必填） */
   const [targetWarehouseId, setTargetWarehouseId] = useState<string | undefined>();
@@ -82,15 +81,6 @@ export default function Outbound() {
   const [scanOpen, setScanOpen] = useState(false);
   const [result, setResult] = useState<DoneResult | null>(null);
   const snRef = useRef<InputRef>(null);
-
-  // 扫码枪连扫时防抖，避免每敲一个字符就打一次核对请求
-  useEffect(() => {
-    const t = setTimeout(() => setDebounced(snText), 350);
-    return () => clearTimeout(t);
-  }, [snText]);
-
-  const sns = useMemo(() => parseSn(debounced), [debounced]);
-  const tooMany = sns.length > MAX_RESOLVE;
 
   const typeMeta = OUTBOUND_TYPES[type];
   const typeLabel = typeMeta?.label ?? type;
@@ -114,15 +104,12 @@ export default function Outbound() {
   );
   const partnerName = partnerOptions.find((p) => p.value === partnerId)?.label;
 
-  const resolve = useQuery({
-    queryKey: stockKey('outbound', 'resolve', sns),
-    queryFn: () => api.post<{ items: Resolved[] }>('/stock/resolve', { sns }),
-    enabled: sns.length > 0 && !tooMany,
-    staleTime: 0,
-  });
+  /** 扫码 → 去抖 → 预检 → 核对，三步连同超限/失败的判断都在这个 hook 里 */
+  const resolveView = useSnResolve(snText, { view: 'outbound' });
+  const { sns, tooMany, query: resolve } = resolveView;
 
-  const items = useMemo(() => resolve.data?.items ?? [], [resolve.data]);
-  const hits = useMemo(() => items.filter((i): i is ResolvedHit => i.found), [items]);
+  const items = resolveView.items;
+  const hits = resolveView.hits;
 
   /** 不能出库的：系统里没有，或状态不是「在库」 */
   const problems = useMemo(
@@ -208,7 +195,7 @@ export default function Outbound() {
     onSuccess: (res) => {
       setResult(res);
       setSnText('');
-      setDebounced('');
+      resolveView.reset();
       setRemark('');
       setPartnerId(undefined);
       refreshStockViews(queryClient);
@@ -255,7 +242,7 @@ export default function Outbound() {
 
   const clearInput = () => {
     setSnText('');
-    setDebounced('');
+    resolveView.reset();
     snRef.current?.focus();
   };
 
@@ -381,7 +368,7 @@ export default function Outbound() {
             </Flex>
 
             {items.length > 0 && (
-              <Table<Resolved>
+              <Table<ResolvedSn>
                 rowKey="sn"
                 size="middle"
                 loading={resolve.isPending || resolve.isFetching}

@@ -37,7 +37,7 @@ import { useIsMobile } from '../hooks/useIsMobile';
 import CameraScanner from '../components/CameraScanner';
 import PageContainer from '../ui/PageContainer';
 import { EmptyCell, SnText, StatCard } from '../ui/Bits';
-import { PAGINATION } from '@shared/constants';
+import { LIMITS, PAGINATION } from '@shared/constants';
 import type { Options, Paged } from '../types';
 import { stockKey } from '../queryKeys';
 
@@ -112,6 +112,12 @@ const STATUS_OPTIONS = [
 ];
 
 const errText = (err: unknown) => (err as ApiError).message || '操作失败，请稍后重试';
+
+/**
+ * 一次可登记的扫码条数：与后端 `routes/stocktakes.ts` 同一个出处（`LIMITS.stocktakeScan`），
+ * 超过就是 400。数字写在 shared 里，界面提示和后端校验不会各说各话。
+ */
+const SCAN_LIMIT = LIMITS.stocktakeScan;
 
 /* ------------------------------------------------------------------ 页面 */
 
@@ -194,8 +200,10 @@ export default function Stocktake() {
       api.post<{ orderNo: string }>('/outbound', { ...v, confirm: true }),
     onSuccess: (res) => {
       message.success(`已开出库单 ${res.orderNo} 并确认，库存已扣减`);
+      // 只调 refreshStockViews：它按 ['stock'] 前缀整体失效，已经把
+      // stocktakes（列表）和 stocktake/<id>（详情）都包进去了。
+      // 原来这里紧接着又 refreshAll(detailId) 一次，同一次开单把详情拉两遍。
       refreshStockViews(qc);
-      refreshAll(detailId);
     },
     onError: (err) => message.error(errText(err)),
   });
@@ -308,6 +316,13 @@ export default function Stocktake() {
     const sns = parseSn(snText);
     if (sns.length === 0) {
       message.warning('请先扫码或粘贴序列号');
+      return;
+    }
+    // 后端一次最多收 LIMITS.stocktakeScan 条（routes/stocktakes.ts），超了整批 400。
+    // 先在这里拦下来：和出库/库位页同一个道理 —— 界面放行、后端报错，
+    // 操作员看到的是"点了没反应"，而不是"这一批太多了，请分批"。
+    if (sns.length > SCAN_LIMIT) {
+      message.warning(`一次最多登记 ${SCAN_LIMIT} 条，当前 ${sns.length} 条，请分批扫码`, 6);
       return;
     }
     scanMut.mutate(sns);
@@ -669,6 +684,14 @@ export default function Stocktake() {
                 <Flex justify="space-between" align="center" gap={8} wrap style={{ marginTop: 10 }}>
                   <Typography.Text type="secondary" style={{ fontSize: 12 }}>
                     本次待登记 <b className="wms-num">{parseSn(snText).length}</b> 个
+                    {' · 一次最多 '}
+                    <b className="wms-num">{SCAN_LIMIT}</b> 个
+                    {parseSn(snText).length > SCAN_LIMIT && (
+                      // 超限时当场说清楚，别等点了「登记」才知道后端整批拒收
+                      <Typography.Text type="danger" style={{ fontSize: 12 }}>
+                        {'（已超限，请分批登记）'}
+                      </Typography.Text>
+                    )}
                   </Typography.Text>
                   <Flex gap={8}>
                     <Button icon={<CameraOutlined />} onClick={() => setCameraOpen(true)}>

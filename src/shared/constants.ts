@@ -28,6 +28,15 @@ export const PERMISSIONS = [
   'inbound:write',
   'outbound:read',
   'outbound:write',
+  /**
+   * 撤销已确认单据（入库 / 出库都算）。
+   *
+   * 为什么单独一档：以前它和 outbound:write / inbound:write 同档，而**销售角色就有
+   * outbound:write** —— 于是销售可以在无人复核的情况下撤销别人确认的出库单、把库存反向冲回来，
+   * 等于"开单的人"和"改账的人"是同一个权限。撤销不是"删掉刚才点错的那一下"：
+   * 它产生反向流水并改变机器状态，是要有人负责的动作。
+   */
+  'order:cancel',
   'stock:read',
   'stock:adjust',
   'user:read',
@@ -54,6 +63,8 @@ export const ROLE_PERMISSIONS: Record<Role, Permission[]> = {
     'outbound:write',
     'stock:read',
     'stock:adjust',
+    // 仓管才是发现扫错码、点错单的那个人，撤销留给 TA；销售没有（见 order:cancel 的注释）
+    'order:cancel',
   ],
   SALES: [
     'product:read',
@@ -121,6 +132,14 @@ export interface BizTypeMeta {
   requiresPartner?: boolean;
   /** 该类型必须选目标仓库（目前只有调拨） */
   requiresTargetWarehouse?: boolean;
+  /**
+   * 开这种单需要的**最低**权限；不填就等于该类型自带的那一档 :write。
+   *
+   * 放在这里和 requiresPartner / requiresTargetWarehouse 同一个理由：一条规则有多个消费者
+   * （服务端建单校验、界面要不要把按钮藏起来、模糊测试要不要换身份下单），
+   * 抄三份就一定有人漏一处。
+   */
+  minPermission?: Permission;
   /** 该类型出库后序列号应变成的状态（仅出库用） */
   serialStatus?: string;
   /** 出库后机器仍属公司资产，需要走入库归还（借出、送修） */
@@ -207,12 +226,16 @@ export const OUTBOUND_TYPES: Record<string, BizTypeMeta> = {
     requireSn: true,
     serialStatus: 'SCRAP',
     description: '机器报废，永久出库',
+    // 不可逆：报废之后这台机器只能靠撤销单据回来，不该由"只能开单"的角色独立完成
+    minPermission: 'stock:adjust',
   },
   TRANSFER: {
     label: '调拨',
     requireSn: true,
     requiresTargetWarehouse: true,
     description: '调到其它仓库',
+    // 跨仓搬账、两腿流水必须同时成立，出错要有人核对
+    minPermission: 'stock:adjust',
   },
   OTHER: {
     label: '其它出库',

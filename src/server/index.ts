@@ -314,11 +314,13 @@ async function selfCheck(): Promise<string[]> {
   // 1. 数据库可写（写一条再删掉）
   const probe = `selfcheck.${Date.now()}`;
   try {
-    // 写一条再删掉，整段走队列（同一个事务，不留半途的探针记录）
-    await writeTx(async (tx) => {
-      await tx.appSetting.upsert({ where: { key: probe }, create: { key: probe, value: '1' }, update: { value: '1' } });
-      return tx.appSetting.delete({ where: { key: probe } });
-    });
+    // 写一条再删掉，确认这个库真的可写、可建表、可删。
+    // 写队列豁免：这条跑在 `listen()` 之前，此刻不可能有并发写，排队没有意义；
+    // 而一旦排进队列，它就进入了"看门狗超时 → 抛错 → 启动中止"的射程 ——
+    // 崩溃自检把上界压到 1 毫秒时，实例会在这一步就死掉，根本到不了"测自愈"。
+    // （并发写要排队的前提是"有并发"，这里没有。）
+    await prisma.appSetting.upsert({ where: { key: probe }, create: { key: probe, value: '1' }, update: { value: '1' } });
+    await prisma.appSetting.delete({ where: { key: probe } });
   } catch (err: any) {
     throw new Error(`数据库不可写（${config.dbFile}）：${err?.message ?? err}。请检查文件权限，或是否被其它程序占用。`);
   }

@@ -15,6 +15,7 @@ import dayjs from 'dayjs';
 import { api, fmtDate } from '../api';
 import { parsePastedRow, type PastedRow } from '@shared/pastedRow';
 import { INBOUND_TYPES } from '@shared/constants';
+import { specLine } from '@shared/spec';
 import { heatColor, heatRange, parseSn } from '../utils';
 import SerialLabel, { type LabelData } from '../components/SerialLabel';
 import { useLabelPrint } from '../labelPrint';
@@ -24,7 +25,7 @@ import { useAuth } from '../auth';
 import { refreshStockViews } from '../refresh';
 import PageContainer from '../ui/PageContainer';
 import { useIsMobile } from '../hooks/useIsMobile';
-import { EmptyCell, Money, SerialStatusTag, SnText } from '../ui/Bits';
+import { EmptyCell, LoadError, Money, SerialStatusTag, SnText, OptionsLimitHint } from '../ui/Bits';
 import type { Options, Order, Paged, ScreenData } from '../types';
 import { stockKey } from '../queryKeys';
 
@@ -311,6 +312,12 @@ export default function Inbound() {
         </Button>
       }
     >
+      <OptionsLimitHint
+        truncated={options.data?.productsTruncated}
+        total={options.data?.productsTotal}
+        shown={options.data?.products.length}
+      />
+
       {result && (
         <Card
           className="wms-card"
@@ -527,7 +534,25 @@ export default function Inbound() {
               </Flex>
             }
           >
-            {locations.length === 0 ? (
+            {screen.isError ? (
+              // 取数失败绝不能退化成"该仓库还没有库位"：那是让操作员以为库位被删了，
+              // 而真相只是一次网络抖动。二者必须长得不一样。
+              <Alert
+                type="error"
+                showIcon
+                title="库位列表没取到"
+                description={
+                  <Flex vertical gap={6}>
+                    <Typography.Text style={{ fontSize: 12 }}>
+                      {(screen.error as Error)?.message ?? '网络或服务异常'} —— 下面不是"没有库位"，是没拿到数据，重试即可。
+                    </Typography.Text>
+                    <Button size="small" loading={screen.isFetching} onClick={() => screen.refetch()}>
+                      重试
+                    </Button>
+                  </Flex>
+                }
+              />
+            ) : locations.length === 0 ? (
               <Empty description="该仓库还没有库位，请先到「系统维护 → 仓库/库位」添加" />
             ) : (
               <Flex wrap gap={8}>
@@ -616,21 +641,26 @@ export default function Inbound() {
               <Flex vertical gap={6} style={{ fontSize: 13 }}>
                 <Flex justify="space-between" gap={12}>
                   <Typography.Text type="secondary">入库日期</Typography.Text>
-                  <span className="wms-num">{parsed.date ? fmtDate(parsed.date) : '—'}</span>
+                  <span className="wms-num">{parsed.date ? fmtDate(parsed.date) : <EmptyCell />}</span>
                 </Flex>
                 <Flex justify="space-between" gap={12}>
                   <Typography.Text type="secondary">型号</Typography.Text>
                   <Typography.Text ellipsis style={{ maxWidth: '60%' }}>
-                    {parsed.model || '—'}
+                    {parsed.model || <EmptyCell />}
                   </Typography.Text>
                 </Flex>
                 <Flex justify="space-between" gap={12}>
                   <Typography.Text type="secondary">配置</Typography.Text>
-                  <span>{[parsed.cpu, parsed.gpu, parsed.ram, parsed.disk].filter(Boolean).join(' / ') || '—'}</span>
+                  {/* 标签写的是「配置」，拼法就必须走 specLine()：手拼
+                      [cpu, gpu, ram, disk].filter(Boolean).join(' / ') 会把留空的显卡段整个省掉，
+                      而显卡留空在业务上是"核显"这个**明确事实**，不是"没填"。
+                      同一行数据在②卡里显示"i7 / 16G/512G"、在这里显示"i7-1365U · 核显 · 16G/512G"，
+                      人才敢确认。DESIGN.md 第 11 条 / AGENTS.md 第三节也是这么规定的。 */}
+                  <span>{specLine(parsed) || <EmptyCell />}</span>
                 </Flex>
                 <Flex justify="space-between" gap={12}>
                   <Typography.Text type="secondary">入库价</Typography.Text>
-                  <span className="wms-num">{parsed.costYuan != null ? `¥${parsed.costYuan.toLocaleString('zh-CN')}` : '—'}</span>
+                  <span className="wms-num">{parsed.costYuan != null ? `¥${parsed.costYuan.toLocaleString('zh-CN')}` : <EmptyCell />}</span>
                 </Flex>
                 <Flex justify="space-between" gap={12}>
                   <Typography.Text type="secondary">序列号</Typography.Text>
@@ -638,13 +668,16 @@ export default function Inbound() {
                 </Flex>
                 <Flex justify="space-between" gap={12}>
                   <Typography.Text type="secondary">入库人</Typography.Text>
-                  <span>{parsed.handler || '—'}</span>
+                  <span>{parsed.handler || <EmptyCell />}</span>
                 </Flex>
               </Flex>
             </Card>
           )}
 
-          {draftRows.length > 0 && (
+          {/* 失败时这张卡也必须在：原来整张卡挂在 `draftRows.length > 0` 上，
+              于是查询失败 = 卡片根本不渲染，里面那段"草稿列表没取到 + 重试"永远是死代码，
+              用户看到的只是"一张待确认的单都没有"。 */}
+          {(drafts.isError || draftRows.length > 0) && (
             <Card
               className="wms-card"
               title={
@@ -791,6 +824,16 @@ export default function Inbound() {
               optionFilterProp="label"
               placeholder={retWarehouseId ? '选择库位' : '先选仓库'}
               options={retLocations.map((l) => ({ value: l.id, label: `${l.code} ${l.name}` }))}
+              // 同③卡：大屏数据没取到时不能说"没有库位"
+              notFoundContent={
+                screen.isError ? (
+                  <LoadError error={screen.error} onRetry={() => screen.refetch()} retrying={screen.isFetching} what="库位" />
+                ) : retWarehouseId ? (
+                  <Typography.Text type="secondary" style={{ fontSize: 12, display: 'block', textAlign: 'center' }}>
+                    该仓库还没有库位
+                  </Typography.Text>
+                ) : undefined
+              }
             />
           </Form.Item>
           <Form.Item name="priceYuan" label="退回价格（元，可选）">

@@ -26,7 +26,8 @@ import { BRAND } from '../theme';
 import { useIsMobile } from '../hooks/useIsMobile';
 import PageContainer from '../ui/PageContainer';
 import ExportButton, { type ExportKind } from '../ui/ExportButton';
-import { EmptyCell, Money, StatCard } from '../ui/Bits';
+import { EmptyCell, OptionsLimitHint, Money, StatCard } from '../ui/Bits';
+import { PAGINATION } from '@shared/constants';
 import { stockKey } from '../queryKeys';
 
 /** 一行细分配置（与后端 ModelGroup 对应，types.ts 未收录，页面内声明） */
@@ -70,7 +71,7 @@ export default function ModelStats() {
   const [byDisk, setByDisk] = useState(false);
   const [sort, setSort] = useState<SortDir>('desc');
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
+  const [pageSize, setPageSize] = useState(PAGINATION.defaultPageSize);
   const [exporting, setExporting] = useState<ExportKind | null>(null);
 
   /** 筛选条件集中一处，查询与导出共用，保证「导出所见即所得」 */
@@ -291,6 +292,14 @@ export default function ModelStats() {
 
       {/* 筛选条：仓库范围 + 细分维度 + 排序方向 */}
       <Card className="wms-card" style={{ marginTop: 16 }} styles={{ body: { padding: 20 } }}>
+        {/* /options 的商品列表超过 LIMITS.optionsProducts 会被截断（后端置 productsTruncated）。
+            这一页正是"看看到底有哪些型号"的地方，缺项最容易被误读成"这个型号没建过"，
+            所以提示放在这里（以及入库页）。以前这个字段全仓没有任何界面读。 */}
+        <OptionsLimitHint
+          truncated={options.data?.productsTruncated}
+          total={options.data?.productsTotal}
+          shown={options.data?.products.length}
+        />
         <Row gutter={[24, 16]} align="middle">
           <Col xs={24} md={12} lg={8}>
             <Flex align="center" gap={10}>
@@ -392,7 +401,7 @@ export default function ModelStats() {
                 pageSize,
                 total: items.length,
                 showSizeChanger: true,
-                pageSizeOptions: [20, 50, 100, 200],
+                pageSizeOptions: PAGINATION.pageSizes,
                 showTotal: (t) => `共 ${t} 种配置`,
                 onChange: (p, ps) => {
                   setPage(p);

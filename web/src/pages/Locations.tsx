@@ -42,14 +42,15 @@ import { api, ApiError, fmtDate, fmtDateTime } from '../api';
 import { useAuth } from '../auth';
 import { refreshStockViews } from '../refresh';
 import type { Location, Paged, ScreenData, SerialItem, Warehouse } from '../types';
-import { SERIAL_STATUS } from '@shared/constants';
+import { LIMITS, SERIAL_STATUS } from '@shared/constants';
 import { BRAND } from '../theme';
-import { heatColor, heatRange, HEAT_LEGEND, parseSn } from '../utils';
+import { heatColor, heatRange, HEAT_LEGEND } from '../utils';
 import { specLine } from '@shared/spec';
 import PageContainer from '../ui/PageContainer';
-import { EmptyCell, Money, SerialStatusTag, SnText, StatCard } from '../ui/Bits';
+import { EmptyCell, LoadError, Money, SerialStatusTag, SnText, StatCard, TableEmpty } from '../ui/Bits';
 import { useLabelPrint, labelOfSerial } from '../labelPrint';
 import { LABEL } from '../label';
+import { useSnResolve, type ResolvedSn } from '../hooks/useSnResolve';
 import { stockKey } from '../queryKeys';
 
 interface LocFormValues {
@@ -91,6 +92,14 @@ interface LocRef {
   code: string;
   warehouseId: string;
 }
+
+/**
+ * 库位明细一次拉多少台 —— **界面取数条数**，不是"后端会拒的上界"，
+ * 所以不进 `LIMITS`（那里只放业务限额），但必须具名并和 `LIMITS.pageSizeMax` 绑住：
+ * 写超过它后端直接把 pageSize 夹到上界、或按 zod 拒掉，明细就少一截还不报错。
+ * 表格上方的"共 N 台，这里只列前 M 台" Alert 靠它和 total 对比得出。
+ */
+const LOCATION_ROWS = Math.min(300, LIMITS.pageSizeMax);
 
 /** 仓库档案展开后：该仓库的全部库位（含已停用），在这里做编辑 / 停用 / 启用 / 删除 */
 function WarehouseLocations({
@@ -302,7 +311,7 @@ export default function Locations() {
     queryKey: stockKey('loc-machines', activeId),
     queryFn: () =>
       api
-        .get<Paged<SerialItem>>('/stock/serials', { locationId: activeId, pageSize: 300 })
+        .get<Paged<SerialItem>>('/stock/serials', { locationId: activeId, pageSize: LOCATION_ROWS })
         .catch((err) => {
           message.error((err as ApiError).message);
           throw err;
@@ -716,6 +725,20 @@ export default function Locations() {
           >
             {!active ? (
               <Empty description="请先在左侧选择库位" />
+            ) : machines.isError ? (
+              // 明细没取到 ≠ 库位是空的。这里要是有货却显示"这个库位是空的"，
+              // 操作员就会去别处找机器、甚至重扫入库，账实差异是这么造出来的。
+              <Empty
+                image={Empty.PRESENTED_IMAGE_SIMPLE}
+                description={
+                  <LoadError
+                    error={machines.error}
+                    onRetry={() => machines.refetch()}
+                    retrying={machines.isFetching}
+                    what={`库位 ${active.code} 的机器`}
+                  />
+                }
+              />
             ) : rows.length === 0 && !machines.isLoading ? (
               <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="这个库位是空的" />
             ) : (
@@ -898,21 +921,27 @@ export default function Locations() {
 
   /* ---------------- 按序列号移位 ---------------- */
 
-  const snList = useMemo(() => parseSn(snText), [snText]);
-  const snResolve = useQuery({
-    queryKey: stockKey('locations-move-by-sn', snList),
-    queryFn: () => api.post<{ items: (SerialItem & { found: boolean })[] }>('/stock/resolve', { sns: snList }),
-    enabled: snMoveOpen && snList.length > 0,
+  /**
+   * 核对这一批序列号：去抖、`LIMITS.serialResolve` 预检、失败可见都在 `useSnResolve` 里，
+   * 和出库页共用同一套（原来这里是裸 `useQuery`：每敲一个字符重发整批、超 500 个只收到
+   * 一句后端 400、而且全文没有 isError 分支 —— 实测贴 600 个号，弹窗只剩
+   * "已识别 600 个号 / 移动 0 台" + 空表格，用户得不到任何原因）。
+   */
+  const snView = useSnResolve(snText, {
+    view: 'locations-move-by-sn',
+    enabled: snMoveOpen,
     staleTime: 5_000,
   });
-  const snRows = snResolve.data?.items ?? [];
+  const { sns: snList, tooMany: snTooMany, query: snResolve } = snView;
+  const snRows = snView.items;
   /**
    * 可以移动的：查得到、在库、且现在不在目标库位上；其余都列成问题，让用户先看清再提交。
    * 还要同仓库 —— 目标库位是当前仓库里的，跨仓的机器后端会整批拒绝（跨仓要走「调拨出库」），
    * 原来这里不筛，扫一批混进别仓的机器就只看到一句笼统的失败。
    */
   const snMovable = snRows.filter(
-    (r) => r.found && r.status === 'IN_STOCK' && r.warehouse?.id === activeWarehouseId && (!snTarget || r.location?.id !== snTarget),
+    (r): r is SerialItem & { found: true } =>
+      r.found && r.status === 'IN_STOCK' && r.warehouse?.id === activeWarehouseId && (!snTarget || r.location?.id !== snTarget),
   );
   const snProblems = snRows
     .filter((r) => !r.found || r.status !== 'IN_STOCK' || r.warehouse?.id !== activeWarehouseId || (!!snTarget && r.location?.id === snTarget))
@@ -1013,7 +1042,10 @@ export default function Locations() {
               style={{ marginTop: 6, fontSize: 14 }}
             />
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              已识别 <b className="wms-num">{snList.length}</b> 个号
+              已识别 <b className="wms-num">{snView.typedCount}</b> 个号
+              {snList.length > 0 && snView.typedCount !== snList.length ? '（核对中…）' : ''}
+              {' · 一次最多 '}
+              <b className="wms-num">{snView.maxResolve}</b> 个
             </Typography.Text>
           </div>
           <Select
@@ -1025,18 +1057,59 @@ export default function Locations() {
             optionFilterProp="label"
             options={locations.map((l) => ({ value: l.id, label: `${l.code}　${l.name}（现有 ${l.qty} 台）` }))}
           />
+          {snTooMany && (
+            <Alert
+              type="warning"
+              showIcon
+              title={`一次最多核对 ${snView.maxResolve} 个序列号，现在是 ${snList.length} 个`}
+              description="请分批移动：这一批移完再扫剩下的。"
+            />
+          )}
+          {!snTooMany && snResolve.isError && (
+            <Alert
+              type="error"
+              showIcon
+              title="序列号核对失败"
+              description={
+                <Flex vertical gap={6}>
+                  <Typography.Text style={{ fontSize: 12 }}>
+                    {(snResolve.error as Error)?.message ?? '网络或服务异常'} —— 下面这张表是空的**不代表这些机器不存在**，请重试。
+                  </Typography.Text>
+                  <Button size="small" loading={snResolve.isFetching} onClick={() => snResolve.refetch()}>
+                    重试
+                  </Button>
+                </Flex>
+              }
+            />
+          )}
           {snList.length > 0 && (
-            <Table<SerialItem & { found: boolean }>
+            <Table<ResolvedSn>
               rowKey="sn"
               size="small"
-              loading={snResolve.isFetching && snRows.length === 0}
+              loading={snResolve.isFetching}
               dataSource={snRows}
               pagination={false}
               scroll={{ y: 220 }}
+              locale={{
+                emptyText: (
+                  <TableEmpty
+                    isError={snResolve.isError}
+                    error={snResolve.error}
+                    onRetry={() => snResolve.refetch()}
+                    retrying={snResolve.isFetching}
+                    what="这批序列号"
+                    empty={
+                      snView.pending
+                        ? '正在核对…'
+                        : '没有核对到任何机器（系统里查不到这些序列号，或它们还没走进库流程）'
+                    }
+                  />
+                ),
+              }}
               columns={[
                 { title: '序列号', dataIndex: 'sn', width: 150, render: (v) => <SnText value={v} /> },
-                { title: '型号', width: 200, ellipsis: true, render: (_, r) => r.product?.name ?? <EmptyCell /> },
-                { title: '配置', width: 220, ellipsis: true, render: (_, r) => specLine(r.product) || <EmptyCell /> },
+                { title: '型号', width: 200, ellipsis: true, render: (_, r) => (r.found ? r.product?.name ?? <EmptyCell /> : <EmptyCell />) },
+                { title: '配置', width: 220, ellipsis: true, render: (_, r) => (r.found ? specLine(r.product) || <EmptyCell /> : <EmptyCell />) },
                 {
                   title: '当前库位',
                   width: 120,

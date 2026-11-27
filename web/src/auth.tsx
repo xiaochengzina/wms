@@ -2,6 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useS
 import { Spin } from 'antd';
 import { api, setUnauthorizedHandler } from './api';
 import type { CurrentUser } from './types';
+import type { Permission } from '@shared/constants';
 
 interface AuthState {
   user: CurrentUser | null;
@@ -10,7 +11,13 @@ interface AuthState {
   loading: boolean;
   login: (username: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
-  can: (perm: string) => boolean;
+  /**
+   * 权限判断收在 `Permission` 联合类型上（唯一出处是 `src/shared/constants.ts` 的 PERMISSIONS）。
+   * 原来参数是 `string`：`can('inbound:widte')` 这种打错的权限名 typecheck 全绿，
+   * 而 `permissions.includes()` 永远返回 false —— 表现是"这个按钮/菜单就是不出现"，
+   * 既不报错也没有日志，只能靠人肉逐字比对。收窄之后当场编译不过。
+   */
+  can: (perm: Permission) => boolean;
   refresh: () => Promise<void>;
 }
 

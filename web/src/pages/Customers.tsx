@@ -22,6 +22,7 @@ import type { Partner } from '../types';
 import { useAuth } from '../auth';
 import PageContainer from '../ui/PageContainer';
 import { EmptyCell } from '../ui/Bits';
+import { PAGINATION } from '@shared/constants';
 import { stockKey } from '../queryKeys';
 
 interface FilterValues {
@@ -54,7 +55,7 @@ export default function Customers() {
   const [filterForm] = Form.useForm<FilterValues>();
   const [filters, setFilters] = useState<FilterValues>({ active: '1' });
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
+  const [pageSize, setPageSize] = useState(PAGINATION.defaultPageSize);
 
   const [form] = Form.useForm<FormValues>();
   const [open, setOpen] = useState(false);
@@ -188,11 +189,21 @@ export default function Customers() {
       width: 140,
       render: (_: unknown, r: Partner) =>
         canWrite ? (
-          <Flex gap={12}>
-            <Typography.Link onClick={() => openEdit(r)}>编辑</Typography.Link>
-            <Typography.Link type={r.active ? 'danger' : undefined} onClick={() => askToggle(r)}>
+          <Flex gap={4}>
+            {/* Button type="link" 而不是 Typography.Link：后者渲染成没有 href 的 <a>，
+                Tab 键聚焦不上去，键盘操作用不了「编辑 / 停用」。同 Loans、Outbound、
+                Locations 的操作列（那边已经是 Button）。 */}
+            <Button type="link" size="small" onClick={() => openEdit(r)}>
+              编辑
+            </Button>
+            <Button
+              type="link"
+              size="small"
+              danger={!!r.active}
+              onClick={() => askToggle(r)}
+            >
               {r.active ? '停用' : '启用'}
-            </Typography.Link>
+            </Button>
           </Flex>
         ) : (
           <EmptyCell />
@@ -299,7 +310,7 @@ export default function Customers() {
             pageSize,
             total: list.data?.total ?? 0,
             showSizeChanger: true,
-            pageSizeOptions: [20, 50, 100, 200],
+            pageSizeOptions: PAGINATION.pageSizes,
             showTotal: (t) => `共 ${t} 条`,
             onChange: (p, s) => {
               setPage(p);

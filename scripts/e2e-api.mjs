@@ -1463,6 +1463,74 @@ async function main() {
     check('主管也不能上传备份到临时区（闸在落盘之前，不留文件）', false, '没建成主管账号，无法验证');
   }
 
+  // 权限粒度：销售能开卖出单，但**报废 / 调拨 / 撤销已确认单**必须另外授权。
+  // 以前这三件事都挂在 outbound:write 上，而 SALES 角色天然有它 ——
+  // 等于"开单的人"和"改账的人"是同一个权限，报废还不可逆。
+  const sal = await call('/users', 'POST', { username: 'e2esales', password: 'Sal#12345', displayName: 'E2E 销售', role: 'SALES' });
+  if (sal.status === 200 && sal.data?.id) {
+    const loginSal = await fetch(`${BASE}/auth/login`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'e2esales', password: 'Sal#12345' }),
+    });
+    const salCookie = (loginSal.headers.getSetCookie() ?? []).map((c) => c.split(';')[0]).join('; ');
+    const asSal = async (path, method = 'GET', body) => {
+      const r = await fetch(BASE + path, {
+        method, headers: { 'Content-Type': 'application/json', Cookie: salCookie },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      return { status: r.status, data: await r.json().catch(() => null) };
+    };
+    const me = await asSal('/auth/me');
+    const myPerms = (me.data?.permissions ?? []).join(',');
+    check('销售确实拿到 outbound:write（否则下面几条是在测一个没权限的假身份）', myPerms.includes('outbound:write'), myPerms);
+    check('销售没有 stock:adjust', !myPerms.includes('stock:adjust'), myPerms);
+    check('销售没有 order:cancel', !myPerms.includes('order:cancel'), myPerms);
+
+    const scrap = await asSal('/outbound', 'POST', {
+      type: 'SCRAP', warehouseId, partnerId: null,
+      lines: [{ productId, qty: 1, unitPriceCents: 0, snList: [SN1] }],
+    });
+    check('销售开报废单被拒（403，且说得出要什么权限）', scrap.status === 403 && String(scrap.data?.message ?? '').includes('stock:adjust'), JSON.stringify(scrap.data?.message ?? scrap.status));
+
+    const transfer = await asSal('/outbound', 'POST', {
+      type: 'TRANSFER', warehouseId, targetWarehouseId: warehouseId,
+      lines: [{ productId, qty: 1, unitPriceCents: 0, snList: [SN1] }],
+    });
+    check('销售开调拨单同样被拒', transfer.status === 403, JSON.stringify(transfer.data?.message ?? transfer.status));
+
+    // 权限闸门只管"该不该让他做"，不该被库存状态干扰判据 ——
+    // 所以这里**新建一台专属机器**走完整链路，而不是复用前面用例已经动过状态的 SN1。
+    // （第一版复用 SN1：它到这一步已被作废成 VOIDED，建单因库存状态被拒，
+    //  于是"销售能否撤销"那两条断言一次都没执行，测试却仍然是绿的。）
+    const snForSale = `E2ESAL${Date.now().toString(36).toUpperCase()}`;
+    const mk = await call('/inbound/quick', 'POST', {
+      raw: ['2026-11-28', 'E2E 权限专用机型', 'i7-1365U', '', '16+512', '5000', snForSale, '', '', '', ''].join('\t'),
+      warehouseId,
+      locationId,
+    });
+    const saleDraft = await asSal('/outbound', 'POST', {
+      type: 'SALE', warehouseId, partnerId: customerId,
+      lines: [{ productId: mk.data?.product?.id ?? productId, qty: 1, unitPriceCents: 100, snList: [snForSale] }],
+    });
+    check('销售建普通卖出草稿不会被新权限闸门拦下', saleDraft.status === 200, JSON.stringify(saleDraft.data?.message ?? saleDraft.status));
+    if (saleDraft.status === 200) {
+      const confirmed = await asSal(`/outbound/${saleDraft.data.id}/confirm`, 'POST');
+      check('销售能确认自己开的卖出单（确认仍属 outbound:write）', confirmed.status === 200, JSON.stringify(confirmed.data?.message ?? confirmed.status));
+      const cancelAsSal = await asSal(`/outbound/${saleDraft.data.id}/cancel`, 'POST');
+      check('销售撤销**已确认**的出库单被拒（撤销与开单不再是同一个权限）', cancelAsSal.status === 403, JSON.stringify(cancelAsSal.data?.message ?? cancelAsSal.status));
+      const cancelAsAdmin = await call(`/outbound/${saleDraft.data.id}/cancel`, 'POST');
+      check('管理员撤销同一张单成功', cancelAsAdmin.status === 200, JSON.stringify(cancelAsAdmin.data?.message ?? cancelAsAdmin.status));
+    }
+  } else {
+    check('销售确实拿到 outbound:write（否则下面几条是在测一个没权限的假身份）', false, `建销售账号失败：${JSON.stringify(sal.data?.message ?? sal.status)}`);
+  }
+
+  // 字典必须把这条规则回传出来：界面藏按钮、模糊测试换身份下单，
+  // 都要从同一处读，不能再各抄一份类型清单
+  const dictForPerm = await call('/history/dict');
+  const scrapMeta = (dictForPerm.data?.outboundTypes ?? []).find((t) => t.value === 'SCRAP');
+  check('字典回传 minPermission（界面据此藏按钮，不再各抄一份）', scrapMeta?.minPermission === 'stock:adjust', JSON.stringify(scrapMeta));
+
   // 闸都拦住了，数据库必须还是原样（恢复失败绝不能已经把库换掉）
   // 若干次失败的恢复尝试之后，服务与数据都还在
   const stillAlive = await call('/system/backups');

@@ -326,6 +326,10 @@ export default async function historyRoutes(app: FastifyInstance) {
       label: v.label,
       requiresPartner: !!v.requiresPartner,
       requiresTargetWarehouse: !!v.requiresTargetWarehouse,
+      // 开这种单需要的最低权限（null = 该类型自带的 :write 档）。
+      // 回传而不是让界面各抄一份：界面要据此藏按钮、模糊测试要据此换身份下单，
+      // 三处手写就会有"界面放行、后端 403"。
+      minPermission: v.minPermission ?? null,
       requiresReturn: !!v.requiresReturn,
     })),
   }));

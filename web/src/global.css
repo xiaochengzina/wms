@@ -139,6 +139,21 @@ body {
   }
 }
 
+/* 系统开了「减少动态效果」时不要动：入场动画本身没危害，但 `animation ... both`
+   会在动画期间把内容压在 opacity:0，前庭功能敏感的用户看到的就是一闪，
+   而且在低配机上会短暂"整页空白"。关掉动画、保留最终状态即可。 */
+@media (prefers-reduced-motion: reduce) {
+  .wms-page {
+    animation: none;
+  }
+  .wms-card,
+  .wms-card * {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
 /* ---------- 单据详情：一张表装下全部数据 ---------- */
 /* 抽屉里只有一个四列表（单据信息 6 行 + 每条明细 3 行），外框负责边框与圆角，
    表格自己的圆角剥掉，避免出现"上圆下直"。 */

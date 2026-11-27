@@ -109,6 +109,29 @@
   **但 `InboundOrder.status` 那条注释没动**：`VOIDED` 是**序列号**的状态，
   单据状态本来就只有 DRAFT/CONFIRMED/CANCELLED —— 审查里报的"缺 VOIDED"是误报。
 
+### 权限粒度与前端正确性
+
+- **撤销已确认单据独立成 `order:cancel` 一档**。以前撤销跟着 `inbound:write` / `outbound:write`，
+  而销售角色天然有 `outbound:write` —— 销售能在无人复核下撤销别人确认的出库单、把库存反向冲回来，
+  等于"开单的人"和"改账的人"是同一个权限。撤销会产生反向流水、改变机器状态，
+  不是"删掉刚才点错的那一下"。**拆得尽量小**：作废草稿仍只要 `:write`
+  （草稿只占着 SN、没动库存，是丢弃自己的未完工单；一起抬走会让销售连误建的草稿都清不掉）。
+  新档给 `ADMIN` / `WAREHOUSE`（仓管才是发现扫错码的人），不给 `SALES`。
+- **报废与调拨另外要求 `stock:adjust`**，由 `OUTBOUND_TYPES[type].minPermission` 声明，
+  `/history/dict` 回传。放在元数据里和 `requiresPartner` 同一个理由：
+  一条规则有三个消费者（服务端校验、界面藏按钮、自检换身份下单），手抄三份必有人漏一处。
+- **前端：请求失败不再被显示成"数据是空的"**（本轮最贵的一类，因为它发生在看库存的界面上）：
+  新增 `<LoadError>`，`Screen` 的库位明细、`Inbound` 的库位下拉与待确认草稿、`Loans` 的归还库位
+  全部区分开 `isError` 与"真的是空"；`Money` 不再把 `0` 当空值（服务端确实会写 `unitPriceCents: 0`，
+  零元单据以前和"没填"长得一模一样）。
+- **前端：抽 `useSnResolve()`** 共用序列号解析（debounce + `LIMITS.serialResolve` 预检 + 错误可见），
+  出库与库位页接上 —— 以前同一件事有两份实现，库位页那份既无上限预检也无错误提示，
+  贴 600 个号只得到"已识别 600 个 / 移动 0 台"。
+- 入库页「配置」列改用 `specLine()`（手拼会漏掉"空显卡=核显"，
+  而那条规矩存在的理由就是"之前三处各写一种拼法导致台账对不上"）；
+  `localStorage` 读写包 try/catch（阻止站点数据时是抛异常而非返回 null，而外壳在 ErrorBoundary 之外）；
+  `can()` 参数收成 `Permission` 联合类型；撤销按钮的可见性与服务端档位对齐。
+
 ### 接口层健壮性（第三轮审查 P1/P2）
 
 - **查询串终于有校验了**：新增 `listQuery(req)`，12 个列表接口的 `req.query as Record<string,string>`

@@ -73,11 +73,21 @@ scan(
     const rel = path.relative(ROOT, p).replace(/\\/g, '/');
     if (rel.endsWith('db.ts') || rel.endsWith('writeQueue.ts')) return; // 队列自己与唯一入口
     const src = codeOnly(fs.readFileSync(p, 'utf8'));
-    src.split('\n').forEach((line, i) => {
-      if (/prisma\.[A-Za-z]+\.(create|createMany|update|updateMany|delete|deleteMany|upsert)\s*\(/.test(line)
-        && !/queuedWrite|writeTx|withWriteQueue/.test(line)) {
-        hits.push(`${rel}:${i + 1}：${line.trim().slice(0, 88)}`);
-      }
+    // 注意要用**原文**行来找豁免标记：上面的 src 是 codeOnly(...) 之后的版本，
+    // 整行注释已经被剥掉了 —— 拿它去找写在注释里的标记，永远找不到（第一版就是这样，
+    // 标了豁免却仍然被报违规）。
+    const rawLines = fs.readFileSync(p, 'utf8').split('\n');
+    const lines = src.split('\n');
+    lines.forEach((line, i) => {
+      if (!/prisma\.[A-Za-z]+\.(create|createMany|update|updateMany|delete|deleteMany|upsert)\s*\(/.test(line)) return;
+      if (/queuedWrite|writeTx|withWriteQueue/.test(line)) return;
+      // 显式豁免：往上找 4 行，看到"写队列豁免"就放过。
+      // 目前只有一处该豁免 —— 启动时的"库可写"探针，它跑在 listen 之前、不存在并发，
+      // 而且一旦排进队列就会被看门狗超时打挂，导致"压小上界测自愈"的自检连服务都起不来。
+      // 有标记才放行，是为了让每一处豁免都在代码里留下可见的理由，而不是靠白名单文件。
+      const near = rawLines.slice(Math.max(0, i - 6), i).join(' ');
+      if (near.includes('写队列豁免')) return;
+      hits.push(`${rel}:${i + 1}：${line.trim().slice(0, 88)}`);
     });
   });
   if (hits.length) fails.push({

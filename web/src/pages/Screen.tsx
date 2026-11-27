@@ -37,12 +37,12 @@ import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api, fmtDate, fmtDateTime } from '../api';
 import type { LedgerRow, ScreenData, SerialItem } from '../types';
-import { SERIAL_STATUS } from '@shared/constants';
+import { LIMITS, SERIAL_STATUS } from '@shared/constants';
 import { BRAND, CHART_COLORS } from '../theme';
 import { heatColor, heatRange, HEAT_LEGEND } from '../utils';
 import { specLine } from '@shared/spec';
 import PageContainer from '../ui/PageContainer';
-import { EmptyCell, Money, SnText } from '../ui/Bits';
+import { EmptyCell, LoadError, Money, SnText } from '../ui/Bits';
 import { stockKey } from '../queryKeys';
 
 interface ActiveLoc {
@@ -50,6 +50,14 @@ interface ActiveLoc {
   code: string;
   name: string;
 }
+
+/**
+ * 库位明细弹窗一次拉多少台 —— 这是**界面取数条数**，不是后端会拒的上界，
+ * 所以不进 `LIMITS`（那里只放"超了后端就 400"的数字），但要在这里具名并和
+ * `LIMITS.pageSizeMax` 绑在一起：写超了后端整页 400，弹窗就变成"这个库位是空的"。
+ * 拉到的条数小于 `total` 时上方有 Alert 明说"只列出前 N 台"。
+ */
+const LOCATION_ROWS = Math.min(200, LIMITS.pageSizeMax);
 
 /**
  * 中部两卡固定等高。
@@ -299,7 +307,7 @@ export default function Screen() {
     queryFn: () =>
       api.get<{ items: SerialItem[]; total: number }>('/stock/serials', {
         locationId: activeLoc!.id,
-        pageSize: 200,
+        pageSize: LOCATION_ROWS,
       }),
     enabled: !!activeLoc,
   });
@@ -985,7 +993,21 @@ export default function Screen() {
           loading={locSerials.isLoading}
           pagination={false}
           dataSource={locSerials.data?.items ?? []}
-          locale={{ emptyText: <Empty description="这个库位目前是空的" /> }}
+          locale={{
+            // 这个分支必须分开写：locSerials 失败时 dataSource 也是空数组，
+            // 沿用"这个库位目前是空的"就等于对着网络抖动宣告"这里的货不见了"。
+            // 大屏是仓管核对库存的第一屏，这句话误导的代价比报错大得多。
+            emptyText: locSerials.isError ? (
+              <LoadError
+                error={locSerials.error}
+                onRetry={() => locSerials.refetch()}
+                retrying={locSerials.isFetching}
+                what={`库位 ${activeLoc?.code ?? ''} 的机器`}
+              />
+            ) : (
+              <Empty description="这个库位目前是空的" />
+            ),
+          }}
           columns={[
             { title: '序列号', dataIndex: 'sn', render: (v) => <SnText value={v} /> },
             { title: '型号', ellipsis: true, render: (_, r) => r.product?.name ?? '—' },

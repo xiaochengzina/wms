@@ -52,7 +52,10 @@ export default function CameraScanner({ open, onClose, onDetect, title = '相机
     let timer: ReturnType<typeof setTimeout> | null = null;
 
     setError('');
-    setHits([]);
+    // 注意这里**不清空 hits**：本 effect 的依赖里有 facing / mode（换摄像头、条码↔二维码
+    // 都要重开视频流），跟着一起清会让"已扫到 5 个"整块在点「切换」后凭空消失。
+    // 码其实早就通过 onDetect 上报给页面了（没丢），但操作员看到的是列表空了，
+    // 于是以为没扫上而重扫一遍 —— 清空只在"重新打开扫码窗"时做，见下面那个 effect。
     setReady(false);
     setRes('');
     setTorchOn(false);
@@ -179,6 +182,15 @@ export default function CameraScanner({ open, onClose, onDetect, title = '相机
       if (videoRef.current) videoRef.current.srcObject = null;
     };
   }, [open, facing, mode]);
+
+  /**
+   * 已扫列表只在"这一次打开扫码窗"时清空。
+   * 和上面那个 effect 分开写：上面那个还依赖 facing / mode，把清空放进去等于
+   * "换个摄像头就把刚扫的码忘掉"（见上面注释）。
+   */
+  useEffect(() => {
+    if (open) setHits([]);
+  }, [open]);
 
   // 每扫到新码，把列表滚到底部，保证看到的是刚扫的那个
   useEffect(() => {

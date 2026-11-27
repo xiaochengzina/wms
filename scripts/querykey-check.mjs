@@ -60,7 +60,12 @@ for (const f of files) {
     if (STOCK_VIEWS.includes(first)) bare.push(where);
     else if (!NON_STOCK_DOMAINS.includes(first)) unknown.push(where);
   }
+  // 视图名有两种合法出现方式：直接 `stockKey('screen')`，或传给共用 hook 的 `view: 'outbound'`
+  // （`useSnResolve` / 详情页那类 helper 在内部自己拼 key）。
+  // 以前只匹配前一种，于是把 key 收进 helper 之后调用点全部"隐身"，
+  // 反过来把还在用的目录条目报成过期 —— 本轮就红了两次，而代码是对的、脚本才是错的。
   for (const m of src.matchAll(/stockKey\(\s*'([^']+)'/g)) used.add(m[1]);
+  for (const m of src.matchAll(/\bview:\s*'([^']+)'/g)) used.add(m[1]);
 }
 check(
   '没有库存派生视图绕过 stockKey()',

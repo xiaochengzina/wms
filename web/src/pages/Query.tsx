@@ -4,7 +4,7 @@ import { ReloadOutlined, SearchOutlined } from '@ant-design/icons';
 import { useQuery } from '@tanstack/react-query';
 import { api, fmtDate } from '../api';
 import type { Paged, SerialItem } from '../types';
-import { SERIAL_STATUS } from '@shared/constants';
+import { PAGINATION, SERIAL_STATUS } from '@shared/constants';
 import { BRAND } from '../theme';
 import PageContainer from '../ui/PageContainer';
 import { EmptyCell, Money, SerialStatusTag, SnText } from '../ui/Bits';
@@ -26,7 +26,7 @@ export default function Query() {
   const [form] = Form.useForm<Filters>();
   const [filters, setFilters] = useState<Filters>(INITIAL);
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
+  const [pageSize, setPageSize] = useState(PAGINATION.defaultPageSize);
 
   /** 「内存/硬盘」合写一栏：16+512 → 内存 16、硬盘 512 */
   const params = useMemo(() => {
@@ -164,7 +164,7 @@ export default function Query() {
               pageSize,
               total: data?.total ?? 0,
               showSizeChanger: true,
-              pageSizeOptions: [20, 50, 100, 200],
+              pageSizeOptions: PAGINATION.pageSizes,
               showTotal: (t) => `共 ${t} 台`,
               onChange: (p, ps) => {
                 setPage(p);

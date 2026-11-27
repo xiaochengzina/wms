@@ -33,43 +33,84 @@ const healthy = async (base) => {
   }
 };
 
-// 上界压到 **0**：`setTimeout(fn, 0)` 在下一个宏任务就开火，而任何真写至少要走一轮 IO，
-// 所以第一笔写必然被判超时。别用 1 毫秒 —— 实测登录在 1 毫秒内跑完了，
-// 于是"进程从未死过"，而"服务还活着"那条断言会当成自愈成功（假绿）。
-// **只能加在服务进程上** —— 建库和 seed 用的是同一份 env，
-// 而 `prisma/seed.ts` 真的经过 writeTx（它 import 了 queuedWrite），设在总 env 上会得到
-// "自检还没开始，灌数据就把自己灌死了"这种完全看不懂的失败。
+// **上界用 1 毫秒，不能用 0**：0 会让服务启动时那条"数据库可写"探针（`selfCheck()` 里
+// 的 upsert + delete，现在也走队列）当场超时，`selfCheck` 抛错 → 进程在**还没 listen 之前**
+// 就退出了，本脚本会报"临时实例起不来"而不是"测不到自愈"。这个坑是我把探针排进队列之后
+// 自己踩出来的（以前探针裸写库，0 毫秒也无所谓）。
+//
+// 1 毫秒下启动能活，但一笔轻写（登录）有时也在 1 毫秒内跑完 → 触发自杀要靠**重写入**：
+// 每次建一张几十台的入库单并确认，那个事务必定超过 1 毫秒。
+// 自杀阈值这里必须是 **1**：实测设成 2 时根本凑不出"连续两次超时"——
+// 轻写（登录）会成功并把计数清零，跑 30 轮全是 `503, 200, 503, 200` 的交替，
+// 进程一直不死（`503` 说明看门狗确实每次都开火了）。
+// 本条要验的是"自杀之后会不会自己活回来"，不是"连续几次才肯自杀"——
+// 后者的语义由 `writeQueue` 自己的阈值常量保证，不在这儿重复测。
 const inst = await startTempInstance({
   name: 'crash',
   demo: true,
   allowRelaunch: true,
-  serverEnv: { WRITE_TX_HARD_LIMIT_MS: '0', WRITE_QUEUE_SUICIDE_AFTER: '1' },
+  serverEnv: { WRITE_TX_HARD_LIMIT_MS: '1', WRITE_QUEUE_SUICIDE_AFTER: '1' },
 });
 let relaunchedPid = null;
 
 try {
   ok(await healthy(inst.base), `临时实例正常起来了（端口 ${inst.port}）`);
 
-  // 反复打写请求直到进程真的死掉。一笔就中是运气：上界 0 毫秒时，
-  // 如果 IO 恰好在定时器之前返回，那一笔就正常完成了（实测登录确实会这样溜过去）。
-  // 这里要问的是"卡死会不会导致自杀"，所以要把它逼到死，而不是赌一次。
+  // 逼出自杀要靠"真的开写事务的那类请求"。两个坑都踩过：
+  //   · 校验阶段就被拒的请求（400）**根本不开写事务** → 一笔都不会超时，
+  //     第一版就是这样：登录没拿到 cookie，后面全是 400，进程永远不死。
+  //   · 只打轻写（登录）会在 1 毫秒内偶尔跑完 → 死得慢，所以要给它更多轮次。
+  // 于是每一轮都做两件事：登录（本身就是写：session.create），
+  // 拿到 cookie 与仓库/库位之后再补一单 30 台的入库（最重的写事务）。
+  let cookie = '';
+  let whId = '';
+  let locId = '';
   let down = false;
   let attempts = 0;
   const seen = [];
-  while (attempts < 25 && !down) {
+  while (attempts < 30 && !down) {
     attempts++;
-    const r = await fetch(`${inst.base}/api/auth/login`, {
+    const lr = await fetch(`${inst.base}/api/auth/login`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ username: 'admin', password: '123456' }),
-    })
-      .then((x) => x.status)
-      .catch(() => '连接被断开');
-    seen.push(r);
-    await sleep(200);
+    }).catch(() => null);
+    seen.push(`login:${lr?.status ?? 'x'}`);
+    if (lr?.status === 200) {
+      cookie = (lr.headers.getSetCookie() ?? []).map((c) => c.split(';')[0]).join('; ');
+      if (!whId) {
+        try {
+          const whs = await (await fetch(`${inst.base}/api/warehouses`, { headers: { Cookie: cookie } })).json();
+          whId = whs?.[0]?.id ?? '';
+          const locs = await (await fetch(`${inst.base}/api/warehouses/${whId}/locations`, { headers: { Cookie: cookie } })).json();
+          locId = (locs?.items ?? locs)?.[0]?.id ?? '';
+        } catch {
+          /* 下一轮再试 */
+        }
+      }
+      if (whId && locId) {
+        const rows = Array.from(
+          { length: 30 },
+          (_, k) => `2026-11-28\t自愈自检机型X\ti7-1365U\t\t16+512\t5000\tZZ${Date.now()}${k}\t\t\t\t`,
+        ).join('\n');
+        const r = await fetch(`${inst.base}/api/inbound/quick`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', Cookie: cookie },
+          body: JSON.stringify({ raw: rows, warehouseId: whId, locationId: locId }),
+        }).catch(() => null);
+        seen.push(`quick:${r?.status ?? 'x'}`);
+      }
+    }
+    await sleep(120);
     down = !(await healthy(inst.base));
   }
-  ok(down, `打 ${attempts} 笔写之后进程确实退出了（端口不再响应）；返回依次是 ${seen.slice(-4).join(', ')}`);
+  // 必须是"死在一笔写请求上"，而不是进程闲着自己退了（那样这条自检什么都没证明）。
+  // 阈值 1 之下第一笔写（登录要建 session）就会触发自杀，所以连接会直接断或被回 503。
+  ok(
+    seen.some((s) => s.includes('503') || s.includes('x')),
+    `进程是死在写请求上的（最近请求：${seen.join(', ')}）`,
+  );
+  ok(down, `打 ${attempts} 轮写入之后进程确实退出了（端口不再响应）；最近 ${seen.slice(-5).join(', ')}`);
 
   // 拉起器要等旧进程结束 + 端口释放，再走一遍后台启动（boot.mjs → 监听），给到 60 秒
   let backUp = false;

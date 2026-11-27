@@ -44,15 +44,46 @@ import { api } from '../api';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { useVersion } from '../version';
 import { BRAND, SIDER_GRADIENT } from '../theme';
+import type { Permission } from '@shared/constants';
 
 const { Header, Sider, Content } = Layout;
+
+/**
+ * 侧栏折叠态存 localStorage，但**读写都可能抛**：浏览器设成"阻止所有站点数据"时
+ * 访问 `localStorage` 直接 SecurityError（不是返回 null）。这里要是裸着调，
+ * 外壳的第一个渲染就炸 —— 而 `App.tsx` 的 ErrorBoundary 只包页面、不包外壳，
+ * 结果是整页白屏且没有任何恢复入口，比"记不住折叠状态"严重一百倍。
+ * 所以统一走这两个函数：读失败当没存过，写失败当没必要存。
+ */
+const SIDER_KEY = 'wms.sider.collapsed';
+
+function readCollapsed(): boolean {
+  try {
+    return localStorage.getItem(SIDER_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeCollapsed(collapsed: boolean): void {
+  try {
+    localStorage.setItem(SIDER_KEY, collapsed ? '1' : '0');
+  } catch {
+    /* 隐私模式 / 配额满：折叠态记不住而已，不影响功能 */
+  }
+}
 
 /** 导航唯一出处：路由、菜单、面包屑、权限共用一份配置 */
 export interface NavItem {
   key: string;
   label: string;
   icon: React.ReactNode;
-  perm: string;
+  /**
+   * 收窄成 `Permission` 而不是 `string`：写成 string 时权限名打错一个字
+   * （`'inbound:rid'`）typecheck 全绿，界面表现却是"这个菜单/按钮永远不出现"，
+   * 只能靠人肉对照 `src/shared/constants.ts` 的 PERMISSIONS 才发现。
+   */
+  perm: Permission;
   group: string;
 }
 
@@ -97,7 +128,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const location = useLocation();
   const { message, modal } = AntApp.useApp();
   const { token } = theme.useToken();
-  const [collapsed, setCollapsed] = useState(() => localStorage.getItem('wms.sider.collapsed') === '1');
+  const [collapsed, setCollapsed] = useState(readCollapsed);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [pwdOpen, setPwdOpen] = useState(false);
   const [pwdForm] = Form.useForm();
@@ -108,10 +139,9 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const current = NAV.find((n) => location.pathname === n.key) ?? NAV.find((n) => location.pathname.startsWith(n.key));
 
   const toggleCollapsed = () => {
-    setCollapsed((c) => {
-      localStorage.setItem('wms.sider.collapsed', c ? '0' : '1');
-      return !c;
-    });
+    const next = !collapsed;
+    setCollapsed(next);
+    writeCollapsed(next);
   };
 
   const onMenuClick = ({ key }: { key: string }) => {
@@ -266,19 +296,28 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             </Tooltip>
             {/* 补打标签的入口搬到了「单据中心」：来找机器和补标签本来就是同一件事 */}
             <Dropdown menu={userMenu} placement="bottomRight">
-              <Flex align="center" gap={8} style={{ cursor: 'pointer', padding: '4px 8px', borderRadius: 8 }}>
-                <Avatar
-                  size={30}
-                  style={{ background: `linear-gradient(135deg, ${BRAND.primary}, ${BRAND.primaryBright})`, verticalAlign: 'middle' }}
-                >
-                  {user?.displayName?.slice(0, 1) ?? <UserOutlined />}
-                </Avatar>
+              {/* 触发体换成 Button：原来是裸 Flex（渲染成 div），既不能 Tab 聚焦也响应不了回车，
+                  键盘用户根本打不开"修改密码 / 退出登录"。Button 自带 focus + Enter/Space，
+                  Dropdown 会把点击与 aria 注到它身上。 */}
+              <Button
+                type="text"
+                aria-label="账号菜单"
+                style={{ display: 'inline-flex', alignItems: 'center', gap: 8, padding: '4px 8px' }}
+                icon={
+                  <Avatar
+                    size={30}
+                    style={{ background: `linear-gradient(135deg, ${BRAND.primary}, ${BRAND.primaryBright})`, verticalAlign: 'middle' }}
+                  >
+                    {user?.displayName?.slice(0, 1) ?? <UserOutlined />}
+                  </Avatar>
+                }
+              >
                 {!isMobile && (
                   <Typography.Text style={{ fontSize: 13 }} strong>
                     {user?.displayName}
                   </Typography.Text>
                 )}
-              </Flex>
+              </Button>
             </Dropdown>
           </Flex>
         </Header>
