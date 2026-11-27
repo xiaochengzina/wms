@@ -11,7 +11,18 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const BACKUP_DIR = path.join(ROOT, 'backups');
+// 备份目录与服务侧 backup.ts 同口径：WMS_BACKUP_DIR 优先，否则 <ROOT>/backups。
+// 两边不一致的话，CLI 备到 A 盘、服务端备到 B 盘，出事了在备份列表里找不到对方那份。
+const BACKUP_DIR = (() => {
+  const raw = process.env.WMS_BACKUP_DIR;
+  if (!raw) return path.join(ROOT, 'backups');
+  const dir = path.resolve(raw);
+  if (dir === ROOT || dir === path.dirname(ROOT)) {
+    console.warn(`[backup] WMS_BACKUP_DIR=${raw} 会覆盖项目根，忽略，按默认 backups\\ 处理`);
+    return path.join(ROOT, 'backups');
+  }
+  return dir;
+})();
 const KEEP = 30;
 
 // 库位置与服务侧 env.ts 同口径：WMS_DB_FILE 优先，否则 <ROOT>/data/wms.db。

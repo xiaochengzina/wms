@@ -13,7 +13,26 @@ import { ROOT_DIR } from '../env.ts';
  * 设置存在 AppSetting 表里，重启不丢。
  */
 
-export const BACKUP_DIR = path.join(ROOT_DIR, 'backups');
+/**
+ * 备份目录。默认 `<项目>/backups`，可以用 `WMS_BACKUP_DIR` 指到别的盘。
+ *
+ * 为什么要能改：备份和数据库放同一块盘，盘坏了一起没 —— 这是运维迟早要做的事，
+ * 不该靠"手动改代码"。另外自检也用它把临时实例的备份写到自己的临时目录里，
+ * 不再往仓库 `backups/` 堆真实备份文件（以前每跑一次接口回归就多几份）。
+ *
+ * 注意：Windows 托盘的「打开备份目录」和卸载提示走的是默认路径，
+ * 设了这个变量就得自己去那个目录找（见 README「数据备份」）。
+ */
+export const BACKUP_DIR = (() => {
+  const raw = process.env.WMS_BACKUP_DIR;
+  if (!raw) return path.join(ROOT_DIR, 'backups');
+  const dir = path.resolve(raw);
+  if (dir === ROOT_DIR || dir === path.dirname(ROOT_DIR)) {
+    console.warn(`[backup] WMS_BACKUP_DIR=${raw} 会覆盖项目根，忽略，按默认 backups\\ 处理`);
+    return path.join(ROOT_DIR, 'backups');
+  }
+  return dir;
+})();
 const FILE_PATTERN = /^wms-\d{8}-\d{6}\.db$/;
 
 /**

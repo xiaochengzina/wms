@@ -206,15 +206,19 @@ export async function prepareRestore(req: RestoreRequest) {
     // 所以等一秒再试一次；再失败就明确报错，而不是让整条恢复以一个看不懂的 500 收场。
     let safety: Awaited<ReturnType<typeof createBackup>>;
     try {
-      safety = await createBackup('manual');
-    } catch (err) {
-      if (!/同一秒/.test((err as Error).message)) throw err;
-      await new Promise((r) => setTimeout(r, 1100));
       try {
         safety = await createBackup('manual');
-      } catch (err2) {
-        throw badRequest(`无法为当前数据库生成安全备份：${(err2 as Error).message}。恢复未执行`);
+      } catch (err) {
+        // 同一秒内刚备份过（点完「立即备份」马上点恢复）：等一秒换个时间戳再试
+        if (!/同一秒/.test((err as Error).message)) throw err;
+        await new Promise((r) => setTimeout(r, 1100));
+        safety = await createBackup('manual');
       }
+    } catch (err) {
+      // 所有失败收成同一句话。原来只有"撞名两次"这条路有可读提示，其余（磁盘满、
+      // 备份目录不可写、快照自检没过）是裸 throw，一路落到兜底 500「服务器内部错误」——
+      // 用户完全看不出这跟备份目录有什么关系，而恢复未执行这件事本身也得说清楚。
+      throw badRequest(`无法为当前数据库生成安全备份：${(err as Error).message}。恢复未执行`);
     }
 
     // 换文件时统一从 staging 读：不依赖 backups/ 里的原件在过程中不被删

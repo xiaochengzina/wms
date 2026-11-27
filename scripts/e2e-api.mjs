@@ -7,8 +7,9 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { cleanupDbUrl } from './lib/db-url.mjs';
-import { checkTarget } from './lib/instance.mjs';
+import { checkTarget, startTempInstance } from './lib/instance.mjs';
 import { newUploadTarget, sweepUploads, writeUploadMeta } from '../src/server/services/restore.ts';
 
 /**
@@ -19,6 +20,9 @@ import { newUploadTarget, sweepUploads, writeUploadMeta } from '../src/server/se
  * 会全绿但测的不是这次改动；库里没演示数据会 14 项假失败。这一轮四种都踩过。
  * 想对着现成实例跑（比如调试部署问题）仍然可以显式给 WMS_URL（只写站点地址，不含 /api）。
  */
+// 上传/换库的 staging 目录写死在 ROOT/data（不跟 WMS_DB_FILE 走），所以这里要按同一个口径找文件
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
 // 上传上限压到 4MB：否则"超限被拒"这条用例得真往磁盘写 200MB。
 // 必须在起实例之前设 —— lib/instance.mjs 把 process.env 透传给子进程。
 process.env.WMS_MAX_UPLOAD_BYTES = String(4 * 1024 * 1024);
@@ -1332,6 +1336,61 @@ async function main() {
     // 唯一出口必须在函数末尾的统一 catch 里：它得排在最后一处 createBackup 之后，
     // 否则就是"某条分支里各清一次"的老形状（那种写法漏一条分支就永久留孤儿文件）
     check('那处出口在函数末尾的统一 catch 里', body.lastIndexOf('dropStaged(') > body.lastIndexOf('createBackup('), '位置不对，像是写在某条分支里');
+  }
+
+  // ---------------------------------------------------------------- 安全备份失败（非「同一秒」）
+  // 这条路径以前只能靠结构保证：要触发它得让备份目录不可写，而 BACKUP_DIR 写死在仓库
+  // backups/，自检里不敢动。现在 WMS_BACKUP_DIR 能覆盖，就真造得出来了 ——
+  // 指到一个普通文件底下，mkdirSync 必然失败，而且失败原因不是「同一秒」。
+  {
+    const poison = path.join(inst.tmpDir, 'not-a-dir');
+    fs.writeFileSync(poison, 'x');
+    const bad = await startTempInstance({
+      name: 'e2e-badbackup',
+      backupDir: path.join(poison, 'backups', 'deeper'),
+      // 这个副实例只是临时借来制造"备份目录不可写"，收尾的清理必须还落在主实例的库上；
+      // adoptEnv 默认 true 会把父进程的 WMS_DB_FILE/DATABASE_URL 改成它的库，
+      // 而它一 stop 那个文件就没了 —— 结尾的清理会砍在空气上（实测 error 14）
+      adoptEnv: false,
+    });
+    try {
+      const lr = await fetch(`${bad.base}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: 'admin', password: '123456' }),
+      });
+      const ck = (lr.headers.getSetCookie() ?? []).map((c) => c.split(';')[0]).join('; ');
+      check('备份目录不可写的实例照样能起来（调度器自己 catch，不该拖垮启动）', lr.status === 200, String(lr.status));
+
+      // 用一份真 SQLite 上传，好让校验先放过、把失败逼到"生成安全备份"那一步
+      const realDb = fs.readFileSync(inst.dbFile);
+      const up = await fetch(`${bad.base}/api/system/backups/upload`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream', 'X-File-Name': encodeURIComponent('真库.db'), Cookie: ck },
+        body: realDb,
+      });
+      const upJson = await up.json().catch(() => null);
+      check('真 SQLite 能上传成功（失败要留给安全备份那一步）', up.status === 200 && !!upJson?.uploadId, JSON.stringify(upJson));
+
+      const staged = path.join(ROOT, 'data', upJson.uploadId);
+      check('上传临时文件确实落盘了（后面的"没留下孤儿"才有意义）', fs.existsSync(staged), staged);
+
+      const rs = await fetch(`${bad.base}/api/system/backups/restore`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ck },
+        body: JSON.stringify({ uploadId: upJson.uploadId, password: '123456', phrase: '恢复数据' }),
+      });
+      const rsText = await rs.text();
+      check(
+        '安全备份失败（非同一秒）给的是可读的 400，不是兜底 500',
+        rs.status === 400 && /安全备份/.test(rsText) && /恢复未执行/.test(rsText),
+        `${rs.status} ${rsText.slice(0, 160)}`,
+      );
+      check('这条路径也不留孤儿上传文件', !fs.existsSync(staged) && !fs.existsSync(`${staged}.meta.json`), `${upJson.uploadId} 还在`);
+    } finally {
+      await bad.stop();
+      fs.rmSync(poison, { force: true });
+    }
   }
 
   // 角色闸：主管有 setting:write，但不许恢复

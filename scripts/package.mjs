@@ -483,7 +483,9 @@ ${'='.repeat(46)}
   不会再另起一个进程抢同一个端口。
   手工恢复：systemctl stop wms → 把备份复制成 data/wms.db → 删掉 data/wms.db-wal 与 wms.db-shm
             → systemctl start wms
-  想让自动备份目录挂到别的盘：改 backups/ 或用 .env 指定（见 README「数据备份」）。
+  想让自动备份目录挂到别的盘：在 .env 里写 WMS_BACKUP_DIR=/srv/backup-wms（绝对路径），
+  不设就是 <安装目录>/backups。网页「系统设置 → 备份目录」显示的是实际生效的那个；
+  Windows 托盘的「打开备份目录」始终打开默认的 backups\\，设了变量就得自己去那个目录找。
 
 【六、升级】
   1. 先在网页「系统设置 → 数据备份」点一次「立即备份」

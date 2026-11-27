@@ -96,8 +96,9 @@ function freePort() {
  * @param {boolean} opts.https   需要安全上下文的场景（摄像头 API 只在 https/localhost 下可用）
  * @param {boolean} opts.web     需要前端资源（会先按需 vite build）
  * @param {boolean} opts.adoptEnv 把 WMS_DB_FILE/DATABASE_URL 写进父进程 env，让脚本自己的 Prisma 清理段指向临时库
+ * @param {string}  opts.backupDir 覆盖备份目录（默认临时目录里的 backups）。给"备份目录不可写"这类用例用
  */
-export async function startTempInstance({ name = 'tmp', demo = true, https = false, web = false, adoptEnv = true } = {}) {
+export async function startTempInstance({ name = 'tmp', demo = true, https = false, web = false, adoptEnv = true, backupDir } = {}) {
   const port = await freePort();
   // 服务是"HTTP 端口 + 可选 HTTPS 端口"两个 listener（见 src/server/index.ts）。
   // HTTPS_PORT 默认 443，临时实例不显式指定的话会直接撞用户正在跑的实例，
@@ -112,6 +113,10 @@ export async function startTempInstance({ name = 'tmp', demo = true, https = fal
     ...process.env,
     WMS_DB_FILE: dbFile,
     DATABASE_URL: `file:${dbFile.replace(/\\/g, '/')}`,
+    // 备份目录也指进临时目录：以前临时实例的自动备份、恢复用的安全备份都写进仓库
+    // `backups/`，每跑一次自检就多几份真实备份文件堆在那儿（而且删不掉 —— 它们看起来
+    // 像是"用户自己备份的"）。tmpDir 是整棵递归删的，跟着一起走。
+    WMS_BACKUP_DIR: backupDir ?? path.join(tmpDir, 'backups'),
     PORT: String(port),
     HTTPS: https ? '1' : '0',
     ...(httpsPort ? { HTTPS_PORT: String(httpsPort) } : {}),
@@ -121,6 +126,7 @@ export async function startTempInstance({ name = 'tmp', demo = true, https = fal
   if (adoptEnv) {
     process.env.WMS_DB_FILE = dbFile;
     process.env.DATABASE_URL = env.DATABASE_URL;
+    process.env.WMS_BACKUP_DIR = env.WMS_BACKUP_DIR;
   }
 
   const run = (args) =>
