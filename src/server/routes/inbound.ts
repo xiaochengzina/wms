@@ -11,6 +11,7 @@ import { INBOUND_TYPE_KEYS, INBOUND_TYPES, SERIAL_STATUS } from '../../shared/co
 import { handlerFromRemark, orderHandler } from '../../shared/remark.js';
 import { findDraftHold, lineSns, serialCreates } from '../services/orderSerials.js';
 import { writeExtra } from '../lib/extra.js';
+import { originalInboundHandler } from '../services/inboundHandler.js';
 
 const lineSchema = z.object({
   productId: z.string().min(1, '请选择商品'),
@@ -369,7 +370,8 @@ export default async function inboundRoutes(app: FastifyInstance) {
             locationId: body.locationId || null,
             bizDate: new Date(),
             remark: body.remark || null,
-            handler: body.handler || null,
+            // 界面上填了就用填的；留空就沿用这台机器当初的入库人（而不是留一行空白）
+            handler: body.handler?.trim() || (await originalInboundHandler(tx, serial)),
             extra: writeExtra({ source: 'return-ui' }),
             operatorId: user.id,
             totalQty: 1,

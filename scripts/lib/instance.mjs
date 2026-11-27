@@ -140,16 +140,19 @@ export async function startTempInstance({ name = 'tmp', demo = true, https = fal
   const server = spawn(process.execPath, ['--import', 'tsx', 'src/server/index.ts'], {
     cwd: ROOT,
     env,
-    // 原来这里是 'ignore'：起不来时只能报"退出码 未知"，什么线索都没有。
-    // 改成收集 stderr 尾部，失败时一并打印（正常路径下不刷屏）。
-    stdio: ['ignore', 'ignore', 'pipe'],
+    // 原来两个流都是 'ignore'：起不来时只能报"退出码 未知"，什么线索都没有。
+    // 注意启动横幅走的是 **stdout**（server/index.ts 打印监听地址那段），
+    // 只收 stderr 等于把最有用的"卡在哪一步"丢掉了 —— 两个都要留尾部。
+    stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
   });
-  const stderrTail = [];
-  server.stderr?.on('data', (b) => {
-    stderrTail.push(String(b));
-    if (stderrTail.length > 40) stderrTail.shift();
-  });
+  const tail = { out: [], err: [] };
+  const keep = (buf) => (b) => {
+    buf.push(String(b));
+    if (buf.length > 40) buf.shift();
+  };
+  server.stdout?.on('data', keep(tail.out));
+  server.stderr?.on('data', keep(tail.err));
 
   let exited = null;
   server.on('exit', (code) => (exited = code));
@@ -197,11 +200,14 @@ export async function startTempInstance({ name = 'tmp', demo = true, https = fal
     await new Promise((r) => setTimeout(r, 500));
   }
   if (!ready) {
-    const why = stderrTail.join('').trim().split('\n').slice(-12).join('\n');
+    const dump = (label, buf) => {
+      const text = buf.join('').trim();
+      return text ? `  ${label} 尾部：\n${text.split('\n').slice(-10).map((l) => '    ' + l).join('\n')}` : `  ${label}：（无输出）`;
+    };
+    const why = [dump('stdout', tail.out), dump('stderr', tail.err)].join('\n');
     await stop();
     throw new Error(
-      `临时实例没能在 45 秒内就绪（端口 ${port}，退出码 ${exited ?? '进程还活着但没响应健康检查'}）` +
-        (why ? `\n  服务端 stderr 尾部：\n${why}` : ''),
+      `临时实例没能在 45 秒内就绪（端口 ${port}，退出码 ${exited ?? '进程还活着但没响应健康检查'}）\n${why}`,
     );
   }
 

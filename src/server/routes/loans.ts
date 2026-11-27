@@ -5,6 +5,7 @@ import { badRequest, nextOrderNo, notFound, pageParams, paged, parse } from '../
 import { currentUser, requirePermission } from '../lib/auth.js';
 import { writeAudit } from '../lib/audit.js';
 import { confirmInboundOrder, TX_OPTIONS } from '../services/stock.js';
+import { originalInboundHandler } from '../services/inboundHandler.js';
 import { OUTBOUND_TYPES, RETURN_INBOUND_TYPE, OUT_ON_LOAN_STATUS, SERIAL_STATUS } from '../../shared/constants.js';
 
 /**
@@ -155,6 +156,9 @@ export default async function loanRoutes(app: FastifyInstance) {
           partnerId: src?.partnerId ?? null,
           bizDate: new Date(),
           remark: `${backLabel}（原出库单 ${serial.outboundOrderNo ?? '-'}）`,
+          // 归还动线不再问一遍"谁收的"——直接沿用这台机器当初的入库人，
+          // 否则机器出去一趟，界面上这一列就空了
+          handler: await originalInboundHandler(tx, serial),
           operatorId: user.id,
           totalQty: 1,
           totalAmountCents: serial.costCents,

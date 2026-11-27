@@ -299,6 +299,84 @@ async function main() {
   summary = await call(`/stock/summary?q=E2E`);
   check('撤销后库存回到 2', qtyOf(summary) === 2, `实际 ${qtyOf(summary)}`);
 
+  // ---------------------------------------------------------------- 归还时沿用原入库人
+  // 机器出去一趟再回来，以前"谁收的"这一列就空了 —— 归还动线根本不写 handler。
+  // 现在建归还单时沿用这台机器当初的入库人，并且要能扛住多轮进出。
+  const HSN = `E2EOR${Date.now().toString(36).toUpperCase().slice(-6)}`;
+  /** 先按 SN 查机器档案：型号 / 仓库都以库里记的为准，不能假设是本次新建的那个 productId
+   *  （/inbound/quick 会按粘贴内容自己找或建型号，和 productId 变量不是同一台） */
+  const probeSerial = async () => {
+    const s = (await call(`/stock/serials?q=${HSN}&status=ALL`)).data?.items?.find((x) => x.sn === HSN);
+    return s ? { id: s.id, productId: s.productId, warehouseId: s.warehouse?.id ?? warehouseId } : null;
+  };
+  const mkLoanBack = async (type, label) => {
+    const s = await probeSerial();
+    if (!s) return { fail: '机器档案查不到' };
+    const out = await call('/outbound', 'POST', {
+      type,
+      warehouseId: s.warehouseId,
+      partnerId: customerId,
+      lines: [{ productId: s.productId, qty: 1, unitPriceCents: 0, snList: [HSN] }],
+    });
+    if (out.status !== 200) return { fail: `建${label}单失败：${JSON.stringify(out.data?.message ?? out.status)}` };
+    const conf = await call(`/outbound/${out.data.id}/confirm`, 'POST');
+    if (conf.status !== 200) return { fail: `确认${label}单失败：${JSON.stringify(conf.data?.message ?? conf.status)}` };
+    const now = await probeSerial();
+    const ret = await call(`/loans/${now.id}/return`, 'POST', { locationId });
+    return { ret };
+  };
+
+  const quickH = await call('/inbound/quick', 'POST', {
+    raw: `2026-11-25\tThinkPad X1 Carbon Gen 12\ti7-1365U\t核显\t16+512\t3999\t${HSN}\t张三\t\t\t\t`,
+    warehouseId,
+    locationId,
+  });
+  check('建带入库人的采购单', quickH.status === 200, JSON.stringify(quickH.data?.message ?? quickH.status));
+
+  const loanBack = await mkLoanBack('LOAN', '借出');
+  check('借出并归还走通', !loanBack.fail && loanBack.ret?.status === 200, JSON.stringify(loanBack.fail ?? loanBack.ret?.data?.message ?? loanBack.ret?.status));
+  const backOrder = (await call(`/inbound?q=&status=CONFIRMED&pageSize=50`)).data?.items?.find((o) => o.type === 'LOAN_BACK');
+  const backDetail = backOrder ? (await call(`/inbound/${backOrder.id}`)).data : null;
+  check(
+    '借出归还单沿用原入库人',
+    backDetail?.handler === '张三',
+    JSON.stringify({ handler: backDetail?.handler, type: backDetail?.type }),
+  );
+  const afterLoan = await call(`/stock/serials?q=${HSN}`);
+  check('归还后机器档案仍显示原入库人', afterLoan.data?.items?.[0]?.handler === '张三', JSON.stringify(afterLoan.data?.items?.[0]?.handler));
+
+  // 第二轮：送修返库。此时"当初那张单"已经是上一轮的归还单，入库人必须照样传下来
+  const repairBack = await mkLoanBack('REPAIR', '送修');
+  check('送修并返库走通', !repairBack.fail && repairBack.ret?.status === 200, JSON.stringify(repairBack.fail ?? repairBack.ret?.data?.message ?? repairBack.ret?.status));
+  const orders2 = (await call(`/inbound?status=CONFIRMED&pageSize=50`)).data?.items ?? [];
+  const repairOrder = orders2.find((o) => o.type === 'REPAIR_BACK');
+  const repairDetail = repairOrder ? (await call(`/inbound/${repairOrder.id}`)).data : null;
+  check(
+    '多轮进出后入库人仍传得下来（第 2 级按流水回溯）',
+    repairDetail?.handler === '张三',
+    JSON.stringify({ handler: repairDetail?.handler, type: repairDetail?.type }),
+  );
+
+  // 显式填了就以填的为准（"这次是别人代收的"）
+  const sForSale = await probeSerial();
+  const saleOut = await call('/outbound', 'POST', {
+    type: 'SALE',
+    warehouseId: sForSale?.warehouseId ?? warehouseId,
+    partnerId: customerId,
+    lines: [{ productId: sForSale?.productId ?? productId, qty: 1, unitPriceCents: 0, snList: [HSN] }],
+  });
+  await call(`/outbound/${saleOut.data.id}/confirm`, 'POST');
+  const rtOverride = await call('/inbound/return', 'POST', {
+    sn: HSN,
+    warehouseId: sForSale?.warehouseId ?? warehouseId,
+    locationId,
+    handler: '李四',
+  });
+  const rtOrder = rtOverride.data?.orderId
+    ? (await call(`/inbound/${rtOverride.data.orderId}`)).data
+    : (await call(`/inbound?q=${rtOverride.data?.orderNo}`)).data?.items?.[0];
+  check('退货入库显式填入库人时以填写为准', rtOrder?.handler === '李四', JSON.stringify(rtOrder?.handler ?? rtOverride.data));
+
   // ---------------------------------------------------------------- 撤销入库
   const cancelIn = await call(`/inbound/${inboundId}/cancel`, 'POST');
   check('撤销已确认的采购入库', cancelIn.status === 200 && cancelIn.data?.status === 'CANCELLED', cancelIn.data?.message);
