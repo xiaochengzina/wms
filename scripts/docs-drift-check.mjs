@@ -114,8 +114,21 @@ function changedFiles(base) {
       .split('\n').filter(Boolean).map((l) => l.slice(3).trim());
     return new Set([...out.split('\n'), ...staged.split('\n'), ...working].map((s) => s.trim()).filter(Boolean));
   } catch (err) {
-    console.warn(`  （拿不到 ${base} 的 diff，跳过同步性检查：${String(err.message).split('\n')[0]}）`);
-    return null;
+    // 以前这里是 catch → 打一行警告 → **整条同步性检查静默跳过**。
+    // 而"拿不到基线"恰恰是新克隆 / 浅克隆 / CI 上的常态：
+    // 那条检查是 `AGENTS.md` 核心硬规定唯一的机械防线，
+    // 于是会得到"文档检查通过"的绿，实际什么都没验——这是最大号的假绿。
+    // 现在：默认失败，除非显式指定基线确实存在或明确声明跳过。
+    console.error(`\n✗ 拿不到对比基线（${process.argv[2] ?? 'origin/main'}）：${String(err.message).split('\n')[0]}`);
+    console.error('  同步性检查没法执行，因此**不能算通过**。三种处理方式：');
+    console.error('  1) 拉一下远端：git fetch origin main');
+    console.error('  2) 明确指定一个存在的基线：node scripts/docs-drift-check.mjs HEAD~1');
+    console.error('  3) 确实只想查端点覆盖率（不查同步性）：加 --skip-sync');
+    if (process.argv.includes('--skip-sync')) {
+      console.warn('  → 已按 --skip-sync 跳过同步性检查（本次运行不代表文档已同步）');
+      return null;
+    }
+    process.exit(1);
   }
 }
 
@@ -128,6 +141,30 @@ const codeSet = new Set(code);
 console.log(`\n接口文档自检：代码 ${code.length} 个端点 / 文档记录 ${documented.length} 条`);
 
 let failed = false;
+
+// ---------------------------------------------------------- 0. 文档里的端点数必须对得上
+// 本轮实测：README 两处 + 接口清单开头都写着"82 个端点"，而代码里是 87 ——
+// 上面的覆盖率检查**抓不到这种漂移**（它只比集合内容，不比文中抄写的数字）。
+// 手抄的数字没有出处就是必然漂，所以这里直接拿运行期算出来的值去对。
+{
+  const files = ['docs/接口清单.md', 'README.md', 'docs/架构.md', 'AGENTS.md'];
+  const stale = [];
+  for (const f of files) {
+    if (!fs.existsSync(path.join(ROOT, f))) continue;
+    const text = read(f);
+    for (const m of text.matchAll(/(\d{2,3})\s*个\s*(?:端点|接口)/g)) {
+      if (Number(m[1]) !== code.length) stale.push(`${f}：写着 ${m[1]} 个`);
+    }
+  }
+  if (stale.length) {
+    failed = true;
+    console.log(`\n✗ 文档里手抄的端点数与实际不符（代码里实测 ${code.length} 个）：`);
+    for (const s of stale) console.log(`    - ${s}`);
+    console.log('  要么改文档，要么别在正文里写死这个数字。');
+  } else {
+    console.log(`  ✓ 文档里出现的"N 个端点/接口"都与代码一致（${code.length}）`);
+  }
+}
 
 const missing = code.filter((e) => !docSet.has(e));
 if (missing.length) {
