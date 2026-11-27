@@ -9,6 +9,7 @@ import Screen from './pages/Screen';
 import Inbound from './pages/Inbound';
 import Outbound from './pages/Outbound';
 import Query from './pages/Query';
+import Machine from './pages/Machine';
 import Loans from './pages/Loans';
 import Locations from './pages/Locations';
 import Stocktake from './pages/Stocktake';
@@ -38,6 +39,7 @@ const PAGES: Record<string, React.ComponentType> = {
   '/inbound': Inbound,
   '/outbound': Outbound,
   '/query': Query,
+  '/machine': Machine,
   '/loans': Loans,
   '/locations': Locations,
   '/stocktake': Stocktake,

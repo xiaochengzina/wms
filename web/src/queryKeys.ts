@@ -39,6 +39,7 @@ export const STOCK_VIEWS = [
   'screen-location-serials',
   'screen-recent',
   'query-serials',
+  'machine',
   'loc-machines',
   'locations-move-by-sn',
   'warehouses',

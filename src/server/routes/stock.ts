@@ -9,7 +9,7 @@ import { requirePermission } from '../lib/auth.js';
 import { writeAudit } from '../lib/audit.js';
 import { verifyBalances } from '../services/stock.js';
 import { parseSnList, TX_OPTIONS } from '../services/stock.js';
-import { SERIAL_STATUS, LIMITS, OUT_ON_LOAN_STATUS } from '../../shared/constants.js';
+import { SERIAL_STATUS, LIMITS, OUT_ON_LOAN_STATUS, OUTBOUND_TYPES } from '../../shared/constants.js';
 import { handlerFromRemark, orderHandler } from '../../shared/remark.js';
 
 /** 下拉选项一次最多带多少个商品；超过就标记 productsTruncated，让前端提示改用搜索 */
@@ -22,7 +22,7 @@ const PRODUCTS_OPTIONS_LIMIT = LIMITS.optionsProducts;
  * 读的时候两种都要认。/serials（库位查询、批量补打）和 /resolve（顶栏补打、出库核对）
  * 必须是同一个口径 —— 曾经 resolve 少给了 handler，补打出来的标签就比入库时少印一行入库人。
  */
-async function attachHandler<
+export async function attachHandler<
   T extends { remark: string | null; inboundOrderNo: string | null },
 >(items: T[]) {
   const orderNos = Array.from(new Set(items.map((i) => i.inboundOrderNo).filter(Boolean))) as string[];
@@ -202,8 +202,37 @@ export default async function stockRoutes(app: FastifyInstance) {
     });
     if (!serial) throw notFound(`序列号 ${sn} 不存在`);
 
+    // 履历页要回答的是"这台机器经历了什么"，光有流水不够：
+    //   - 入库人：口径必须和库位查询/补打一致，所以复用 attachHandler，不在这里再拼一遍
+    //   - 库位移动：不在流水里（它是独立业务表 LocationMove），漏掉就等于"搬过架子"查不出来
+    //   - 现在在谁手上：已售/借出/送修时，出库单上的客户才是答案，光看状态标签没用
+    const [moves, outOrder] = await Promise.all([
+      prisma.locationMove.findMany({
+        where: { sn },
+        orderBy: { at: 'asc' },
+        select: { at: true, fromCode: true, toCode: true, operatorName: true, batch: true },
+      }),
+      serial.outboundOrderNo
+        ? prisma.outboundOrder.findUnique({
+            where: { orderNo: serial.outboundOrderNo },
+            select: { orderNo: true, type: true, dueDate: true, partner: { select: { name: true } } },
+          })
+        : Promise.resolve(null),
+    ]);
+
+    const [withHandler] = await attachHandler([serial]);
     return {
-      ...serial,
+      ...withHandler,
+      /** 这台机器当前挂在外面时：哪张出库单、什么类型、借给谁、应还日期 */
+      holder: outOrder
+        ? {
+            orderNo: outOrder.orderNo,
+            type: outOrder.type,
+            typeLabel: OUTBOUND_TYPES[outOrder.type]?.label ?? outOrder.type,
+            partner: outOrder.partner?.name ?? null,
+            dueDate: outOrder.dueDate,
+          }
+        : null,
       timeline: serial.ledgers.map((l) => ({
         id: l.id,
         at: l.occurredAt,
@@ -214,6 +243,7 @@ export default async function stockRoutes(app: FastifyInstance) {
         operator: l.operator?.displayName ?? '-',
         remark: l.remark,
       })),
+      moves,
     };
   });
 

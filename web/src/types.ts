@@ -130,8 +130,10 @@ export interface SerialItem {
   location?: { id: string; code: string; name: string } | null;
   costCents: number;
   inboundOrderNo?: string | null;
-  /** 入库人：来自入库单 extra.handler，老数据回落到备注前缀解析（接口已归一） */
+  /** 入库人：入库单自己的列 `InboundOrder.handler`（接口按 列 → extra → 备注前缀 三级归一后给出） */
   handler?: string | null;
+  /** 备注：跟着机器走；历史上拼过「入库人：」前缀的老数据，读接口已剥掉 */
+  remark?: string | null;
   inboundAt?: string | null;
   outboundOrderNo?: string | null;
   outboundAt?: string | null;
@@ -249,4 +251,26 @@ export interface Options {
   products: Pick<Product, 'id' | 'sku' | 'name' | 'brand' | 'model' | 'costCents' | 'priceCents'>[];
   productsTotal: number;
   productsTruncated: boolean;
+}
+
+/**
+ * GET /stock/serial/:sn —— 一台机器的完整履历（「单据中心」的数据源）。
+ *
+ * `timeline` 来自流水（唯一真相），`moves` 来自 LocationMove 业务表：
+ * 库位移动不是库存变动，所以它**不在流水里**，两块必须都展示才叫"经历了什么"。
+ */
+export interface MachineRecord extends SerialItem {
+  handler?: string | null;
+  timeline: {
+    id: string;
+    at: string;
+    direction: 'IN' | 'OUT';
+    bizType: string;
+    bizNo: string | null;
+    warehouse: string;
+    operator: string;
+    remark: string | null;
+  }[];
+  moves: { at: string; fromCode: string; toCode: string; operatorName: string; batch: string }[];
+  holder: { orderNo: string; type: string; typeLabel: string; partner: string | null; dueDate?: string | null } | null;
 }

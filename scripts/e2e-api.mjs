@@ -941,6 +941,56 @@ async function main() {
   check('备注留空 → 沿用当初的备注（单据上也带出来，不再只留在机器档案）', cfDetail?.remark === '客户预留', JSON.stringify(cfDetail?.remark));
   check('价格留空 → 沿用当初的入库成本', cfDetail?.lines?.[0]?.unitCostCents === 399900, JSON.stringify(cfDetail?.lines?.[0]?.unitCostCents));
 
+  // ---------------------------------------------------------------- 单据中心：一台机器的完整履历
+  // 这个接口原来没有任何页面在用，所以也从来没有回归 —— 现在「单据中心」靠它，
+  // 三块内容（流水、库位移动、当前在谁手上）少一块这一页就是残的。
+  {
+    const MSN = `E2EMS${Date.now().toString(36).toUpperCase().slice(-6)}`;
+    const mIn = await call('/inbound/quick', 'POST', {
+      raw: `2026-11-25\tThinkPad X1 Carbon Gen 12\ti7-1365U\t核显\t16+512\t3999\t${MSN}\t李仓管\t\t\t\t追溯测试机`,
+      warehouseId,
+      locationId,
+    });
+    check('建追溯用机器', mIn.status === 200, JSON.stringify(mIn.data?.message ?? mIn.status));
+    const mRow = (await call(`/stock/serials?q=${MSN}&status=ALL`)).data?.items?.[0];
+
+    const first = await call(`/stock/serial/${MSN}`);
+    check('履历接口返回 200 且带齐三块数据', first.status === 200 && Array.isArray(first.data?.timeline) && Array.isArray(first.data?.moves) && 'holder' in (first.data ?? {}), JSON.stringify(Object.keys(first.data ?? {})));
+    check('入库人从档案层就能读出', first.data?.handler === '李仓管', JSON.stringify(first.data?.handler));
+    const inEvent = (first.data?.timeline ?? []).find((t) => t.bizType === 'PURCHASE_IN');
+    check('流水里有采购入库那条并带上单号', !!inEvent && !!inEvent.bizNo, JSON.stringify(inEvent));
+
+    // 搬一次库位：库位移动不是库存变动，只存在于 LocationMove 表，必须单独并进来
+    const otherLoc = (await call(`/warehouses/${warehouseId}/locations`)).data?.find?.((l) => l.id !== locationId)
+      ?? (await call(`/warehouses/${warehouseId}/locations`)).data?.items?.find?.((l) => l.id !== locationId);
+    if (otherLoc) {
+      const mv = await call('/stock/move-location', 'POST', { serialIds: [mRow.id], locationId: otherLoc.id });
+      check('追溯机搬一次库位', mv.status === 200, JSON.stringify(mv.data?.message ?? mv.status));
+      const afterMove = await call(`/stock/serial/${MSN}`);
+      const moves = afterMove.data?.moves ?? [];
+      check('履历里出现库位移动（含从/到/操作人）', moves.length >= 1 && !!moves[0].fromCode && !!moves[0].toCode && !!moves[0].operatorName, JSON.stringify(moves[0] ?? null));
+    } else {
+      check('履历里出现库位移动（含从/到/操作人）', false, '第二个库位没找到，移库路径没跑起来');
+    }
+
+    // 借出去：holder 要说清"现在在谁手上"
+    const mLoan = await call('/outbound', 'POST', {
+      type: 'LOAN',
+      warehouseId,
+      partnerId: customerId,
+      lines: [{ productId: mRow.productId, qty: 1, unitPriceCents: 0, snList: [MSN] }],
+    });
+    await call(`/outbound/${mLoan.data?.id}/confirm`, 'POST');
+    const outNow = await call(`/stock/serial/${MSN}`);
+    const holder = outNow.data?.holder;
+    check('机器在外面时给出 holder', !!holder, JSON.stringify(holder));
+    check('holder 说清类型、客户与经手单', holder?.typeLabel === '借出' && !!holder?.partner && !!holder?.orderNo, JSON.stringify(holder));
+    check('机器在外面时状态是 LOANED', outNow.data?.status === 'LOANED', String(outNow.data?.status));
+
+    const miss = await call('/stock/serial/NOT-A-REAL-SN-999');
+    check('查不存在的号返回 404 而不是 500', miss.status === 404, JSON.stringify(miss.data?.message ?? miss.status));
+  }
+
   // 历史类型带方向前缀：只查一张表
   const outOther = await call('/history?type=OUT:OTHER');
   check('type=OUT:OTHER 不会把入库的「其它」一起带出来', outOther.status === 200 && (outOther.data?.items ?? []).every((x) => x.direction === 'OUT'), JSON.stringify((outOther.data?.items ?? []).map((x) => x.direction)));

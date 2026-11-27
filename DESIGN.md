@@ -24,7 +24,7 @@
 | `web/src/ui/Bits.tsx` | `SerialStatusTag` `OrderStatusTag` `SnText` `EmptyCell` `Money` `StatCard` |
 | `web/src/components/CameraScanner.tsx` | 相机扫码（`<CameraScanner open onClose onDetect title? />`） |
 | `web/src/components/SerialLabel.tsx` | 单张标签的渲染，`PrintLabel` 与 `LabelData` 都在这里；`label.ts` 只放尺寸与版式开关，`print.css` 管 `@page`。**保持原样** |
-| `web/src/labelPrint.tsx` | 全局打印队列（`LabelPrintProvider`、`labelOfSerial`），顶栏补打与库位批量补打共用同一个引擎 |
+| `web/src/labelPrint.tsx` | 全局打印队列（`LabelPrintProvider`、`labelOfSerial`），单据中心补打、批量补打与库位批量补打共用同一个引擎 |
 | `web/src/queryKeys.ts` | `stockKey(...)` —— **库存派生视图的 queryKey 必须用它起头**；`STOCK_VIEWS` 只是给人看的目录，不再参与刷新逻辑 |
 | `web/src/refresh.ts` | `refreshStockViews(qc)` —— 动过库存的写操作成功后必须调它，不要在页面里各写各的 `invalidateQueries`。它只失效 `['stock']` 前缀，所以**新页面不需要在这里登记任何东西**，只要 key 用了 `stockKey()` 就自动被覆盖 |
 | `web/src/hooks/useIsMobile.ts` | 移动端判断 |

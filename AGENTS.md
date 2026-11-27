@@ -98,10 +98,10 @@ npm run db:migrate     # 已经包含 generate，见下
 ## 四、自检命令
 
 ```bash
-npm run check          # 类型检查 + 解析 41 项 + 完整性模糊测试 + 接口回归 227 项 + queryKey 约定 5 项 + 文档漂移（约 20 秒）
-npm run test:browser   # 界面自检：桌面全流程 / 手机端 14 页 / 标签 3 条 / 相机 / 二维码（约 2 分 10 秒）
+npm run check          # 类型检查 + 解析 41 项 + 完整性模糊测试 + 接口回归 237 项 + queryKey 约定 5 项 + 文档漂移（约 20 秒）
+npm run test:browser   # 界面自检：桌面全流程 / 手机端 15 页 / 标签 3 条 / 相机 / 二维码（约 2 分 10 秒）
 npm run test:ui        # 单独跑某一条：桌面端全流程 + 截图
-npm run test:mobile    # 390×844 逐页查横向溢出（覆盖全部 14 页）
+npm run test:mobile    # 390×844 逐页查横向溢出（覆盖全部 15 页）
 ```
 
 **自检一律是"自带环境"的**（2026-11-27 起）：`scripts/lib/instance.mjs` 会起一个独立临时实例

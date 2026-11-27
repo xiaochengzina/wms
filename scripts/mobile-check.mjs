@@ -146,6 +146,14 @@ await step('query', async () => {
   await shot('06-query');
 });
 
+await step('machine', async () => {
+  await nav('单据中心');
+  await page.getByText('按序列号查一台机器的完整履历').waitFor({ timeout: WAIT });
+  await page.waitForTimeout(800);
+  await measure('单据中心');
+  await shot('06b-machine');
+});
+
 await step('loans', async () => {
   await nav('待还清单');
   await page.getByText('借出和送修的机器都在这儿').waitFor({ timeout: WAIT });

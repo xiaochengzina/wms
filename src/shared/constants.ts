@@ -271,6 +271,32 @@ export const OUTBOUND_BIZ_TYPE = {
   OTHER: 'ADJUST_OUT',
 } as const;
 
+/**
+ * 流水 `bizType` 的中文名 —— 「单据中心」的履历时间轴靠它把 `PURCHASE_IN` 翻成"采购入库"。
+ *
+ * 大部分由两张映射表反向推出来（单据类型的中文名已经在那儿了，不在这里重抄一遍），
+ * 只有三处必须单独交代：撤销腿、以及调拨的两条腿（入库单里没有 TRANSFER 这个类型，
+ * 名字只能由流水自己说）。
+ *
+ * 类型写成 `Record<BizTypeValue, string>` 是故意的：**新增流水类型却没配中文名 = 编译错误**，
+ * 而不是界面上赫然显示一个 `SCRAP_OUT_X` 让人猜。
+ */
+type InboundBizValue = (typeof INBOUND_BIZ_TYPE)[keyof typeof INBOUND_BIZ_TYPE];
+type OutboundBizValue = (typeof OUTBOUND_BIZ_TYPE)[keyof typeof OUTBOUND_BIZ_TYPE];
+export type BizTypeValue = InboundBizValue | OutboundBizValue | 'REVERSE_IN' | 'REVERSE_OUT';
+
+export const BIZ_TYPE_LABELS: Record<BizTypeValue, string> = {
+  ...Object.fromEntries(
+    Object.entries(INBOUND_BIZ_TYPE).map(([k, v]) => [v, INBOUND_TYPES[k]?.label ?? (k === 'TRANSFER' ? '调拨转入' : k)]),
+  ),
+  ...Object.fromEntries(
+    Object.entries(OUTBOUND_BIZ_TYPE).map(([k, v]) => [v, OUTBOUND_TYPES[k]?.label ?? (k === 'TRANSFER' ? '调拨转出' : k)]),
+  ),
+  // 撤销不是一种业务，是对某一笔的反向冲销；名字必须自己说清"撤销了什么"
+  REVERSE_IN: '撤销入库',
+  REVERSE_OUT: '撤销出库',
+} as Record<BizTypeValue, string>;
+
 // ------------------------------------------------------------------ 工具
 
 /** 分 -> 元（字符串，保留两位） */

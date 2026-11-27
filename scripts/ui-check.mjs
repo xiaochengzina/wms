@@ -441,6 +441,54 @@ await step('query', async () => {
   await shot('16-query-cpu');
 });
 
+// ---------------------------------------------------------------- 单据中心（一台机器的完整履历）
+await step('machine', async () => {
+  // 顶栏的补打入口应该已经不在了（搬到这一页来）
+  const headerReprint = await page.locator('.ant-layout-header button[aria-label="补打标签"]').count();
+  if (headerReprint > 0) errors.push('[machine] 顶栏仍挂着「补打标签」入口，但导航里已经搬走');
+
+  await page.locator('.ant-menu-item', { hasText: '单据中心' }).first().click();
+  await page.getByText('按序列号查一台机器的完整履历').waitFor({ timeout: WAIT });
+
+  // 拿一台真在库的机器来查，而不是写死一个号（号可能被上一轮自检出库掉了）
+  const sn = await page.evaluate(async () => {
+    const r = await fetch('/api/stock/serials?status=IN_STOCK&pageSize=1');
+    const d = await r.json();
+    return d?.items?.[0]?.sn ?? '';
+  });
+  if (!sn) {
+    errors.push('[machine] 没有在库机器，这一页等于没测');
+    return;
+  }
+  await page.getByPlaceholder(/扫码枪扫一下/).fill(sn);
+  await page.getByRole('button', { name: '查履历' }).click();
+  await page.getByText(`机器档案 · ${sn}`).waitFor({ timeout: WAIT });
+  await page.waitForTimeout(900);
+
+  const body = await page.locator('body').innerText();
+  if (!/履历（共 \d+ 条）/.test(body)) errors.push('[machine] 没有渲染出履历时间轴');
+  const evtCount = await page.locator('.ant-timeline-item').count();
+  if (evtCount === 0) errors.push('[machine] 履历一条都没有（这台机器至少该有一条入库流水）');
+  // 库位移动不在流水里，必须靠 moves 单独并进来；少了它"经历了什么"就缺一块
+  const moved = await page.evaluate(async (target) => {
+    const r = await fetch('/api/stock/serial/' + encodeURIComponent(target));
+    const d = await r.json();
+    return (d?.moves ?? []).length;
+  }, sn);
+  const moveItems = await page.locator('.ant-timeline-item', { hasText: '库位移动' }).count();
+  if (moved > 0 && moveItems === 0) {
+    errors.push(`[machine] 接口有 ${moved} 条库位移动，时间轴里却一条都没显示`);
+  }
+  if ((await page.getByRole('button', { name: /打印这张标签/ }).count()) === 0) {
+    errors.push('[machine] 档案卡里没有「打印这张标签」');
+  }
+  if ((await page.getByRole('button', { name: /补打标签/ }).count()) === 0) {
+    errors.push('[machine] 批量补打入口不在这一页');
+  }
+  console.log(`     ${sn}：履历 ${evtCount} 条（其中库位移动 ${moveItems} 条）`);
+  await shot('16b-machine');
+});
+
 // ---------------------------------------------------------------- 待还清单
 await step('loans', async () => {
   await page.locator('.ant-menu-item', { hasText: '待还清单' }).first().click();

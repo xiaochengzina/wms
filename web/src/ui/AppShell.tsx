@@ -30,6 +30,7 @@ import {
   LogoutOutlined,
   MenuFoldOutlined,
   MenuUnfoldOutlined,
+  ProfileOutlined,
   SearchOutlined,
   SettingOutlined,
   ShopOutlined,
@@ -43,7 +44,6 @@ import { api } from '../api';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { useVersion } from '../version';
 import { BRAND, SIDER_GRADIENT } from '../theme';
-import LabelReprintButton from '../components/LabelReprintButton';
 
 const { Header, Sider, Content } = Layout;
 
@@ -61,6 +61,7 @@ export const NAV: NavItem[] = [
   { key: '/inbound', label: '收货入库', icon: <ImportOutlined />, perm: 'inbound:read', group: '日常操作' },
   { key: '/outbound', label: '发货出库', icon: <ExportOutlined />, perm: 'outbound:read', group: '日常操作' },
   { key: '/query', label: '库位查询', icon: <SearchOutlined />, perm: 'stock:read', group: '日常操作' },
+  { key: '/machine', label: '单据中心', icon: <ProfileOutlined />, perm: 'stock:read', group: '日常操作' },
   { key: '/loans', label: '待还清单', icon: <FieldTimeOutlined />, perm: 'stock:read', group: '日常操作' },
   { key: '/locations', label: '库位管理', icon: <AppstoreOutlined />, perm: 'stock:read', group: '仓储管理' },
   { key: '/stocktake', label: '库存盘点', icon: <AuditOutlined />, perm: 'stock:read', group: '仓储管理' },
@@ -263,7 +264,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             <Tooltip title="库存大屏">
               <Button type="text" aria-label="库存大屏" icon={<DesktopOutlined />} onClick={() => navigate('/screen')} />
             </Tooltip>
-            <LabelReprintButton />
+            {/* 补打标签的入口搬到了「单据中心」：来找机器和补标签本来就是同一件事 */}
             <Dropdown menu={userMenu} placement="bottomRight">
               <Flex align="center" gap={8} style={{ cursor: 'pointer', padding: '4px 8px', borderRadius: 8 }}>
                 <Avatar
