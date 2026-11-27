@@ -49,6 +49,21 @@ namespace WMS
         private static Process serviceProc;
         private static readonly object procLock = new object();
 
+        // 开机自动拉起：登录后的头几十秒是"机器最忙"的一段时间 —— 杀软第一次扫 node.exe、
+        // 磁盘 100%、上一个实例的数据库句柄还没放手。这些都会让"服务起来又死了"。
+        // 原来这里只有一次机会：失败就把结果留在气泡上，之后 3 秒一次的轮询只负责显示"已停止"，
+        // 永远不会再试 —— 于是现象就是"托盘自己开了，服务却没开，必须右键点一次启动服务"。
+        // 所以启动失败要带退避地重试；但一旦服务真的跑起来过、或者人工动过服务，就交还给人。
+        private static bool bootPending;
+        private static bool bootAnnounced;
+        private static bool serviceEverUp;
+        private static bool userTouchedService;
+        private static int bootAttempts;
+        private static int bootTryBusy;
+        private static long spawnTicks;
+        private const int BootAttemptMax = 12;
+        private const long BootStuckTicks = 60L * TimeSpan.TicksPerSecond;
+
         // 主线程同步上下文：状态检测（TCP + HTTP）挪到后台线程做，结果用它的 Post 送回主线程更新菜单。
         // WinForms.Timer 的 Tick 本来就在 UI 线程上，而 UpdateStatus 里的两次网络请求最坏能阻塞
         // 400ms + 2s —— 服务卡死时（正是最需要托盘的时候）右键菜单会跟着"未响应"。
@@ -97,13 +112,18 @@ namespace WMS
                 // 必须在创建任何控件之前抓主线程上下文（此时 Current 就是 WinForms 的同步上下文）
                 uiCtx = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
                 RotateLogIfNeeded();
-                StartServer();
                 BuildTray();
 
                 statusTimer = new System.Windows.Forms.Timer();
                 statusTimer.Interval = 3000;
-                statusTimer.Tick += delegate { UpdateStatus(); };
+                // 除了刷新状态，还顺带盯"开机自动拉起"这件事：登录时机器忙，
+                // 第一次拉起失败是常态而不是异常，靠这个轮询补试，而不是等人来点一下
+                statusTimer.Tick += delegate { UpdateStatus(); MaybeRetryBootStart(); };
                 statusTimer.Start();
+
+                // 放到消息循环起来之后再拉：StartServer 最坏要等 15 秒，
+                // 这段时间图标还没出现、气泡也弹不出来 —— 登录高峰期反而让人以为"托盘没启动"
+                QueueBootStart();
 
                 Application.Run();
 
@@ -344,9 +364,23 @@ namespace WMS
                     serviceProc.StartInfo = psi;
                     serviceProc.OutputDataReceived += delegate(object s, DataReceivedEventArgs e) { AppendLog(e.Data); };
                     serviceProc.ErrorDataReceived += delegate(object s, DataReceivedEventArgs e) { AppendLog(e.Data); };
+
+                    // 子进程怎么死的必须留痕。原来只有"启动它时抛异常"才写日志，
+                    // 而"起来了、报错退出"（库文件被占、端口被占、.env 写坏）在日志里一点看不出来 ——
+                    // "开机后服务起不来"这种问题就完全没有线索。
+                    Process spawned = serviceProc;
+                    spawned.Exited += delegate
+                    {
+                        int code = -1;
+                        try { code = spawned.ExitCode; } catch { }
+                        AppendLog("[tray] 服务进程退出（PID " + spawned.Id + "，退出码 " + code + "）");
+                    };
+
                     serviceProc.Start();
+                    serviceProc.EnableRaisingEvents = true;
                     serviceProc.BeginOutputReadLine();
                     serviceProc.BeginErrorReadLine();
+                    spawnTicks = DateTime.Now.Ticks;
 
                     // 写 PID 文件，方便外部排查（托盘自己用的是内存里的句柄，不依赖它）
                     try
@@ -365,11 +399,128 @@ namespace WMS
             for (int i = 0; i < 30; i++)
             {
                 if (IsServerListening()) return "started";
+                // 进程已经死了就别再等满 15 秒 —— 那是"启动失败"，不是"还在启动"。
+                // 等满的坏处不只是慢：开机重试窗口里，白等的这 15 秒挤掉了本该马上发起的下一次尝试。
+                if (ChildExited()) return "failed";
                 Thread.Sleep(500);
             }
             // 15 秒还没监听：进程若已退出就是失败，否则仍算"在启动"，交给状态检测后续确认
-            if (serviceProc != null && serviceProc.HasExited) return "failed";
+            if (ChildExited()) return "failed";
             return "starting";
+        }
+
+        /// <summary>子进程是否已经退出（没拉过进程、或对象已被停止流程释放时按"没在跑"算）。</summary>
+        private static bool ChildExited()
+        {
+            try
+            {
+                Process p = serviceProc;
+                return p == null || p.HasExited;
+            }
+            catch
+            {
+                return true;
+            }
+        }
+
+        /// <summary>
+        /// 开机/启动时的"把服务拉起来"这件事：后台执行，失败交给状态轮询补试。
+        /// 放在后台是因为 StartServer 最坏占 15 秒，而这段时间托盘图标和菜单得是能用的
+        /// —— 服务越是不好的时候，越要能马上右键点「重启服务」。
+        /// </summary>
+        private static void QueueBootStart()
+        {
+            bootPending = true;
+            bootAnnounced = false;
+            bootAttempts = 0;
+            AppendLog("[tray] 托盘启动：目录=" + root + " node=" + nodeExe + " 端口=" + port);
+            TryBootStart();
+        }
+
+        private static void TryBootStart()
+        {
+            if (!bootPending || serviceEverUp || userTouchedService) return;
+            if (System.Threading.Interlocked.CompareExchange(ref bootTryBusy, 1, 0) != 0) return;
+            bootAttempts++;
+
+            WaitCallback work = delegate
+            {
+                string r = "failed";
+                try
+                {
+                    // 进程活着却一直不监听（卡死、或在等一个永远不会来的资源）时，光重试没用：
+                    // StartServer 只会回"正在启动"。超过宽限期就换一个新进程。
+                    // 只在这个开机重试窗口里做，且给足 60 秒 —— 冷启动本来就慢，误杀更糟。
+                    if (bootAttempts > 2 && !ChildExited() &&
+                        DateTime.Now.Ticks - spawnTicks > BootStuckTicks)
+                    {
+                        AppendLog("[tray] 上一个服务进程活着但 60 秒没监听，当作卡死处理");
+                        try
+                        {
+                            serviceProc.Kill();
+                            serviceProc.WaitForExit(5000);
+                        }
+                        catch (Exception ex)
+                        {
+                            AppendLog("[tray] 结束卡死的进程失败：" + ex.Message);
+                        }
+                        CleanupChild();
+                    }
+                    r = StartServer();
+                }
+                catch (Exception ex)
+                {
+                    AppendLog("[tray] 拉起异常：" + ex.Message);
+                }
+                // 这把锁必须在这里放开：漏掉它，第一次之后的每一次重试都会被自己挡住，
+                // 表现和"根本没有重试"一模一样 —— 这个错就是这么被实验抓出来的
+                finally
+                {
+                    System.Threading.Interlocked.Exchange(ref bootTryBusy, 0);
+                }
+                ReportBootStartResult(r);
+            };
+            ThreadPool.QueueUserWorkItem(work);
+        }
+
+        /// <summary>一次自动拉起的结论：先记日志，再回主线程决定要不要说话。</summary>
+        private static void ReportBootStartResult(string r)
+        {
+            AppendLog("[tray] 自动拉起第 " + bootAttempts + " 次：" + r);
+            SynchronizationContext ctx = uiCtx;
+            if (ctx == null) return;
+            ctx.Post(new SendOrPostCallback(delegate { AnnounceBootStart(r); }), null);
+        }
+
+        /// <summary>结果回到主线程后怎么说 —— 成功那句话由状态检测说（它带的地址是服务自己报的），这里只管"试完了还是不行"。</summary>
+        private static void AnnounceBootStart(string r)
+        {
+            if (!bootPending) return;
+            if (r == "started" || r == "running")
+            {
+                // 已经确认在监听了，重试这件事到此为止；"服务已启动"由状态检测说，
+                // 它带的地址是服务自己在 /api/health 里报的那个，比托盘猜的 localhost 有用
+                bootPending = false;
+                return;
+            }
+            if (bootAttempts < BootAttemptMax) return;
+
+            bootPending = false;
+            if (bootAnnounced) return;
+            bootAnnounced = true;
+            Balloon(
+                "自动启动了 " + bootAttempts + " 次都没成功。\n\n日志：" + logFile +
+                "\n\n可以先关掉别的服务副本，再右键「启动服务」。",
+                "启动失败",
+                ToolTipIcon.Error);
+        }
+
+        /// <summary>状态轮询顺带照看开机自动拉起：还没成功时再试一次（UI 线程上只做判断）。</summary>
+        private static void MaybeRetryBootStart()
+        {
+            if (!bootPending || serviceEverUp || userTouchedService) return;
+            if (bootAttempts >= BootAttemptMax) return;
+            TryBootStart();
         }
 
         /// <summary>
@@ -378,6 +529,8 @@ namespace WMS
         /// </summary>
         private static bool StopServer()
         {
+            // 人工按了停止/重启，就不再自动拉起 —— 否则"我想停一会儿"会变成"停不下来"
+            userTouchedService = true;
             bool ok;
             HttpPostLocal("/api/system/shutdown", 4000, out ok);
 
@@ -564,7 +717,9 @@ namespace WMS
             tray.DoubleClick += delegate { OpenBrowser(); };
 
             UpdateStatus();
-            Balloon(IsServerListening() ? url + "\n右键图标可管理服务" : "服务没有启动成功，请右键「查看运行日志」");
+            // 这句不能写成"服务没有启动成功"：拉起挪到后台之后，此刻只是"还没确认"。
+            // 结论交给状态检测 —— 起来了说「服务已启动」，一直起不来才说「启动失败」。
+            Balloon("右键图标可管理服务，双击打开系统页面");
         }
 
         private static void UpdateStatus()
@@ -600,6 +755,18 @@ namespace WMS
         {
             if (string.IsNullOrEmpty(got)) return;
             url = got;
+            if (up)
+            {
+                // 起来过就不再自动干预：之后它挂了要不要管是人的决定，
+                // 无人监督地反复重启只会把"为什么起不来"变成"一直在重启"
+                serviceEverUp = true;
+                bootPending = false;
+                if (!bootAnnounced)
+                {
+                    bootAnnounced = true;
+                    Balloon(url, "服务已启动");
+                }
+            }
             // 选中地址写一份诊断文件，方便核对"同事该输哪个地址"（变化时才写）
             if (url != lastUrl)
             {

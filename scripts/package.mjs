@@ -388,16 +388,44 @@ if (!GREEN) {
 // ---------------------------------------------------------------- 压缩
 console.log('  压缩中（绿色版比较慢，请稍等）…');
 const stageSize = dirSize(STAGE);
-execFileSync(
-  'powershell.exe',
-  [
-    '-NoProfile',
-    '-NonInteractive',
-    '-Command',
-    `Compress-Archive -Path '${STAGE}' -DestinationPath '${ZIP}' -CompressionLevel Optimal -Force`,
-  ],
-  { stdio: 'inherit' },
-);
+// 不用 `Compress-Archive`：它把条目名写成**反斜杠**，而 zip 规范（APPNOTE 4.6）要求正斜杠。
+// 资源管理器和 7-Zip 认反斜杠，换别的解压器（unzip、Python zipfile、Mac 归档工具）解出来
+// 就是一堆乱码文件名 —— 现象是"这个包坏了"，而打包这台机器上验过一切正常，最难联想到原因。
+// 这里直接走 .NET 的 ZipArchive，条目名自己拼（正斜杠）。
+// 试过系统自带的 bsdtar：在这套 node_modules 上会段错误（0xC0000005），产物少了 300 个文件还看着像成功。
+const stageFiles = fs.readdirSync(STAGE, { recursive: true, withFileTypes: true }).filter((d) => d.isFile()).length;
+const zipPs = [
+  `$ErrorActionPreference='Stop'`,
+  'Add-Type -AssemblyName System.IO.Compression; Add-Type -AssemblyName System.IO.Compression.FileSystem',
+  `$root=(Resolve-Path -LiteralPath '${STAGE}').Path.TrimEnd('\\')`,
+  // 条目要带顶层目录名：Compress-Archive 原来就是这么排的，解压出来是一个文件夹而不是散一地的文件
+  `$pre=(Split-Path -Leaf $root)+'/'`,
+  `$dst='${ZIP}'`,
+  'if (Test-Path -LiteralPath $dst) { Remove-Item -LiteralPath $dst -Force }',
+  '$fs=[IO.File]::Open($dst,[IO.FileMode]::Create)',
+  'try {',
+  '  $arc=New-Object IO.Compression.ZipArchive($fs,[IO.Compression.ZipArchiveMode]::Create)',
+  '  try {',
+  '    $n=0',
+  "    foreach ($f in [IO.Directory]::GetFiles($root,'*',[IO.SearchOption]::AllDirectories)) {",
+  "      $rel=$pre+$f.Substring($root.Length+1).Replace('\\','/')",
+  '      [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($arc,$f,$rel,[IO.Compression.CompressionLevel]::Optimal) | Out-Null',
+  '      $n++',
+  '    }',
+  "    Write-Output \"entries=$n\"",
+  '  } finally { $arc.Dispose() }',
+  '} finally { $fs.Dispose() }',
+].join('; ');
+const zipOut = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', zipPs], {
+  encoding: 'utf8',
+});
+// 条目数必须和目录里的文件数一致：漏文件不会报错，只会让人在实机上撞到"某个文件不存在"
+const packed = Number((String(zipOut).match(/entries=(\d+)/) ?? [])[1] ?? -1);
+if (packed !== stageFiles) {
+  console.error(`✗ 压缩条目数 ${packed} ≠ 目录文件数 ${stageFiles}，这个包不能用`);
+  process.exit(1);
+}
+console.log(`  ✓ ${packed} 个文件全部入包（条目名用正斜杠）`);
 
 const zipSize = fs.statSync(ZIP).size;
 console.log('');
