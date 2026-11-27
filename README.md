@@ -532,7 +532,7 @@ D:\WMS
 
 ## 九、版本与发版
 
-**当前版本：v0.1.2**。版本号只在 `package.json` 的 `version` 里写一次，服务端启动时读它，前端通过 `/api/health` 拿，所以三处永远一致：
+**当前版本：v0.1.3**（测试版，尚未打 tag 发布）。版本号只在 `package.json` 的 `version` 里写一次，服务端启动时读它，前端通过 `/api/health` 拿，所以三处永远一致：
 
 - 页面左下角（侧边栏底部）
 - 登录页底部
@@ -566,8 +566,8 @@ npm run release -- --green         # 绿色版，约 80MB：零安装，解压�
 
 1. 改 `package.json` 的 `version`
 2. `npm run release`（按目标机器情况选包，见上面「打一个发布包」）
-3. 提交并打标签：`git tag v0.1.2 && git push --tags`
-4. 把 `release/wms-0.1.2.zip` 传到 Gitee 的「发行版」里，或直接拷给要部署的机器
+3. 提交并打标签：`git tag v0.1.3 && git push --tags`
+4. 把 `release/wms-0.1.3.zip` 传到 Gitee 的「发行版」里，或直接拷给要部署的机器
 
 目标机器上的安装步骤写在包内的《安装说明.txt》里，核心就三步：`npm install` → `npm run build` → `npm run setup`，然后双击 `start.bat`。
 
