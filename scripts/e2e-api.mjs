@@ -1947,6 +1947,18 @@ async function main() {
   check('相同配置组合不能重复建档', expectFail(dupCfg, '相同配置'), JSON.stringify(dupCfg.data?.message ?? dupCfg.status));
 
   console.log(`\n通过 ${pass} 项，失败 ${fail} 项`);
+  // 把运行期的断言条数落到一个文件里，让 `test:docs` 拿去比对文档正文——
+  // "接口回归 307 项"这种话写在 README / AGENTS / 自检脚本注释里，改一条断言就漂一次
+  // （本轮就漂过：文档写 251、实际 307；我修完 307 之后自己又把它变成了 326）。
+  // 数字必须由跑出来的一方提供，而不是靠人记得改。
+  try {
+    fs.writeFileSync(
+      path.join(ROOT, '.artifacts', 'assert-count.json'),
+      JSON.stringify({ assertions: pass, failed: fail, at: new Date().toISOString() }),
+    );
+  } catch {
+    /* .artifacts 不存在之类的问题不影响测试结论 */
+  }
   if (fail > 0) {
     console.log('失败明细：');
     for (const f of failures) console.log('  - ' + f);

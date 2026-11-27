@@ -630,7 +630,7 @@ prisma CLI 等约 200MB —— 要么已经打进 `dist`，要么只在开发期
 ```bash
 npm run check
 # = 类型检查 + Excel解析41项 + 完整性模糊测试（8 条不变量）
-#   + 接口回归307项 + queryKey约定5项 + 文档漂移自检         （约 58 秒）
+#   + 接口回归326项 + queryKey约定5项 + 文档漂移自检         （约 58 秒）
 
 npm run test:browser   # 上面那五条之外的 7 条界面自检一次跑完   （约 59 秒）
 ```

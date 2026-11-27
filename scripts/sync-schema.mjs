@@ -1,7 +1,7 @@
 /**
  * 只补加法的数据库结构同步。
  *
- * 存在的理由：绿色包把 Prisma CLI 剪掉了（`package.mjs` 的 GREEN_PRUNE），
+ * 存在的理由：绿色包把 Prisma CLI 剪掉了（`package.mjs` 的 PRUNE 清单），
  * 所以"发版后结构落后"这件事在那种部署上没法用 `npm run db:push` 解决，
  * 而用户手里只有一个双击的 bat。
  *

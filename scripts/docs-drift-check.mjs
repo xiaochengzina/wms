@@ -142,6 +142,42 @@ console.log(`\n接口文档自检：代码 ${code.length} 个端点 / 文档记�
 
 let failed = false;
 
+// ---------------------------------------------------------- 0b. 文档里的"接口回归 N 项"必须对得上
+// 数字由 `test:api` 写在 .artifacts/assert-count.json 里（跑出来的一方提供），
+// 而不是靠人记得改文档。文件不在（没跑过 api）时报出来，但不算失败——
+// 因为 `check` 的顺序保证了跑到这里之前 test:api 已经跑过。
+{
+  const statFile = path.join(ROOT, '.artifacts', 'assert-count.json');
+  if (fs.existsSync(statFile)) {
+    let actual = 0;
+    try {
+      actual = Number(JSON.parse(read(path.join('.artifacts', 'assert-count.json'))).assertions) || 0;
+    } catch {
+      actual = 0;
+    }
+    if (actual > 0) {
+      const stale = [];
+      for (const f of ['README.md', 'AGENTS.md', 'docs/扩展开发指南.md', 'scripts/ui-check.mjs', 'scripts/concurrency-check.mjs']) {
+        if (!fs.existsSync(path.join(ROOT, f))) continue;
+        const text = read(f);
+        for (const m of text.matchAll(/(?:接口回归|接口自检)\s*(\d{3,4})\s*项/g)) {
+          if (Number(m[1]) !== actual) stale.push(`${f}：写着 ${m[1]} 项`);
+        }
+      }
+      if (stale.length) {
+        failed = true;
+        console.log(`\n✗ 文档/注释里抄写的接口回归条数与运行结果不符（本次实测 ${actual} 项）：`);
+        for (const s of stale) console.log(`    - ${s}`);
+        console.log('  改文档，或者干脆别在正文里写死这个数字。');
+      } else {
+        console.log(`  ✓ 文档里的"接口回归 N 项"与运行结果一致（${actual}）`);
+      }
+    }
+  } else {
+    console.log('  （没找到 .artifacts/assert-count.json —— 跳过断言数比对；跑过 npm run test:api 就有了）');
+  }
+}
+
 // ---------------------------------------------------------- 0. 文档里的端点数必须对得上
 // 本轮实测：README 两处 + 接口清单开头都写着"82 个端点"，而代码里是 87 ——
 // 上面的覆盖率检查**抓不到这种漂移**（它只比集合内容，不比文中抄写的数字）。

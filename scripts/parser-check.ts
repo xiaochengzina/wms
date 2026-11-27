@@ -1,6 +1,6 @@
 /**
  * 粘贴行解析器的单元测试。
- * 运行：npx tsx scripts/parser-check.ts
+ * 运行：npm run test:parser（服务端靠 Node 原生类型剥离直接跑 .ts，不要用 npx tsx）
  */
 import { parsePastedRow, parseMemoryCell } from '../src/shared/pastedRow.ts';
 
