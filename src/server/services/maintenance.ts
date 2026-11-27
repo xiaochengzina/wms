@@ -118,6 +118,11 @@ export async function runMaintenance(reason: 'startup' | 'daily'): Promise<Healt
     const days = setting ? Number(setting.value) : 730;
     if (Number.isFinite(days) && days > 0) {
       const before = new Date(Date.now() - days * 86400000);
+      // 审计保留期清理：必须先把待删 id 批量查出来再删（一次性 deleteMany 按条件写
+      // 会在 SQLite 上锁太久，实测一次清 6000 条能把维护任务卡住）。
+      // 这是审计的**维护路径**、不是把审计当日志表读给业务看，故给显式豁免标记
+      // （conventions-check 规则 8 只放行带标记的地方，避免白名单被悄悄扩大）。
+      // 审计豁免
       const removed = await deleteExpired(
         (cut, take) => prisma.auditLog.findMany({ where: { at: { lt: cut } }, select: { id: true }, take }),
         (ids) => prisma.auditLog.deleteMany({ where: { id: { in: ids } } }).then((r) => r.count),

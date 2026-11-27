@@ -161,7 +161,11 @@ export default async function productRoutes(app: FastifyInstance) {
       if (clash) throw conflict(`改出来的配置和型号「${clash.name}」（${clash.sku}）重复，库存会混，不能保存`);
     }
 
-    const product = await prisma.product.update({ where: { id }, data: { ...body, ...(specKey ? { specKey } : {}) } });
+    // 这条是修完一批之后被 conventions-check 逮到的漏网：
+    // 当时只把 create 和 toggle 排了队，PUT 这条没跟上（同一个文件里两种写法最容易漏）。
+    const product = await queuedWrite(() =>
+      prisma.product.update({ where: { id }, data: { ...body, ...(specKey ? { specKey } : {}) } }),
+    );
     await writeAudit(req, { action: 'PRODUCT_UPDATE', targetType: 'Product', targetId: id, detail: body });
     return product;
   });

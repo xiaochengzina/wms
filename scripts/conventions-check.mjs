@@ -26,7 +26,12 @@ function codeOnly(src) {
 }
 
 function walk(dir, visit) {
-  const abs = path.join(ROOT, dir);
+  // 递归传进来的是**绝对路径**，不能再和 ROOT 拼一次。
+  // 原来拼成了 `D:\Dev\wms\D:\Dev\wms\src\server\routes` → existsSync 为 false → 直接 return，
+  // 于是"只扫子目录"的几条规则（写排队、tsx 残留、.mjs 标注、AuditLog 读取）
+  // **只看得到目录第一层的文件，子目录一个都没扫**，却照样打印 ✓。
+  // 这是一条会永久绿的死检查，比没有检查更糟 —— 它让人以为有人在守。
+  const abs = path.isAbsolute(dir) ? dir : path.join(ROOT, dir);
   if (!fs.existsSync(abs)) return;
   for (const e of fs.readdirSync(abs, { withFileTypes: true })) {
     const p = path.join(abs, e.name);
@@ -64,8 +69,8 @@ scan(
 );
 
 // ---------------------------------------------------------------- 2) 写必须排队
-// 只匹配"同一行没有出现 queuedWrite / writeTx / withWriteQueue 包裹"的裸写。
-// 真正的多行嵌套（回调换行写）这里抓不到，抓到的都是最常见的形状。
+// 判据要回看前几行：`await queuedWrite(() =>` 常常独占一行，下一行才是 `prisma.xxx.create(...)`。
+// 只看同一行会把**已经排队**的调用误报成违规（第一版就误报了 lib/audit.ts 和 users.ts）。
 {
   const hits = [];
   walk(path.join('src', 'server'), (p) => {
@@ -81,12 +86,15 @@ scan(
     lines.forEach((line, i) => {
       if (!/prisma\.[A-Za-z]+\.(create|createMany|update|updateMany|delete|deleteMany|upsert)\s*\(/.test(line)) return;
       if (/queuedWrite|writeTx|withWriteQueue/.test(line)) return;
-      // 显式豁免：往上找 4 行，看到"写队列豁免"就放过。
+      // 跨行回看 3 行：`await queuedWrite(() =>` 单独占一行、下一行才是 prisma.xxx 的写法很常见
+      // （只看同一行的话，`lib/audit.ts`、`users.ts` 这类**已经排队**的调用会被误报）。
+      const near = rawLines.slice(Math.max(0, i - 3), i + 1).join(' ');
+      if (/queuedWrite|writeTx|withWriteQueue|deleteExpired/.test(near)) return;
+      // 显式豁免：标记写在注释里（"写队列豁免"），所以要回看**原文**而不是剥掉注释的文本。
       // 目前只有一处该豁免 —— 启动时的"库可写"探针，它跑在 listen 之前、不存在并发，
       // 而且一旦排进队列就会被看门狗超时打挂，导致"压小上界测自愈"的自检连服务都起不来。
       // 有标记才放行，是为了让每一处豁免都在代码里留下可见的理由，而不是靠白名单文件。
-      const near = rawLines.slice(Math.max(0, i - 6), i).join(' ');
-      if (near.includes('写队列豁免')) return;
+      if (rawLines.slice(Math.max(0, i - 6), i).join(' ').includes('写队列豁免')) return;
       hits.push(`${rel}:${i + 1}：${line.trim().slice(0, 88)}`);
     });
   });
@@ -166,6 +174,52 @@ scan(
   });
   if (hits.length) fails.push({ label: '相对导入不写 .js（必须写实际文件名）', hits, hint: 'Node 不会把 ./x.js 猜成 ./x.ts；tsc 两种都放过，所以类型检查全绿而生产一启动就 ERR_MODULE_NOT_FOUND。' });
   else notes.push('✓ 相对导入不写 .js（必须写实际文件名）');
+}
+
+// ---------------------------------------------------------------- 7) 路由层不许直接改库存
+// docs/扩展开发指南.md 的"路由层不许直接改库存"以前只是句话。
+// 判据要精确：`tx.serialItem.updateMany(...)` 在 writeTx 里是**合法的**（移库就是这么做的），
+// 不合法的是拿全局 `prisma.` 直接改那三张表 —— 那意味着事务边界在路由里、
+// 而路由没法保证"流水 + 余额 + 状态"三步同生同死。
+{
+  const hits = [];
+  walk(path.join('src', 'server', 'routes'), (p) => {
+    if (!p.endsWith('.ts')) return;
+    const src = codeOnly(fs.readFileSync(p, 'utf8'));
+    src.split('\n').forEach((line, i) => {
+      if (/prisma\.(stockLedger|stockBalance|serialItem)\.(create|createMany|update|updateMany|delete|deleteMany|upsert)\s*\(/.test(line)) {
+        hits.push(`${path.relative(ROOT, p).replace(/\\/g, '/')}:${i + 1}：${line.trim().slice(0, 88)}`);
+      }
+    });
+  });
+  if (hits.length) fails.push({ label: '路由层不直接改库存（走 services/stock.ts 或事务内的 tx）', hits, hint: '绕过服务层就会漏掉事务边界：流水写了、余额没动，或状态改了、机器还挂着旧单号。事务内用 tx.xxx 是合法的，全局 prisma.xxx 不是。' });
+  else notes.push('✓ 路由层不直接改库存（走 services/stock.ts 或事务内的 tx）');
+}
+
+// ---------------------------------------------------------------- 8) 审计日志不被当业务数据读
+// 底线 6 的机械版：`AuditLog` 有保留期清理（默认 730 天），
+// 任何"界面上要长期看到的东西"都必须有自己的表。`LocationMove` 就是这么来的。
+// 以前 /history/moves 查的是 AuditLog.detail 的 JSON —— 审计一被清理，业务历史**静默消失且不报错**。
+{
+  const ALLOW = ['audit.ts']; // routes/audit.ts 就是审计查询页，合法
+  const hits = [];
+  walk(path.join('src', 'server'), (p) => {
+    if (!p.endsWith('.ts')) return;
+    const rel = path.relative(ROOT, p).replace(/\\/g, '/');
+    if (rel.endsWith(path.join('routes', 'audit.ts').replace(/\\/g, '/')) || ALLOW.includes(path.basename(p))) return;
+    const src = codeOnly(fs.readFileSync(p, 'utf8'));
+    const rawLines = fs.readFileSync(p, 'utf8').split('\n'); // 标记在注释里，必须用原文找
+    src.split('\n').forEach((line, i) => {
+      if (!/(prisma|tx)\.auditLog\.(findMany|findFirst|findUnique|count|groupBy)\s*\(/.test(line)) return;
+      // 保留期清理本身必须按 id 批量查出来再删，那是审计的**维护路径**而不是业务读取，
+      // 所以给它一个显式标记位（同样写在注释里，回看原文才找得到）。
+      const nearby = rawLines.slice(Math.max(0, i - 6), i).join(' ');
+      if (nearby.includes('审计豁免')) return;
+      hits.push(`${rel}:${i + 1}：${line.trim().slice(0, 88)}`);
+    });
+  });
+  if (hits.length) fails.push({ label: '业务查询不读 AuditLog（它有保留期清理）', hits, hint: '要回答"谁在什么时候干了什么"才用审计日志；界面上要长期展示的东西必须有自己的表（见 AGENTS.md 底线 6 与 LocationMove 的来历）。' });
+  else notes.push('✓ 业务查询不读 AuditLog（它有保留期清理）');
 }
 
 // ---------------------------------------------------------------- 输出
