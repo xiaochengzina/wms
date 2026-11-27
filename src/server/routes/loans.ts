@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { prisma } from '../db.js';
+import { prisma, writeTx } from '../db.js';
 import { badRequest, nextOrderNo, notFound, pageParams, paged, parse } from '../lib/http.js';
 import { currentUser, requirePermission } from '../lib/auth.js';
 import { writeAudit } from '../lib/audit.js';
@@ -244,7 +244,7 @@ export default async function loanRoutes(app: FastifyInstance) {
     // 建草稿 + 确认放进同一个事务（与 /inbound/quick 同一条路子）：
     // 原来分两个事务、靠 catch 里的补偿作废兜底，进程挂在中间就留下一张孤儿 DRAFT 单，
     // 而这张单会一直占着"待还清单已经少了这台"的状态。
-    const draft = await prisma.$transaction(async (tx) => {
+    const draft = await writeTx(async (tx) => {
       const orderNo = await nextOrderNo(tx as any, 'RK');
       const created = await tx.inboundOrder.create({
         data: {

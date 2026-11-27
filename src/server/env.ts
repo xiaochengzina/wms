@@ -46,7 +46,30 @@ const dbFile = process.env.WMS_DB_FILE
   : path.join(DATA_DIR, 'wms.db');
 
 fs.mkdirSync(path.dirname(dbFile), { recursive: true });
-process.env.DATABASE_URL = `file:${dbFile.replace(/\\/g, '/')}`;
+process.env.DATABASE_URL = `file:${dbFile.replace(/\\/g, '/')}?${dbUrlParams()}`;
+
+/**
+ * SQLite 的连接池与超时。
+ *
+ * Prisma 对 SQLite 默认只给**一条连接**（实测：不加参数时 4 个人同时入库，中位耗时从 53ms
+ * 顶到 5.2 秒、45% 请求报 500，而 CPU 是空的 —— 所有人都在同一条连接上排队，
+ * 连"每个请求都要查一次会话"的读也一起堵住）。WAL 下"多读一写"是 SQLite 的正常形态，
+ * 读并行不需要额外的正确性保证；写仍由数据库自己的写锁串行，而且已经先在服务层的
+ * 写队列里排过队（见 services/writeQueue.ts），不会一边等锁一边占着连接。
+ *
+ * socket_timeout 默认 5 秒，比单据事务自己的 TX_OPTIONS（30 秒）还短 ——
+ * 等于"数据库还在排队就先给用户一个 500"。抬到 30 秒，让它不小于业务事务的上界。
+ */
+function dbUrlParams(): string {
+  const limit = Number(process.env.DB_CONNECTION_LIMIT ?? 20);
+  const socketMs = Number(process.env.DB_SOCKET_TIMEOUT_MS ?? 30_000);
+  if (!Number.isFinite(limit) || limit < 1 || limit > 100) {
+    console.warn(`[env] DB_CONNECTION_LIMIT=${process.env.DB_CONNECTION_LIMIT} 不像话，按 20 处理`);
+  }
+  const safeLimit = Number.isFinite(limit) && limit >= 1 && limit <= 100 ? limit : 20;
+  const safeSocket = Number.isFinite(socketMs) && socketMs >= 1000 ? socketMs : 30_000;
+  return `connection_limit=${safeLimit}&socket_timeout=${safeSocket}`;
+}
 
 export const config = {
   port: Number(process.env.PORT ?? 80),

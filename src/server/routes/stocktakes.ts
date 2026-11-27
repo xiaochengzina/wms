@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { prisma } from '../db.js';
+import { prisma, writeTx } from '../db.js';
 import { badRequest, nextOrderNo, notFound, pageParams, paged, parse } from '../lib/http.js';
 import { currentUser, requirePermission } from '../lib/auth.js';
 import { writeAudit } from '../lib/audit.js';
@@ -139,7 +139,7 @@ export default async function stocktakeRoutes(app: FastifyInstance) {
       throw badRequest('这个范围里没有在库机器，不需要盘点');
     }
 
-    const created = await prisma.$transaction(async (tx) => {
+    const created = await writeTx(async (tx) => {
       const code = await nextOrderNo(tx as any, 'PD');
       return tx.stocktake.create({
         data: {
@@ -226,7 +226,7 @@ export default async function stocktakeRoutes(app: FastifyInstance) {
     if (st.status !== 'DRAFT') throw badRequest('这单已经结束了，不能再扫');
 
     const now = new Date();
-    const result = await prisma.$transaction(async (tx) => {
+    const result = await writeTx(async (tx) => {
       const existing = await tx.stocktakeItem.findMany({ where: { stocktakeId: id, sn: { in: sns } } });
       const bySn = new Map(existing.map((i) => [i.sn, i]));
 

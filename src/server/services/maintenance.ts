@@ -3,12 +3,13 @@ import path from 'node:path';
 import { prisma } from '../db.js';
 import { ROOT_DIR } from '../env.js';
 import { verifyBalances } from './stock.js';
+import { withWriteQueue } from './writeQueue.js';
 
 /**
  * 例行维护 —— 正式系统的"体检"，全部是自动的：
  *
  *   1. 清理过期会话（不然 Session 表只增不减）
- *   2. WAL 检查点（把 -wal 文件合并回主库，防止它无限膨胀）
+ *   2. WAL 检查点（PASSIVE：能合并多少合并多少，绝不为了清空 -wal 去顶住用户的写）
  *   3. 自动对账（用流水重算余额，和余额表比对）—— 数据完整性的"哨兵"
  *   4. 审计日志按保留期清理（默认 730 天，`audit.retentionDays` 可改，0 = 永不删）
  *   5. 运行日志体积提醒（文件被托盘持有，只能提醒运维在停服后归档）
@@ -43,15 +44,20 @@ export async function runMaintenance(reason: 'startup' | 'daily'): Promise<Healt
 
   // 1. 过期会话清理
   try {
-    const del = await prisma.session.deleteMany({ where: { expiresAt: { lt: new Date() } } });
+    const del = await withWriteQueue(() => prisma.session.deleteMany({ where: { expiresAt: { lt: new Date() } } }));
     report.sessionsRemoved = del.count;
   } catch (err: any) {
     console.warn('[maintenance] 会话清理失败：', err?.message ?? err);
   }
 
-  // 2. WAL 检查点（TRUNCATE：合并并清空 -wal 文件）
+  // 2. WAL 检查点。
+  //    这里必须用 PASSIVE，不能用 TRUNCATE：TRUNCATE 要拿到独占才能清空 -wal，
+  //    有人在写的时候它会一边等一边把后面的写者顶住 —— 实测压测期间每个入库事务都要等 5 秒
+  //    （正好是 busy_timeout），维护任务自己的清理也直接失败。
+  //    PASSIVE 只做"现在能合并多少就合并多少"，从不等待、从不阻塞写者；
+  //    真正需要把 -wal 归零的是关闭路径（shutdown 里那句 TRUNCATE 保留，那时没有别的写者）。
   try {
-    await prisma.$queryRawUnsafe('PRAGMA wal_checkpoint(TRUNCATE);');
+    await prisma.$queryRawUnsafe('PRAGMA wal_checkpoint(PASSIVE);');
   } catch (err: any) {
     report.walCheckpoint = String(err?.message ?? err).slice(0, 120);
   }
@@ -79,7 +85,7 @@ export async function runMaintenance(reason: 'startup' | 'daily'): Promise<Healt
     const days = setting ? Number(setting.value) : 730;
     if (Number.isFinite(days) && days > 0) {
       const before = new Date(Date.now() - days * 86400000);
-      const del = await prisma.auditLog.deleteMany({ where: { at: { lt: before } } });
+      const del = await withWriteQueue(() => prisma.auditLog.deleteMany({ where: { at: { lt: before } } }));
       if (del.count > 0) console.log(`[maintenance] 清理 ${days} 天前的审计日志 ${del.count} 条`);
     }
   } catch (err: any) {

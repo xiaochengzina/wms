@@ -196,5 +196,36 @@ if (changed) {
   }
 }
 
+// ---------------------------------------------------------------- 写事务必须走 writeTx
+// 直接 prisma.$transaction(...) 也能跑，而且跑得挺好 —— 只有在"几个人同时点确认"时才暴露：
+// 等数据库写锁的那段时间里连接被占着，池子占满之后连读都要排队（实测 2 核机 4 个并发
+// 就把中位耗时顶到 5 秒、45% 请求 500）。这条规矩光靠注释守不住，所以机械检查。
+{
+  const offenders = [];
+  const scan = (absDir) => {
+    for (const e of fs.readdirSync(absDir, { withFileTypes: true })) {
+      const p = path.join(absDir, e.name);
+      if (e.isDirectory()) scan(p);
+      else if (e.name.endsWith('.ts') && p !== path.join(ROOT, 'src', 'server', 'db.ts')) {
+        const src = fs.readFileSync(p, 'utf8');
+        src.split('\n').forEach((line, i) => {
+          if (/prisma\.\$transaction\s*\(/.test(line) && !/^\s*(\/\/|\*|\/\*)/.test(line)) {
+            offenders.push(`${path.relative(ROOT, p).replace(/\\/g, '/')}:${i + 1}：${line.trim().slice(0, 90)}`);
+          }
+        });
+      }
+    }
+  };
+  scan(path.join(ROOT, 'src', 'server'));
+  if (offenders.length) {
+    failed = true;
+    console.log(`\n✗ 有 ${offenders.length} 处绕开写队列直接开事务：`);
+    for (const o of offenders) console.log(`    - ${o}`);
+    console.log('  多语句写事务请走 db.ts 的 writeTx(...)，否则并发下会占着连接等写锁（见 services/writeQueue.ts）。');
+  } else {
+    console.log('  ✓ 写事务都走 writeTx（并发下不会占着连接等写锁）');
+  }
+}
+
 if (!failed) console.log('\n✓ 接口文档与代码一致，且接口层改动已同步文档。');
 else process.exitCode = 1;

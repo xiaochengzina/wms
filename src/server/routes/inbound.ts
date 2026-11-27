@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { prisma } from '../db.js';
+import { prisma, writeTx } from '../db.js';
 import { badRequest, conflict, notFound, nextOrderNo, pageParams, paged, parse, toDate } from '../lib/http.js';
 import { currentUser, requirePermission } from '../lib/auth.js';
 import { writeAudit } from '../lib/audit.js';
@@ -182,7 +182,7 @@ export default async function inboundRoutes(app: FastifyInstance) {
     await validateRefs(body);
     const { rows, totalQty, totalAmount } = normalizeLines(body.lines, body.type);
 
-    const order = await prisma.$transaction(async (tx) => {
+    const order = await writeTx(async (tx) => {
       const orderNo = await nextOrderNo(tx as any, 'RK');
       return tx.inboundOrder.create({
         data: {
@@ -258,7 +258,7 @@ export default async function inboundRoutes(app: FastifyInstance) {
     // 建型号 + 建草稿 + 确认，全在同一个事务里：中途任何一步失败整体回滚。
     // 原来 findOrCreateProduct 在事务外，"SN 重复"这类后面才失败的请求会留下
     // 一个没有任何机器挂着的半成品型号 —— 而接口文档一直写着"不会留下半成品型号"。
-    const { order, product, created } = await prisma.$transaction(async (tx) => {
+    const { order, product, created } = await writeTx(async (tx) => {
       const { product, created } = await findOrCreateProduct({ model, cpu, gpu, ram, disk, costCents }, tx);
       const orderNo = await nextOrderNo(tx as any, 'RK');
       const draft = await tx.inboundOrder.create({
@@ -362,7 +362,7 @@ export default async function inboundRoutes(app: FastifyInstance) {
     // 现在和经手人一样，界面留空 = 用旧值，界面填了 = 用填的。
     const returnRemark = body.remark?.trim() || serial.remark || null;
 
-    const order = await prisma.$transaction(
+    const order = await writeTx(
       async (tx) => {
         const orderNo = await nextOrderNo(tx as any, 'RK');
         const draft = await tx.inboundOrder.create({
@@ -437,7 +437,7 @@ export default async function inboundRoutes(app: FastifyInstance) {
     await validateRefs(body, id);
     const { rows, totalQty, totalAmount } = normalizeLines(body.lines, body.type);
 
-    const order = await prisma.$transaction(async (tx) => {
+    const order = await writeTx(async (tx) => {
       await tx.inboundLine.deleteMany({ where: { orderId: id } });
       return tx.inboundOrder.update({
         where: { id },

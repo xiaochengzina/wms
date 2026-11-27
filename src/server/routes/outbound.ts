@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { prisma } from '../db.js';
+import { prisma, writeTx } from '../db.js';
 import { badRequest, conflict, notFound, nextOrderNo, pageParams, paged, parse, toDate } from '../lib/http.js';
 import { readExtra } from '../lib/extra.js';
 import { currentUser, requirePermission } from '../lib/auth.js';
@@ -184,7 +184,7 @@ export default async function outboundRoutes(app: FastifyInstance) {
     await validateRefs(body);
     const { rows, totalQty, totalAmount } = normalizeLines(body.lines, body.type);
 
-    const order = await prisma.$transaction(async (tx) => {
+    const order = await writeTx(async (tx) => {
       const orderNo = await nextOrderNo(tx as any, 'CK');
       const created = await tx.outboundOrder.create({
         data: {
@@ -232,7 +232,7 @@ export default async function outboundRoutes(app: FastifyInstance) {
     await validateRefs(body, id);
     const { rows, totalQty, totalAmount } = normalizeLines(body.lines, body.type);
 
-    const order = await prisma.$transaction(async (tx) => {
+    const order = await writeTx(async (tx) => {
       await tx.outboundLine.deleteMany({ where: { orderId: id } });
       return tx.outboundOrder.update({
         where: { id },

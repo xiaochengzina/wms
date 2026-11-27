@@ -239,39 +239,54 @@ for (let i = 0; i < outOrders.length; i += 2000) {
 console.log('5/6 流水 ~30,000 条…');
 const ledgers = [];
 let li = 0;
+const pushLedger = (s, extra) =>
+  ledgers.push({ id: `lt_lg_${li++}`, productId: s.productId, warehouseId: wh.id, operatorId: admin.id, ...extra });
+
+// 每台机器一条入库流水，挂着它自己的序列号
 for (const s of serials) {
-  ledgers.push({
-    id: `lt_lg_${li++}`,
-    productId: s.productId,
-    warehouseId: wh.id,
-    locationId: s.locationId,
+  pushLedger(s, {
     qty: 1,
     direction: 'IN',
     bizType: 'PURCHASE',
     bizNo: s.inboundOrderNo,
     serialId: s.id,
-    operatorId: admin.id,
+    locationId: s.locationId,
     occurredAt: s.inboundAt,
     createdAt: s.inboundAt,
   });
 }
-for (let i = 0; i < 20000; i++) {
-  const s = serials[rnd(serials.length)];
-  const out = i % 2 === 0;
-  const date = new Date(Date.now() - rnd(365) * 86400000);
-  ledgers.push({
-    id: `lt_lg_${li++}`,
-    productId: s.productId,
-    warehouseId: wh.id,
-    locationId: s.locationId,
-    qty: out ? -1 : 1,
-    direction: out ? 'OUT' : 'IN',
-    bizType: out ? 'SALE' : 'LOAN_BACK',
-    bizNo: out ? `CKLX${i}` : `RKLX${i}`,
-    operatorId: admin.id,
-    occurredAt: date,
-    createdAt: date,
+
+// 不在库的机器补上对应的出库流水 —— 状态、流水、余额必须说同一件事
+const OUT_OF = { LOANED: 'LOAN', SOLD: 'SALE', REPAIR: 'REPAIR', SCRAP: 'SCRAP' };
+for (const [i, s] of serials.entries()) {
+  const bizType = OUT_OF[s.status];
+  if (!bizType) continue;
+  // 报废是盘亏落地的，生成器没为它编出库单号 —— 流水的 bizNo 不能空，用 BBR 前缀补一个
+  pushLedger(s, {
+    qty: -1,
+    direction: 'OUT',
+    bizType,
+    bizNo: s.outboundOrderNo ?? `BBR${i}`,
+    serialId: s.id,
+    locationId: null,
+    occurredAt: s.outboundAt ?? s.inboundAt,
+    createdAt: s.outboundAt ?? s.inboundAt,
   });
+}
+
+// 借出 → 归还的成对流水（净零，两条都挂同一个 SN）：把总量抬到 ~30,000 条，
+// 同时让"按 SN 追溯""撤销/归还"这些路径有真实的多次往返数据。
+// 这里以前撒的是 20,000 条**不挂序列号**的随机流水：余额按流水重算能自洽，
+// 但跟在库 SN 数对不上，200 个型号里 197 个报 SERIAL_MISMATCH ——
+// 于是拿这份库去验正确性，看到的永远是生成器自己的噪音（实测踩过，见 CHANGELOG v0.1.3）。
+const inStock = serials.filter((s) => s.status === 'IN_STOCK');
+const pairs = Math.max(0, Math.floor((30000 - ledgers.length) / 2));
+for (let i = 0; i < pairs; i++) {
+  const s = inStock[rnd(inStock.length)];
+  const t0 = new Date(Date.now() - rnd(220) * 86400000);
+  const t1 = new Date(t0.getTime() + (1 + rnd(30)) * 86400000);
+  pushLedger(s, { qty: -1, direction: 'OUT', bizType: 'LOAN', bizNo: `CKLX${i}`, serialId: s.id, locationId: null, occurredAt: t0, createdAt: t0 });
+  pushLedger(s, { qty: 1, direction: 'IN', bizType: 'LOAN_BACK', bizNo: `RKLX${i}`, serialId: s.id, locationId: s.locationId, occurredAt: t1, createdAt: t1 });
 }
 for (let i = 0; i < ledgers.length; i += 5000) {
   await prisma.stockLedger.createMany({ data: ledgers.slice(i, i + 5000) });
@@ -309,6 +324,30 @@ for (let i = 0; i < balData.length; i += 2000) {
   await prisma.stockBalance.createMany({ data: balData.slice(i, i + 2000) });
 }
 
+// 自检：这份库必须先满足产品自己的对账口径（A 账内自洽、G 账实相符）。
+// 不自检的话，压测里"对账不平"到底是产品写坏了还是生成器造坏了，永远分不清。
+const gCheck = await prisma.$queryRawUnsafe(
+  `SELECT b.productId, b.qty AS balanceQty, COALESCE(c.cnt, 0) AS serialQty
+     FROM StockBalance b
+     LEFT JOIN (SELECT productId, warehouseId, COUNT(*) AS cnt FROM SerialItem
+                 WHERE status = 'IN_STOCK' AND warehouseId IS NOT NULL
+                GROUP BY productId, warehouseId) c
+       ON c.productId = b.productId AND c.warehouseId = b.warehouseId
+    WHERE COALESCE(c.cnt, 0) != b.qty`,
+);
+const gOrphan = await prisma.$queryRawUnsafe(
+  `SELECT s.productId, s.warehouseId, COUNT(*) AS cnt FROM SerialItem s
+     WHERE s.status = 'IN_STOCK' AND s.warehouseId IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM StockBalance b WHERE b.productId = s.productId AND b.warehouseId = s.warehouseId)
+    GROUP BY s.productId, s.warehouseId`,
+);
+if (gCheck.length || gOrphan.length) {
+  console.error(`✗ 生成的库不满足对账口径：余额≠在库数 ${gCheck.length} 项、有 SN 无余额 ${gOrphan.length} 项`);
+  console.error(`  例：${JSON.stringify(gCheck[0] ?? gOrphan[0])}`);
+  console.error('  这是生成器的问题（流水必须挂到具体 SN），先修它，别拿这份库去压测。');
+  process.exit(1);
+}
+
 const counts = await Promise.all([
   prisma.serialItem.count(),
   prisma.inboundOrder.count(),
@@ -317,4 +356,5 @@ const counts = await Promise.all([
   prisma.auditLog.count(),
 ]);
 console.log(`\n完成：机器 ${counts[0]} / 入库单 ${counts[1]} / 出库单 ${counts[2]} / 流水 ${counts[3]} / 审计 ${counts[4]}`);
+console.log('  ✓ 自检通过：余额 == 在库序列号数（对账口径 A/G 都成立）');
 await prisma.$disconnect();

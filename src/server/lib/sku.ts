@@ -1,5 +1,5 @@
 import { Prisma } from '@prisma/client';
-import { prisma } from '../db.js';
+import { prisma, writeTx } from '../db.js';
 
 /**
  * 生成下一个商品编码，形如 LN0001。
@@ -13,7 +13,7 @@ export async function nextProductSku(executor?: any): Promise<string> {
   };
   // 给了 executor 就在调用方的事务里取号：嵌套 $transaction 在 SQLite 单连接上
   // 既拿不到原子性，又可能自己跟自己抢写锁。
-  const seq = executor ? await executor.sequence.upsert(upsert) : await prisma.$transaction((tx: any) => tx.sequence.upsert(upsert));
+  const seq = executor ? await executor.sequence.upsert(upsert) : await writeTx((tx: any) => tx.sequence.upsert(upsert));
   return `LN${String(seq.value).padStart(4, '0')}`;
 }
 

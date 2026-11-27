@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { computeModelStats } from '../services/stats.js';
 import { assertLocationCapacity } from '../services/capacity.js';
 import { sheetToCsv, sheetToXlsx, sendSheet, type Sheet } from '../lib/sheet.js';
-import { prisma } from '../db.js';
+import { prisma, writeTx } from '../db.js';
 import { badRequest, conflict, notFound, pageParams, paged, parse, toDate } from '../lib/http.js';
 import { requirePermission } from '../lib/auth.js';
 import { writeAudit } from '../lib/audit.js';
@@ -394,7 +394,7 @@ export default async function stockRoutes(app: FastifyInstance) {
     // 校验与写入放进同一个事务，并且写入带条件：
     // 原来先 for 循环校验、再 updateMany({where:{id}}) —— 校验与写入之间若并发出库，
     // 会把一台刚变成「已售」的机器悄悄改了库位（与确认/撤销那两处是同一类问题）。
-    const moved = await prisma.$transaction(
+    const moved = await writeTx(
       async (tx) => {
         const serials = await tx.serialItem.findMany({
           where: { id: { in: body.serialIds } },

@@ -1,4 +1,4 @@
-import { prisma } from '../db.js';
+import { prisma, writeTx } from '../db.js';
 import { badRequest, conflict, notFound } from '../lib/http.js';
 import { readExtra } from '../lib/extra.js';
 import { assertLocationCapacity } from './capacity.js';
@@ -111,7 +111,7 @@ async function bumpBalance(
  */
 export async function confirmInboundOrder(orderId: string, ctx: OpCtx, executor?: any) {
   if (executor) return confirmInboundTx(executor, orderId, ctx);
-  return prisma.$transaction((tx) => confirmInboundTx(tx, orderId, ctx), TX_OPTIONS);
+  return writeTx((tx) => confirmInboundTx(tx, orderId, ctx), TX_OPTIONS);
 }
 
 async function confirmInboundTx(tx: any, orderId: string, ctx: OpCtx) {
@@ -293,7 +293,7 @@ async function confirmInboundTx(tx: any, orderId: string, ctx: OpCtx) {
 
 export async function cancelInboundOrder(orderId: string, ctx: OpCtx, executor?: any) {
   if (executor) return cancelInboundTx(executor, orderId, ctx);
-  return prisma.$transaction((tx) => cancelInboundTx(tx, orderId, ctx), TX_OPTIONS);
+  return writeTx((tx) => cancelInboundTx(tx, orderId, ctx), TX_OPTIONS);
 }
 
 /** 查一批单据号各自的当前状态（流水 bizNo → 单据 status） */
@@ -659,11 +659,11 @@ export async function confirmOutboundOrder(orderId: string, ctx: OpCtx, executor
   };
 
   if (executor) return body(executor);
-  return prisma.$transaction(body, TX_OPTIONS);
+  return writeTx(body, TX_OPTIONS);
 }
 
 export async function cancelOutboundOrder(orderId: string, ctx: OpCtx) {
-  return prisma.$transaction(async (tx) => {
+  return writeTx(async (tx) => {
     const order = await tx.outboundOrder.findUnique({ where: { id: orderId } });
     if (!order) throw notFound('出库单不存在');
     if (order.status === 'CANCELLED') throw conflict('单据已作废，无需重复操作');

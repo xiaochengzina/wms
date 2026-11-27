@@ -1,8 +1,24 @@
-import { PrismaClient } from '@prisma/client';
+import { PrismaClient, Prisma } from '@prisma/client';
+import { withWriteQueue } from './services/writeQueue.js';
 
 export const prisma = new PrismaClient({
   log: process.env.PRISMA_LOG === '1' ? ['query', 'warn', 'error'] : ['warn', 'error'],
 });
+
+/**
+ * 多语句写事务的唯一入口：先过写队列，再开数据库事务。
+ *
+ * 直接 `prisma.$transaction(...)` 也能跑，但那意味着"等写锁"发生在一条被占住的连接上 ——
+ * 并发一高，池子被互相等待的事务占满，连读都要排队（实测 2 核机 4 个并发入库就成片超时）。
+ * 队列把等待挪到 JS 里，连接只在真正干活时被占用。新增写事务请走这里，理由见
+ * [./services/writeQueue.ts](./services/writeQueue.ts) 文件头。
+ */
+export function writeTx<T>(
+  cb: (tx: Prisma.TransactionClient) => Promise<T>,
+  options?: { timeout?: number; maxWait?: number },
+): Promise<T> {
+  return withWriteQueue(() => prisma.$transaction(cb, options));
+}
 
 let initialized = false;
 

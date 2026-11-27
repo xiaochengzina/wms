@@ -67,7 +67,7 @@ npm run db:migrate     # 已经包含 generate，见下
 
 改路径时这行必须一起改，否则自检会报"文档有、代码无"。目前只有 `src/server/routes/stock.ts` 的机型统计导出用到。
 
-## 二、改代码必须守住的五条底线
+## 二、改代码必须守住的七条底线
 
 见 [README.md 第十二节](README.md)。摘要，完整表述以那里为准：
 
@@ -80,6 +80,10 @@ npm run db:migrate     # 已经包含 generate，见下
    任何"界面上要长期看到的东西"都必须有自己的表 —— `LocationMove`（库位移动记录）就是这么来的。
    以前它靠查 `AuditLog.detail` 的 JSON 拼出来，一旦审计被清理，业务历史就静默消失且不报错。
    要回答"谁在什么时候干了什么"才用审计日志。
+7. **多语句写事务走 `db.ts` 的 `writeTx(...)`，不要直接 `prisma.$transaction`。** SQLite 只有一个写者，
+   直接开事务会把"等写锁"的时间花在一条被占住的连接上；并发一高池子占满，连读都要排队
+   （实测 2 核机 4 个并发入库：中位 5.2 秒、45% 报 500，CPU 空着）。写队列把等待挪到 JS 里。
+   这条有机械校验（`npm run test:docs`）+ 并发自检（`npm run test:concurrency`）。
 
 ## 三、前端改动的约束
 
@@ -98,7 +102,8 @@ npm run db:migrate     # 已经包含 generate，见下
 ## 四、自检命令
 
 ```bash
-npm run check          # 类型检查 + 解析 41 项 + 完整性模糊测试 + 接口回归 251 项 + queryKey 约定 5 项 + 文档漂移（约 20 秒）
+npm run check          # 类型检查 + 解析 41 项 + 完整性模糊测试 + 接口回归 251 项 + queryKey 约定 5 项
+                       # + 并发自检（6 个会话同时入库，测 5xx、p95、账实相符）+ 文档漂移（约 35 秒）
 npm run test:browser   # 界面自检：桌面全流程 / 手机端 15 页 / 标签 3 条 / 相机 / 二维码（约 2 分 10 秒）
 npm run test:ui        # 单独跑某一条：桌面端全流程 + 截图
 npm run test:mobile    # 390×844 逐页查横向溢出（覆盖全部 15 页）
