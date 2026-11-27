@@ -2,7 +2,7 @@
  * 压测数据生成：模拟 10,000 台机器、频繁出入库的真实规模。
  *
  * 规模设定（按用户描述的场景）：
- *   - 200 个型号
+ *   - 型号数 = 机器数 / 50（一万台 → 200 个；WMS_LT_MACHINES=1000 → 20 个）
  *   - 10,000 台机器（在库 ~8,000，其余借出/维修/已售/报废）
  *   - 出入库频繁：入库单 12,000 张 + 出库单 9,000 张（含归还再入）
  *   - 库存流水 ~30,000 条，审计日志 ~40,000 条
@@ -26,6 +26,28 @@ if (!dbFile) {
 }
 
 const prisma = new PrismaClient({ datasources: { db: { url: `file:${dbFile.replace(/\\/g, '/')}` } } });
+
+/**
+ * 规模。默认一万台（压测口径）。
+ * 想造一份"看着像真仓库"的数据，不用改代码里那六个散落的数字：
+ *   WMS_LT_MACHINES=1000 node scripts/make-loadtest.mjs
+ * 型号数、库位数、单据数、流水数、审计数都按同一个 SCALE 缩，比例跟一万台时保持一致 ——
+ * 否则只缩机器不缩单据，"每库位多少台""待还清单有多少条"这些界面观就失真了。
+ */
+const SCALE = Math.max(50, Number(process.env.WMS_LT_MACHINES ?? 10000));
+const N_PRODUCTS = Math.max(5, Math.round(SCALE / 50));
+const N_LOCS = Math.max(6, Math.round(SCALE / 167));
+const N_RET_ORDERS = Math.round(SCALE * 0.2);
+const N_OUT_ORDERS = Math.round(SCALE * 0.9);
+const N_LEDGER = SCALE * 3;
+const N_AUDITS = SCALE * 4;
+// 状态分布：在库 80% / 借出 5% / 维修 4% / 已售 10% / 报废 1%
+const N_LOANED = Math.round(SCALE * 0.05);
+const N_REPAIR = Math.round(SCALE * 0.04);
+const N_SOLD = Math.round(SCALE * 0.1);
+const N_SCRAP = Math.round(SCALE * 0.01);
+const N_IN_STOCK = SCALE - N_LOANED - N_REPAIR - N_SOLD - N_SCRAP;
+console.log(`规模：机器 ${SCALE.toLocaleString()} 台（在库 ${N_IN_STOCK.toLocaleString()} / 借出 ${N_LOANED} / 维修 ${N_REPAIR} / 已售 ${N_SOLD} / 报废 ${N_SCRAP}）`);
 
 // 幂等：重跑前清掉上一次的压测数据
 console.log('0/6 清理旧压测数据…');
@@ -56,7 +78,7 @@ const wh = await prisma.warehouse.upsert({
   create: { code: 'WH001', name: '总仓' },
   update: {},
 });
-const locCount = 60; // 10000 台按每库位 ~150 台
+const locCount = N_LOCS; // 每库位 ~150 台
 const existingLocs = await prisma.location.count({ where: { warehouseId: wh.id } });
 if (existingLocs < locCount) {
   await prisma.location.createMany({
@@ -91,13 +113,13 @@ for (const [i, nm] of custNames.entries()) {
 }
 const customers = await prisma.partner.findMany({ where: { name: { startsWith: 'LT客户' } } });
 
-console.log('2/6 200 个型号…');
+console.log(`2/6 ${N_PRODUCTS} 个型号…`);
 const brands = ['联想', '惠普', '戴尔', '华硕', '宏碁', '小米', '华为'];
 const cpus = ['i5-1340P', 'i7-1365U', 'I7-14650', 'R7-7840H', 'U7-255', 'M3', 'R9-7940'];
 const gpus = ['', 'RTX 4050', '4060', '5060', '集显'];
 const mems = ['16+512', '32+1T', '16+256', '32+512+1T', '8+256'];
 const products = [];
-for (let i = 0; i < 200; i++) {
+for (let i = 0; i < N_PRODUCTS; i++) {
   const p = await prisma.product.upsert({
     where: { sku: `LT${String(i + 1).padStart(4, '0')}` },
     create: {
@@ -115,14 +137,14 @@ for (let i = 0; i < 200; i++) {
   products.push(p);
 }
 
-console.log('3/6 机器 10,000 台…');
-// 状态分布：在库 8000 / 借出 500 / 维修 400 / 已售 1000 / 报废 100
+console.log(`3/6 机器 ${SCALE.toLocaleString()} 台…`);
+// 状态分布见上面 SCALE 那段（在库 80% / 借出 5% / 维修 4% / 已售 10% / 报废 1%）
 const statuses = [
-  ...Array(8000).fill('IN_STOCK'),
-  ...Array(500).fill('LOANED'),
-  ...Array(400).fill('REPAIR'),
-  ...Array(1000).fill('SOLD'),
-  ...Array(100).fill('SCRAP'),
+  ...Array(N_IN_STOCK).fill('IN_STOCK'),
+  ...Array(N_LOANED).fill('LOANED'),
+  ...Array(N_REPAIR).fill('REPAIR'),
+  ...Array(N_SOLD).fill('SOLD'),
+  ...Array(N_SCRAP).fill('SCRAP'),
 ];
 const serials = [];
 for (let i = 0; i < statuses.length; i++) {
@@ -146,8 +168,8 @@ for (let i = 0; i < serials.length; i += 2000) {
   await prisma.serialItem.createMany({ data: serials.slice(i, i + 2000) });
 }
 
-console.log('4/6 单据：入库 12,000 + 出库 9,000…');
-// 入库单：每台机器一张 + 2,000 张"归还再入库"
+console.log(`4/6 单据：入库 ${(SCALE + N_RET_ORDERS).toLocaleString()} + 出库 ${N_OUT_ORDERS.toLocaleString()}…`);
+// 入库单：每台机器一张 + N_RET_ORDERS 张"归还再入库"
 const inOrders = [];
 const inLines = [];
 const inSerials = [];
@@ -173,8 +195,8 @@ for (let i = 0; i < serials.length; i++) {
   inLines.push({ id: `lt_il_${i}`, orderId: `lt_i_${i}`, productId: s.productId, qty: 1, unitCostCents: s.costCents });
   inSerials.push({ id: `lt_is_${i}`, lineId: `lt_il_${i}`, sn: s.sn, heldSn: null });
 }
-// 额外的归还入库单 2,000 张（多轮出入）
-for (let i = 0; i < 2000; i++) {
+// 额外的归还入库单（多轮出入）
+for (let i = 0; i < N_RET_ORDERS; i++) {
   const s = serials[rnd(serials.length)];
   const no = `RKB${String(i + 1).padStart(6, '0')}`;
   const date = new Date(Date.now() - rnd(90) * 86400000);
@@ -201,11 +223,11 @@ for (let i = 0; i < inOrders.length; i += 2000) {
   await prisma.inboundSerial.createMany({ data: inSerials.slice(i, i + 2000) });
 }
 
-// 出库单 9,000 张
+// 出库单 N_OUT_ORDERS 张
 const outOrders = [];
 const outLines = [];
 const outSerials = [];
-for (let i = 0; i < 9000; i++) {
+for (let i = 0; i < N_OUT_ORDERS; i++) {
   const s = serials[rnd(serials.length)];
   const no = `CKL${String(i + 1).padStart(6, '0')}`;
   const date = new Date(Date.now() - rnd(120) * 86400000);
@@ -236,7 +258,7 @@ for (let i = 0; i < outOrders.length; i += 2000) {
   await prisma.outboundSerial.createMany({ data: outSerials.slice(i, i + 2000) });
 }
 
-console.log('5/6 流水 ~30,000 条…');
+console.log(`5/6 流水 ~${N_LEDGER.toLocaleString()} 条…`);
 const ledgers = [];
 let li = 0;
 const pushLedger = (s, extra) =>
@@ -280,7 +302,7 @@ for (const [i, s] of serials.entries()) {
 // 但跟在库 SN 数对不上，200 个型号里 197 个报 SERIAL_MISMATCH ——
 // 于是拿这份库去验正确性，看到的永远是生成器自己的噪音（实测踩过，见 CHANGELOG v0.1.3）。
 const inStock = serials.filter((s) => s.status === 'IN_STOCK');
-const pairs = Math.max(0, Math.floor((30000 - ledgers.length) / 2));
+const pairs = Math.max(0, Math.floor((N_LEDGER - ledgers.length) / 2));
 for (let i = 0; i < pairs; i++) {
   const s = inStock[rnd(inStock.length)];
   const t0 = new Date(Date.now() - rnd(220) * 86400000);
@@ -292,9 +314,9 @@ for (let i = 0; i < ledgers.length; i += 5000) {
   await prisma.stockLedger.createMany({ data: ledgers.slice(i, i + 5000) });
 }
 
-console.log('6/6 审计日志 40,000 条…');
+console.log(`6/6 审计日志 ${N_AUDITS.toLocaleString()} 条…`);
 const audits = [];
-for (let i = 0; i < 40000; i++) {
+for (let i = 0; i < N_AUDITS; i++) {
   const date = new Date(Date.now() - rnd(400) * 86400000);
   audits.push({
     id: `lt_au_${i}`,

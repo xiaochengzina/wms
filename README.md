@@ -652,6 +652,7 @@ npm run test:integrity  # 完整性模糊测试（下面详述）
 npm run test:docs   # 接口文档与代码对账（见 AGENTS.md 的硬性规定）
 npm run test:bench  # 扫码识别耗时基准
 node scripts/make-loadtest.mjs && node scripts/load-bench.mjs  # 万级规模压测（需要独立大库，仍不自带环境）
+                    # 想造小一点的库：WMS_LT_MACHINES=1000（型号/库位/单据/流水同比例缩）
 ```
 
 ### 可靠性设计（v0.1.0 起）
