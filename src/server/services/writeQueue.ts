@@ -1,4 +1,5 @@
 import { AppError } from '../lib/http.ts';
+import { scheduleRelaunch } from './relaunch.ts';
 
 /**
  * 写事务的排队处。
@@ -88,7 +89,8 @@ export function withWriteQueue<T>(fn: () => Promise<T>): Promise<T> {
  * 连续 `WRITE_QUEUE_SUICIDE_AFTER` 次看门狗开火 = 写路径已经废了：
  * 那个卡死的事务还在引擎里占着写锁，队列放行也只能让后面的接着撞上去，
  * 实测症状是"读全部正常、任何写（连登录）都再也不返回"，而且不会自己好。
- * 与其让机器挂着当僵尸，不如退出交给 systemd（`Restart=always`，3 秒回来）——
+ * 与其让机器挂着当僵尸，不如退出重启（Linux 交给 systemd 的 `Restart=always`，
+ * Windows 由 `scheduleRelaunch` 拉起）——
  * 一次可预期的重启，比无限期的"打开页面能看、点什么都转圈"好得多。
  * 只放弃等待、不主动回滚，是因为回滚本身也要那把锁，等不到。
  */
@@ -113,11 +115,15 @@ function withWatchdog<T>(fn: () => Promise<T>): Promise<T> {
       );
       if (consecutiveTimeouts >= WRITE_QUEUE_SUICIDE_AFTER) {
         console.error(
-          `[writeQueue] 写路径连续 ${consecutiveTimeouts} 次卡死，服务退出由 systemd/托盘重新拉起 —— ` +
+          `[writeQueue] 写路径连续 ${consecutiveTimeouts} 次卡死，退出重启 —— ` +
             `继续挂着只会让所有写请求（包括登录）无限转圈`,
         );
-        // 不走 shutdown()：它要做 WAL 检查点，而那把锁正是被卡住的东西
-        process.exit(1);
+        // 不走 shutdown()：它要做 WAL 检查点，而那把锁正是被卡住的东西。
+        // 但**必须先把拉起器真的安排上、再退出**：Windows（主要部署形态）上没人会替我们把进程
+        // 带回来；而 `spawn` 是异步的 —— 紧跟着 `process.exit` 会让子进程根本没被创建，
+        // 日志写着"已安排拉起"、端口却再没人监听。等 'spawn' 事件再退。见 services/relaunch.ts。
+        const bye = () => process.exit(1);
+        scheduleRelaunch(`写路径连续 ${consecutiveTimeouts} 次卡死`).then(bye, bye);
       }
       reject(new AppError('这一笔操作超时，结果未知 —— 请先刷新确认状态，再决定是否重试', 503, 'BUSY'));
     }, WRITE_TX_HARD_LIMIT_MS);

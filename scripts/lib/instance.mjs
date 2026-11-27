@@ -97,8 +97,22 @@ function freePort() {
  * @param {boolean} opts.web     需要前端资源（会先按需 vite build）
  * @param {boolean} opts.adoptEnv 把 WMS_DB_FILE/DATABASE_URL 写进父进程 env，让脚本自己的 Prisma 清理段指向临时库
  * @param {string}  opts.backupDir 覆盖备份目录（默认临时目录里的 backups）。给"备份目录不可写"这类用例用
+ * @param {object}  opts.serverEnv 只加在**服务进程**上的环境变量。写队列上界这类旋钮必须走这里：
+ *                   它们同样会作用到建库与 seed（seed 是真的经过 writeTx 的），
+ *                   设在总 env 上会得到"灌数据把自己灌死了"这种完全看不懂的失败。
+ * @param {boolean} opts.allowRelaunch 允许崩溃自愈拉起（默认禁止）。只有"验证自愈本身"的自检该开，
+ *                   开了就必须自己回收被拉起来的那个进程（临时目录里会有 server.pid）。
  */
-export async function startTempInstance({ name = 'tmp', demo = true, https = false, web = false, adoptEnv = true, backupDir } = {}) {
+export async function startTempInstance({
+  name = 'tmp',
+  demo = true,
+  https = false,
+  web = false,
+  adoptEnv = true,
+  backupDir,
+  serverEnv,
+  allowRelaunch = false,
+} = {}) {
   const port = await freePort();
   // 服务是"HTTP 端口 + 可选 HTTPS 端口"两个 listener（见 src/server/index.ts）。
   // HTTPS_PORT 默认 443，临时实例不显式指定的话会直接撞用户正在跑的实例，
@@ -117,10 +131,18 @@ export async function startTempInstance({ name = 'tmp', demo = true, https = fal
     // `backups/`，每跑一次自检就多几份真实备份文件堆在那儿（而且删不掉 —— 它们看起来
     // 像是"用户自己备份的"）。tmpDir 是整棵递归删的，跟着一起走。
     WMS_BACKUP_DIR: backupDir ?? path.join(tmpDir, 'backups'),
+    // 自愈会真走一遍后台启动（launch-hidden），日志也得留在临时目录里，
+    // 否则正式那份 logs/server.log 会混进自检的输出
+    WMS_LOG_FILE: path.join(tmpDir, 'server.log'),
     PORT: String(port),
     HTTPS: https ? '1' : '0',
     ...(httpsPort ? { HTTPS_PORT: String(httpsPort) } : {}),
     LOG_LEVEL: quiet ? 'error' : 'info',
+    // 自检的临时实例**绝不自动拉起**。崩溃自愈（services/relaunch.ts）会 spawn 一个新进程，
+    // 而临时实例的端口是现挑的空闲端口、跑完就该消失；让它自愈等于在自检机器上留一个
+    // 占着临时库的孤儿进程，后面每次结构变更都撞 database is locked。
+    // 专门测自愈的那条自检会显式覆盖这个开关（见 scripts/crash-restart-check.mjs）。
+    ...(allowRelaunch ? {} : { WMS_NO_RELAUNCH: '1' }),
   };
   // 让父进程自己的 Prisma 清理段也指到同一个库（否则"前面测得再干净，最后几刀砍在默认库上"）
   if (adoptEnv) {
@@ -147,7 +169,7 @@ export async function startTempInstance({ name = 'tmp', demo = true, https = fal
   // 走 boot.mjs：它会先检查 Node 版本，版本不够时给一句人话而不是崩在加载器里
   const server = spawn(process.execPath, ['src/server/boot.mjs'], {
     cwd: ROOT,
-    env,
+    env: { ...env, ...serverEnv },
     // 原来两个流都是 'ignore'：起不来时只能报"退出码 未知"，什么线索都没有。
     // 注意启动横幅走的是 **stdout**（server/index.ts 打印监听地址那段），
     // 只收 stderr 等于把最有用的"卡在哪一步"丢掉了 —— 两个都要留尾部。

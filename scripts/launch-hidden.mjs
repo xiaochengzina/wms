@@ -14,21 +14,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { ROOT, readPort, pidFile, logFile } from './lib/paths.mjs';
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const LOG_DIR = path.join(ROOT, 'logs');
-const LOG_FILE = path.join(LOG_DIR, 'server.log');
-const PID_FILE = path.join(ROOT, 'data', 'server.pid');
-
-function readPort() {
-  const envFile = path.join(ROOT, '.env');
-  if (fs.existsSync(envFile)) {
-    const m = fs.readFileSync(envFile, 'utf8').match(/^\s*PORT\s*=\s*(\d+)/m);
-    if (m) return Number(m[1]);
-  }
-  return Number(process.env.PORT ?? 80);
-}
+const LOG_FILE = logFile();
+const LOG_DIR = path.dirname(LOG_FILE);
+const PID_FILE = pidFile();
 
 function isAlive(pid) {
   try {

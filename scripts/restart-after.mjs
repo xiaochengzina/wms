@@ -9,13 +9,11 @@
  *
  * 托盘只负责显示状态、不会自动拉起外部退出的进程，所以这一段是恢复流程的必要环节。
  */
-import fs from 'node:fs';
 import { spawn } from 'node:child_process';
 import net from 'node:net';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { ROOT, readPort } from './lib/paths.mjs';
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const oldPid = Number(process.argv[2] || 0);
 
 function alive(pid) {
@@ -41,17 +39,8 @@ function portFree(port) {
   });
 }
 
-function readPort() {
-  try {
-    const envFile = fs.readFileSync(path.join(ROOT, '.env'), 'utf8');
-    const m = envFile.match(/^\s*PORT\s*=\s*(\d+)/m);
-    if (m) return Number(m[1]);
-  } catch {
-    /* 没有 .env 就用默认端口 */
-  }
-  return Number(process.env.PORT ?? 80);
-}
-
+// 端口/PID 的规则统一在 lib/paths.mjs：这里必须取继承来的 process.env.PORT，
+// 否则自检里一次崩溃自愈会去拉起**正式端口**的服务（那个进程占着正式库、还和实例抢端口）。
 const port = readPort();
 const deadline = Date.now() + 60_000;
 

@@ -4,21 +4,10 @@
  * 优先按 data/server.pid 精确结束；PID 文件丢了就按端口找。
  */
 import fs from 'node:fs';
-import path from 'node:path';
 import { execSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { readPort, pidFile } from './lib/paths.mjs';
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const PID_FILE = path.join(ROOT, 'data', 'server.pid');
-
-function readPort() {
-  const envFile = path.join(ROOT, '.env');
-  if (fs.existsSync(envFile)) {
-    const m = fs.readFileSync(envFile, 'utf8').match(/^\s*PORT\s*=\s*(\d+)/m);
-    if (m) return Number(m[1]);
-  }
-  return Number(process.env.PORT ?? 80);
-}
+const PID_FILE = pidFile();
 
 function isAlive(pid) {
   try {

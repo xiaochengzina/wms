@@ -16,10 +16,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { spawn } from 'node:child_process';
-import { ROOT_DIR, config } from '../env.ts';
+import { config } from '../env.ts';
 import { prisma } from '../db.ts';
 import { badRequest, notFound } from '../lib/http.ts';
+import { scheduleRelaunch } from './relaunch.ts';
 import { createBackup, listBackups, resolveBackupFile, verifySnapshot } from './backup.ts';
 
 /** 手动确认口令：要求逐字输入，不接受变体 */
@@ -56,8 +56,15 @@ const UPLOAD_ID = /^restore-upload-\d{13,}-[0-9a-f]{16}\.db$/;
 /** 没人来取的上传临时文件留多久（上传完又关掉页面、或中途失败） */
 const UPLOAD_TTL_MS = 30 * 60 * 1000;
 
+/**
+ * 上传临时文件与恢复候选都落在**数据库旁边**，不是写死 `<项目>/data/`。
+ *
+ * 原来写死：用 `WMS_DB_FILE` 把库指到别处的部署，恢复流程的临时文件却落在默认目录 ——
+ * 既污染不该写的盘，也让自检的临时实例把孤儿文件留在正式 `data/` 里。
+ * 跟着 `config.dbFile` 走之后，"临时库在临时目录"这件事对整条恢复路径都成立。
+ */
 function dataDir(): string {
-  return path.join(ROOT_DIR, 'data');
+  return path.dirname(config.dbFile);
 }
 
 /** 新生成一个上传临时文件路径（调用方拿到 uploadId，正式名由服务端决定） */
@@ -133,7 +140,7 @@ export interface RestoreRequest {
 }
 
 function stagingPath(): string {
-  return path.join(ROOT_DIR, 'data', `restore-candidate-${Date.now()}.db`);
+  return path.join(dataDir(), `restore-candidate-${Date.now()}.db`);
 }
 
 /** 删掉自己写的临时文件（连边上的名字记录一起），绝不碰备份目录里的原件 */
@@ -248,23 +255,10 @@ export async function applyRestoreAndRestart(staged: string): Promise<void> {
   for (const suffix of ['-wal', '-shm']) fs.rmSync(live + suffix, { force: true });
   dropStaged(staged);
 
-  // 谁把我们拉起来的，就由谁负责再拉一次：
-  //   · Windows（托盘）或在终端里 `sh start.sh` —— 没人会替我们重启，必须自己拉起；
-  //     托盘只更新状态文字，不会自动拉起。
-  //   · systemd（Linux 发布包的常驻方式）—— 主进程一退出，`Restart=always` 立刻把它带回来。
-  //     这时再自己 spawn 一个，就是两个进程抢同一个端口，表现恰好是"恢复完服务起不来了"。
-  // INVOCATION_ID / SYSTEMD_EXEC_PID 只有被 systemd 启动的进程才有，用它分辨比猜父进程可靠。
-  const supervised = process.platform !== 'win32' && Boolean(process.env.INVOCATION_ID || process.env.SYSTEMD_EXEC_PID);
-  if (!supervised) {
-    const relauncher = path.join(ROOT_DIR, 'scripts', 'restart-after.mjs');
-    const child = spawn(process.execPath, [relauncher, String(process.pid)], {
-      cwd: ROOT_DIR,
-      detached: true,
-      stdio: 'ignore',
-      windowsHide: true,
-    });
-    child.unref();
-  }
+  // 拉起逻辑与"崩溃自愈"共用一份（见 services/relaunch.ts）：
+  // 有 systemd 看着就别自己 spawn，否则两个进程抢同一个端口，表现恰好是"恢复完服务起不来了"。
+  // 等子进程真的建起来再往下走（shutdown 会 exit，早一步子进程就没了）
+  await scheduleRelaunch('数据恢复完成');
 
   // 必须真的退出：重启器等的是"旧进程结束 + 端口释放"，我们不退出它就只能在 60 秒超时后
   // 硬起一个新进程，然后撞 EADDRINUSE —— 表现是"恢复完服务起不来了"。

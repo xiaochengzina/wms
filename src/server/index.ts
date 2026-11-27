@@ -25,6 +25,7 @@ import { startMaintenance } from './services/maintenance.ts';
 import { checkSchemaDrift, driftMessage } from './services/schema-check.ts';
 import { ensureCertificate } from './services/https.ts';
 import { syncAutostart } from './services/autostart.ts';
+import { clearCrashHistory } from './services/relaunch.ts';
 import { APP_VERSION } from './version.ts';
 import userRoutes from './routes/users.ts';
 import auditRoutes from './routes/audit.ts';
@@ -38,7 +39,11 @@ export const startedApps: FastifyInstance[] = [];
  * 这样即使紧接着断电/重启，数据库也处于干净状态。
  */
 let shuttingDown = false;
-export async function shutdown(reason: string): Promise<void> {
+/**
+ * @param exitCode 正常停止是 0；**崩溃自愈必须是非 0** —— 否则 `systemctl` 看到的是
+ *   "进程干净退出"，`NRestarts` 也不再是能提示"这台机器反复在崩"的信号。
+ */
+export async function shutdown(reason: string, exitCode = 0): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
   console.log(`\n正在优雅停止（${reason}）…`);
@@ -49,7 +54,7 @@ export async function shutdown(reason: string): Promise<void> {
   // 检查点已经做完（数据落盘），这时候保命的是"进程一定要退出"，不是"一定要干净断开"。
   const watchdog = setTimeout(() => {
     console.warn('  优雅关闭超过 8 秒仍未退出，强制结束（数据已在检查点落盘）。');
-    process.exit(0);
+    process.exit(exitCode);
   }, 8000);
   watchdog.unref?.();
 
@@ -72,7 +77,7 @@ export async function shutdown(reason: string): Promise<void> {
   }
   clearTimeout(watchdog);
   console.log('服务已停止，数据已落盘。');
-  process.exit(0);
+  process.exit(exitCode);
 }
 
 export function buildApp(opts: { https?: { key: string; cert: string } } = {}) {
@@ -359,6 +364,10 @@ async function main() {
     app.log.error(err, '启动失败');
     process.exit(1);
   }
+
+  // 起来了，之前的连续崩溃计数就此作废：刹车只该统计"真的连续崩"，
+  // 不该让三天前的一次故障占用现在这一次的额度
+  clearCrashHistory();
 
   // Ctrl+C / 系统关机信号也走优雅关闭，数据不留一半
   process.on('SIGINT', () => void shutdown('Ctrl+C'));

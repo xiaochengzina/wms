@@ -37,5 +37,12 @@ if (major < MIN_MAJOR || (major === MIN_MAJOR && minor < MIN_MINOR)) {
   process.exit(1);
 }
 
+// 先装进程级兜底，再加载业务代码。
+// 顺序是有意的：Node ≥15 会把未处理的 Promise 拒绝**直接终止进程**（实测 v24），
+// 而 Windows 部署上没有人会替我们把进程带回来 —— 兜底装在 import 业务代码之前，
+// 才能接住"加载阶段就抛错"这一类；装在之后，那种情况连一句人话都留不下。
+const { installCrashHandlers } = await import('./services/relaunch.ts');
+installCrashHandlers();
+
 // 交给真正的服务端入口
 await import('./index.ts');
