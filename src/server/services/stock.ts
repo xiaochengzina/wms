@@ -574,7 +574,7 @@ export async function confirmOutboundOrder(orderId: string, ctx: OpCtx, executor
     let totalAmount = 0;
     const occurredAt = bookingTimeOf(order.bizDate);
 
-    for (const { line, sns, serials } of planned) {
+    for (const { line, serials } of planned) {
       for (const s of serials) {
         if (order.type === 'TRANSFER' && targetWarehouseId) {
           // 调拨：单件不离开库存，只换仓库；流水写一出一进。

@@ -122,7 +122,6 @@ export function parsePastedRow(raw: string): PastedRow {
   const handler = at(7);
   const remark = at(11);
 
-  const filled = cells.filter((c) => c !== '').length;
   if (cells.length === 0) {
     issues.push('没有内容');
   } else if (cells.length === 1) {

@@ -9,7 +9,7 @@ import { badRequest, conflict, listQuery, notFound, pageParams, paged, parse, to
 import { requirePermission } from '../lib/auth.ts';
 import { writeAudit } from '../lib/audit.ts';
 import { verifyBalances } from '../services/stock.ts';
-import { parseSnList, TX_OPTIONS } from '../services/stock.ts';
+import { TX_OPTIONS } from '../services/stock.ts';
 import { SERIAL_STATUS, LIMITS, OUT_ON_LOAN_STATUS, OUTBOUND_TYPES } from '../../shared/constants.ts';
 import { handlerFromRemark, orderHandler } from '../../shared/remark.ts';
 

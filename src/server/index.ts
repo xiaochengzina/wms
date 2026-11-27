@@ -7,7 +7,7 @@ import path from 'node:path';
 import dgram from 'node:dgram';
 import { config } from './env.ts';
 import { AppError, localEndpointAllowed } from './lib/http.ts';
-import { initDatabase, prisma, writeTx } from './db.ts';
+import { initDatabase, prisma } from './db.ts';
 
 import authRoutes from './routes/auth.ts';
 import productRoutes from './routes/products.ts';

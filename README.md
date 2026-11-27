@@ -475,7 +475,8 @@ node scripts/stop-server.mjs     # 停止后台服务（优先走优雅关闭端
 正式开账前清空业务数据（账号、仓库、库位都保留）：
 
 ```bash
-npm run db:clear
+npm run db:clear          # 只预览：打印目标库与将要删掉的行数，什么都不改
+npm run db:clear -- --yes # 真的清空（必须显式加 --yes；先核对打印出来的"目标数据库"是不是你要清的那个）
 ```
 
 ### 批量导入历史 Excel

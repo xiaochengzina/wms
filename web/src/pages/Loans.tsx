@@ -45,7 +45,7 @@ import { specLine } from '@shared/spec';
 import type { Paged, ScreenData } from '../types';
 import { useAuth } from '../auth';
 import { refreshStockViews } from '../refresh';
-import { INBOUND_TYPES, LIMITS, OUTBOUND_TYPES, PAGINATION, RETURN_INBOUND_TYPE, SERIAL_STATUS } from '@shared/constants';
+import { INBOUND_TYPES, LIMITS, OUTBOUND_TYPES, PAGINATION, RETURN_INBOUND_TYPE } from '@shared/constants';
 import { useIsMobile } from '../hooks/useIsMobile';
 import PageContainer from '../ui/PageContainer';
 import ExportButton from '../ui/ExportButton';

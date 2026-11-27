@@ -7,7 +7,7 @@ import { currentUser, requirePermission } from '../lib/auth.ts';
 import { writeAudit } from '../lib/audit.ts';
 import { confirmInboundOrder, TX_OPTIONS } from '../services/stock.ts';
 import { originalInboundHandler } from '../services/inboundHandler.ts';
-import { OUTBOUND_TYPES, RETURN_INBOUND_TYPE, OUT_ON_LOAN_STATUS, SERIAL_STATUS, LIMITS } from '../../shared/constants.ts';
+import { RETURN_INBOUND_TYPE, OUT_ON_LOAN_STATUS, SERIAL_STATUS, LIMITS } from '../../shared/constants.ts';
 import { specLine } from '../../shared/spec.ts';
 import { sheetToCsv, sheetToXlsx, sendSheet, type Sheet } from '../lib/sheet.ts';
 

@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { Alert, App as AntApp, Button, Flex, Input, Modal, Table, Tag, Tooltip, Typography } from 'antd';
 import { PrinterOutlined } from '@ant-design/icons';
 import { useQuery } from '@tanstack/react-query';
-import { api, ApiError, fmtDate } from '../api';
+import { api, fmtDate } from '../api';
 import type { SerialItem } from '../types';
 import { SERIAL_STATUS } from '@shared/constants';
 import { parseSn } from '../utils';

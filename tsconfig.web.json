@@ -1,0 +1,16 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "jsx": "react-jsx",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    /*
+      **这里刻意不给 `types: ["node"]`。**
+      以前服务端与前端共用一份 tsconfig，`types:["node"]` 把 Node 全局灌进了前端代码 ——
+      于是 `process.env`、`Buffer`、`__dirname` 在浏览器代码里也能通过类型检查，
+      要等到运行时才炸出 `process is not defined`。
+      分开之后浏览器侧只拿到 DOM 与 Vite 的注入类型。
+    */
+    "types": ["vite/client"]
+  },
+  "include": ["web/src"]
+}

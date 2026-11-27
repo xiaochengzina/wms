@@ -32,12 +32,12 @@ import { CameraOutlined, PrinterOutlined, ReloadOutlined, SearchOutlined } from 
 import { useQuery } from '@tanstack/react-query';
 import { api, fmtDateTime } from '../api';
 import type { MachineRecord } from '../types';
-import { BIZ_TYPE_LABELS, SERIAL_STATUS } from '@shared/constants';
+import { BIZ_TYPE_LABELS } from '@shared/constants';
 import { specLine } from '@shared/spec';
 import { stockKey } from '../queryKeys';
 import { useLabelPrint, labelOfSerial } from '../labelPrint';
 import { parseSn } from '../utils';
-import { EmptyCell, Money, SerialStatusTag, SnText } from '../ui/Bits';
+import { EmptyCell, Money, SerialStatusTag } from '../ui/Bits';
 import PageContainer from '../ui/PageContainer';
 import CameraScanner from '../components/CameraScanner';
 import LabelReprintButton from '../components/LabelReprintButton';

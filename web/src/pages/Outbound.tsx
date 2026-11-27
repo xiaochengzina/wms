@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
   App as AntApp,
   Alert,
@@ -25,7 +25,7 @@ import { api } from '../api';
 import { useAuth } from '../auth';
 import { refreshStockViews } from '../refresh';
 import { LIMITS, OUTBOUND_TYPE_KEYS, OUTBOUND_TYPES, SERIAL_STATUS, outboundRequiresPartner, outboundRequiresTargetWarehouse } from '@shared/constants';
-import type { Options, SerialItem } from '../types';
+import type { Options } from '../types';
 import { specLine } from '@shared/spec';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { useSnResolve, type ResolvedSn } from '../hooks/useSnResolve';

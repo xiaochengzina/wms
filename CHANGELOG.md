@@ -109,6 +109,25 @@
   **但 `InboundOrder.status` 那条注释没动**：`VOIDED` 是**序列号**的状态，
   单据状态本来就只有 DRAFT/CONFIRMED/CANCELLED —— 审查里报的"缺 VOIDED"是误报。
 
+### 工程结构：tsconfig 拆分与清库护栏
+
+- **`npm run typecheck` 现在分两份跑**：`tsconfig.server.json`（`src/server`、`src/shared`、`prisma`、
+  `scripts`，带 `types:["node"]`）与 `tsconfig.web.json`（只 `web/src`，**不给 node 类型**）。
+  以前一份 tsconfig 同时服务两侧，`types:["node"]` 把 Node 全局灌进浏览器代码 ——
+  `process.env` / `Buffer` / `__dirname` 在前端也能通过类型检查，要到运行时才
+  `process is not defined`。**变异测试验过这条拦截是真的**：往 `web/src` 塞一句
+  `process.env.NODE_ENV` → `TS2591: Cannot find name 'process'`，删掉探针即 0 错误。
+  根 tsconfig 保留给编辑器用（`typecheck:all` 仍可跑整体）。
+- **开 `noUnusedLocals` / `noUnusedParameters`**（12 处一次清掉：6 个死 import、
+  两个"算完没用上"的局部变量 `pastedRow.filled` 与 `stock.ts` 循环里解构的 `sns`）。
+  查过这两处不是逻辑漏洞，只是死值。
+- **`prisma/clear.ts` 加护栏**：以前是 12 行 `deleteMany` 一路砍到底，无确认、无 `--yes`、
+  也**不告诉你它准备砍哪个库** —— 而本仓库已经栽过两次"以为在动临时库、其实砍的是默认库"
+  （自检清理段的 `db-url.mjs`、`npm run prisma -- migrate reset`）。
+  现在默认是 dry-run：打印目标库路径 + 各表行数后退出并置非零码，必须显式 `--yes` 才动手；
+  同时补清 `LocationMove`（原来不清，清完留下一批指向已删机器的孤儿移动记录）。
+  实测：不加 `--yes` 跑完打印"序列号 74、入库单 462…"后退出 1，数据一行没少。
+
 ### 权限粒度与前端正确性
 
 - **撤销已确认单据独立成 `order:cancel` 一档**。以前撤销跟着 `inbound:write` / `outbound:write`，
