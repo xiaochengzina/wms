@@ -295,6 +295,99 @@ try {
     }
   }
 
+  // ---------------------------------------------------------------- 补齐覆盖
+  // 覆盖面必须靠构造保证，不能靠随机运气：同一份代码换个种子，"撤销"能只发生 7 次，
+  // 于是 npm run check 随机红 —— 而随机红的自检教会的只有一件事："再跑一遍就绿了"，
+  // 那比没有自检更糟。随机阶段负责找顺序 bug，这一段负责保证每条路径确实被跑过。
+  const MIN = { cancel: 10, transfer: 3, scrap: 1, other: 1, ret: 3, out: 20 };
+
+  const coverInbound = async (tag) => {
+    const sn = `FZC${tag}${String(coverSeq++).padStart(4, '0')}`;
+    const r = await api('/api/inbound/quick', 'POST', {
+      raw: '',
+      model: '机型A',
+      cpu: 'i7-1365U',
+      gpu: '',
+      ram: '16',
+      disk: '512',
+      costYuan: 1000,
+      sn,
+      handler: 'fuzz-cover',
+      warehouseId: whId,
+      locationId: pick(locations).id,
+    });
+    if (r.status !== 200) return null;
+    nIn++;
+    const rec = { id: r.data?.orderId ?? null, kind: 'in', status: 'CONFIRMED' };
+    orders.push(rec);
+    return { sn, rec };
+  };
+
+  const coverOutbound = async (type, sn) => {
+    const items = (await api('/api/stock/serials?status=IN_STOCK&pageSize=50')).data?.items ?? [];
+    const s = sn ? items.find((x) => x.sn === sn) ?? pick(items) : pick(items);
+    if (!s) return null;
+    const body = {
+      type,
+      warehouseId: s.warehouse?.id ?? whId,
+      ...(PARTNER_TYPES.includes(type) ? { partnerId } : {}),
+      ...(TARGET_WH_TYPES.includes(type) ? { targetWarehouseId: (s.warehouse?.id ?? whId) === whId ? wh2 : whId } : {}),
+      lines: [{ productId: s.productId, qty: 1, unitPriceCents: 0, snList: [s.sn] }],
+    };
+    const c = await api('/api/outbound', 'POST', body);
+    if (c.status !== 200) return null;
+    const f = await api(`/api/outbound/${c.data.id}/confirm`, 'POST');
+    if (f.status !== 200) return null;
+    nOut++;
+    const rec = { id: c.data.id, kind: 'out', status: 'CONFIRMED' };
+    orders.push(rec);
+    return { sn: s.sn, rec };
+  };
+
+  let coverSeq = 0;
+  let guard = 0;
+  while ((nCancel < MIN.cancel || nTransfer < MIN.transfer || nScrap < MIN.scrap || nOther < MIN.other || nReturn < MIN.ret || nOut < MIN.out) && guard++ < 120) {
+    if (nOut < MIN.out) await coverOutbound('SALE');
+    if (nTransfer < MIN.transfer) {
+      const t = await coverOutbound('TRANSFER');
+      if (t) nTransfer++;
+    }
+    if (nScrap < MIN.scrap) {
+      const s = await coverOutbound('SCRAP');
+      if (s) nScrap++;
+    }
+    if (nOther < MIN.other) {
+      const o = await coverOutbound('OTHER');
+      if (o) nOther++;
+    }
+    if (nReturn < MIN.ret) {
+      // 借出 → 归还：归还单本身也要能被撤销，所以它登记进 orders 交给下面的撤销分支
+      const l = await coverOutbound('LOAN');
+      if (l) {
+        const loans = (await api('/api/loans?pageSize=50')).data?.items ?? [];
+        const loan = loans.find((x) => x.sn === l.sn);
+        if (loan) {
+          const bk = await api(`/api/loans/${loan.id}/return`, 'POST', { warehouseId: whId, locationId: pick(locations).id, remark: '覆盖补齐' });
+          if (bk.status === 200) {
+            nReturn++;
+            if (bk.data?.orderId) orders.push({ id: bk.data.orderId, kind: 'in', status: 'CONFIRMED' });
+          }
+        }
+      }
+    }
+    if (nCancel < MIN.cancel) {
+      // 先补一台新机器再撤销，保证一定有一张"干净可撤"的单（已确认但后续没被动过）
+      const fresh = await coverInbound('K');
+      if (fresh?.rec?.id) {
+        const r = await api(`/api/inbound/${fresh.rec.id}/cancel`, 'POST');
+        if (r.status === 200) {
+          fresh.rec.status = 'CANCELLED';
+          nCancel++;
+        }
+      }
+    }
+  }
+
   // ---------------------------------------------------------------- A–E. 直接查库断言
   const prisma = new PrismaClient({ datasources: { db: { url: inst.dbUrl } } });
 
@@ -357,16 +450,18 @@ try {
     `  操作统计：入库 ${nIn} / 出库 ${nOut}（其中调拨 ${nTransfer}、报废 ${nScrap}、其它 ${nOther}）/ 撤销 ${nCancel} / 归还返库 ${nReturn} / 移库 ${nMove} / 被拒 ${rejected}`,
   );
 
-  // 覆盖面断言：随机序列必须真的动过每条路径，否则"八条不变量全过"是没有意义的。
+  // 覆盖面断言：每条路径必须真的被跑到，否则"八条不变量全过"是没有意义的。
   // 以前出库分支因为没传 partnerId 被服务端 100% 拒掉，统计行明明白白写着"出库 0"，
   // 却没有任何一条断言会发现这件事 —— 报告照样绿。数字要打印，更要被检查。
-  assert('覆盖：出库确认至少发生 20 次', nOut >= 20, `实际 ${nOut} 次（出库路径没被跑到，B/C/F 等于没测）`);
-  assert('覆盖：归还/返库至少发生 3 次', nReturn >= 3, `实际 ${nReturn} 次（收回类入库没被跑到）`);
-  assert('覆盖：撤销至少发生 10 次', nCancel >= 10, `实际 ${nCancel} 次`);
+  // 门槛只有 MIN 一处（补齐循环和这里的断言必须用同一个数，否则"改一个忘另一个"
+  // 会变成"循环补到 10、断言要求 20"这种永远红的写法）。
+  assert(`覆盖：出库确认至少发生 ${MIN.out} 次`, nOut >= MIN.out, `实际 ${nOut} 次（出库路径没被跑到，B/C/F 等于没测）`);
+  assert(`覆盖：归还/返库至少发生 ${MIN.ret} 次`, nReturn >= MIN.ret, `实际 ${nReturn} 次（收回类入库没被跑到）`);
+  assert(`覆盖：撤销至少发生 ${MIN.cancel} 次`, nCancel >= MIN.cancel, `实际 ${nCancel} 次`);
   // 调拨是唯一"一单写两腿"的路径，也是最容易把 occurredAt 写岔的路径 —— 必须真的跑到
-  assert('覆盖：调拨至少发生 3 次（两腿流水与同时间口径）', nTransfer >= 3, `实际 ${nTransfer} 次`);
-  assert('覆盖：报废至少发生 1 次', nScrap >= 1, `实际 ${nScrap} 次`);
-  assert('覆盖：其它出库至少发生 1 次', nOther >= 1, `实际 ${nOther} 次`);
+  assert(`覆盖：调拨至少发生 ${MIN.transfer} 次（两腿流水与同时间口径）`, nTransfer >= MIN.transfer, `实际 ${nTransfer} 次`);
+  assert(`覆盖：报废至少发生 ${MIN.scrap} 次`, nScrap >= MIN.scrap, `实际 ${nScrap} 次`);
+  assert(`覆盖：其它出库至少发生 ${MIN.other} 次`, nOther >= MIN.other, `实际 ${nOther} 次`);
 } catch (err) {
   failures.push(`执行异常：${err?.message ?? err}`);
 } finally {
