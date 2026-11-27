@@ -24,7 +24,8 @@ const FILE_PATTERN = /^wms-\d{8}-\d{6}\.db$/;
  * quick_check 比 integrity_check 快（不逐一校验索引 B 树），对这个量级是毫秒级。
  * 验不过就删掉这份快照并报错：宁可让运维看到"备份失败"，也不能留一份假的安心。
  */
-async function verifySnapshot(file: string): Promise<void> {
+/** 打开一个 SQLite 文件跑 PRAGMA quick_check；不合法就抛错。恢复上传的文件也用它把关。 */
+export async function verifySnapshot(file: string): Promise<void> {
   const probe = new PrismaClient({
     datasources: { db: { url: `file:${file.replace(/\\/g, '/')}` } },
   });

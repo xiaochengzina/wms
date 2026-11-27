@@ -696,6 +696,34 @@ await step('settings', async () => {
   await page.locator('.ant-menu-item', { hasText: '系统设置' }).first().click();
   await page.getByText('自动备份').first().waitFor({ timeout: WAIT });
   await page.waitForTimeout(1000);
+
+  // 恢复卡片：这是全站唯一覆盖真实数据的按钮，"默认不能点"是它的安全属性，必须钉住
+  const restore = await page.evaluate(() => {
+    const c = [...document.querySelectorAll('.ant-card')].find((x) =>
+      /^恢复数据/.test((x.querySelector('.ant-card-head-title')?.textContent || '').trim()),
+    );
+    if (!c) return { found: false };
+    const btn = [...c.querySelectorAll('button')].find((b) => (b.textContent || '').trim() === '恢复数据');
+    const alert = (c.querySelector('.ant-alert')?.innerText || '').replace(/\s+/g, ' ');
+    return {
+      found: true,
+      exists: !!btn,
+      disabled: btn ? btn.disabled : null,
+      warnsStop: /停止/.test(alert),
+      warnsRestart: /重启/.test(alert),
+      warnsOverwrite: /覆盖/.test(alert),
+    };
+  });
+  if (!restore.found) errors.push('[settings] 数据备份页里没有「恢复数据」卡片');
+  else {
+    if (!restore.exists) errors.push('[settings] 恢复卡片里没有「恢复数据」按钮');
+    // 一个字段都没填时按钮必须是禁用的 —— 放开就是"手滑一下库就没了"
+    if (restore.disabled !== true) errors.push('[settings] 恢复按钮在未填任何内容时就可点，门槛失效');
+    if (!restore.warnsOverwrite) errors.push('[settings] 恢复卡片没有提示会覆盖当前数据');
+    if (!restore.warnsStop) errors.push('[settings] 恢复卡片没有提示要停止作业');
+    if (!restore.warnsRestart) errors.push('[settings] 恢复卡片没有提示服务会重启');
+  }
+
   await shot('19-settings');
 });
 

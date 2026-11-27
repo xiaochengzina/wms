@@ -1074,6 +1074,62 @@ async function main() {
   const afterRun = await call('/system/backups');
   check('备份文件已出现在列表里', (afterRun.data?.files ?? []).some((f) => f.name === runBackup.data?.name));
 
+  // ---------------------------------------------------------------- 恢复的四道闸
+  // 只测"闸会不会拦"，不测成功路径：成功恢复会重启临时实例，留下占着临时库的孤儿进程。
+  // 成功路径单独在受控临时实例里手工验（见 CHANGELOG 该条）。
+  const restoreBody = (extra) => ({ password: '123456', phrase: '恢复数据', backupName: runBackup.data?.name, ...extra });
+
+  const rPhrase = await call('/system/backups/restore', 'POST', restoreBody({ phrase: '我确认' }));
+  check('口令不对被拒且不执行', rPhrase.status === 400 && /恢复数据/.test(String(rPhrase.data?.message ?? '')), JSON.stringify(rPhrase.data));
+
+  const rPass = await call('/system/backups/restore', 'POST', restoreBody({ password: 'wrong-password' }));
+  check('密码不对被拒（401）', rPass.status === 401, JSON.stringify(rPass.data?.message ?? rPass.status));
+  const denied = await call('/audit?action=BACKUP_RESTORE_DENIED&pageSize=5');
+  check('密码错误会记审计（这是暴力尝试的唯一线索）', (denied.data?.items ?? []).length >= 1, String(denied.data?.total));
+
+  const rBoth = await call('/system/backups/restore', 'POST', { password: '123456', phrase: '恢复数据' });
+  check('没给来源被拒', rBoth.status === 400 && /只选一种/.test(String(rBoth.data?.message ?? '')), JSON.stringify(rBoth.data));
+  const rTwo = await call('/system/backups/restore', 'POST', restoreBody({ uploadedName: 'x.db', uploadedBase64: 'aGVsbG8=' }));
+  check('同时给两种来源被拒', rTwo.status === 400 && /只选一种/.test(String(rTwo.data?.message ?? '')), JSON.stringify(rTwo.data));
+
+  const rJunk = await call('/system/backups/restore', 'POST', {
+    password: '123456',
+    phrase: '恢复数据',
+    uploadedName: '假装是备份.txt',
+    uploadedBase64: Buffer.from('这不是数据库文件').toString('base64'),
+  });
+  check('非 SQLite 文件被拒（扩展名也不对，先按扩展名拦）', rJunk.status === 400, JSON.stringify(rJunk.data?.message ?? rJunk.status));
+  const rJunk2 = await call('/system/backups/restore', 'POST', {
+    password: '123456',
+    phrase: '恢复数据',
+    uploadedName: '假装是备份.db',
+    uploadedBase64: Buffer.from('这不是数据库文件，但改了扩展名').toString('base64'),
+  });
+  check('改了扩展名的非 SQLite 文件仍被拒（文件头把关）', rJunk2.status === 400 && /SQLite/.test(String(rJunk2.data?.message ?? '')), JSON.stringify(rJunk2.data?.message ?? rJunk2.status));
+
+  // 角色闸：主管有 setting:write，但不许恢复
+  const mgr = await call('/users', 'POST', { username: 'e2emgr', password: 'Mgr#12345', displayName: 'E2E 主管', role: 'MANAGER' });
+  if (mgr.status === 200 && mgr.data?.id) {
+    const loginMgr = await fetch(`${BASE}/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'e2emgr', password: 'Mgr#12345' }),
+    });
+    const mgrCookie = (loginMgr.headers.getSetCookie() ?? []).map((c) => c.split(';')[0]).join('; ');
+    const rRole = await fetch(`${BASE}/system/backups/restore`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: mgrCookie },
+      body: JSON.stringify(restoreBody()),
+    });
+    check('主管（有 setting:write）也不能恢复', rRole.status === 403, JSON.stringify((await rRole.json().catch(() => null))?.message ?? rRole.status));
+  } else {
+    check('主管（有 setting:write）也不能恢复', false, `建主管账号失败：${JSON.stringify(mgr.data?.message ?? mgr.status)}`);
+  }
+
+  // 闸都拦住了，数据库必须还是原样（恢复失败绝不能已经把库换掉）
+  const stillAlive = await call('/system/backups');
+  check('若干次失败的恢复尝试之后，服务与数据都还在', stillAlive.status === 200 && (stillAlive.data?.files ?? []).length > 0, String(stillAlive.status));
+
   const savedSettings = await call('/system/backup-settings', 'PUT', { enabled: true, intervalHours: 24, keep: 10 });
   check(
     '备份设置可保存',

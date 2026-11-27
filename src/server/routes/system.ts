@@ -1,9 +1,11 @@
 import type { FastifyInstance } from 'fastify';
 import fs from 'node:fs';
 import { z } from 'zod';
-import { localEndpointAllowed, notFound, parse } from '../lib/http.js';
-import { requirePermission } from '../lib/auth.js';
+import { badRequest, forbidden, localEndpointAllowed, notFound, parse, unauthorized } from '../lib/http.js';
+import { currentUser, requirePermission, verifyPassword } from '../lib/auth.js';
+import { prisma } from '../db.js';
 import { writeAudit } from '../lib/audit.js';
+import { applyRestoreAndRestart, prepareRestore, RESTORE_PHRASE } from '../services/restore.js';
 import {
   BACKUP_DIR,
   createBackup,
@@ -24,6 +26,75 @@ import { APP_VERSION } from '../version.js';
 const STARTED_AT = Date.now();
 
 export default async function systemRoutes(app: FastifyInstance) {
+  // ---------------------------------------------------------------- 恢复
+
+  /**
+   * 从备份恢复数据库 —— 会覆盖真实数据，所以四道闸：ADMIN 角色 + 本人密码 +
+   * 手动输入「恢复数据」+ 文件本身必须通过 SQLite 校验。
+   *
+   * 恢复完服务会自我重启（换文件必须先断开连接），前端拿到响应后就该提示"正在重启"。
+   */
+  app.post('/backups/restore', { preHandler: requirePermission('setting:write') }, async (req, reply) => {
+    const user = currentUser(req);
+    const body = parse(
+      z.object({
+        backupName: z.string().min(1).max(80).optional(),
+        uploadedName: z.string().max(120).optional(),
+        uploadedBase64: z.string().optional(),
+        password: z.string().min(1).max(128),
+        phrase: z.string().max(20),
+      }),
+      req.body,
+    );
+
+    // 角色闸：setting:write 主管也有，恢复数据不给主管
+    if (user.role !== 'ADMIN') throw forbidden('恢复数据只能由管理员账号执行');
+
+    // 口令闸：逐字比对，不做大小写或空白宽容 —— 宽容就等于没这道闸
+    if (body.phrase !== RESTORE_PHRASE) {
+      throw badRequest(`请输入「${RESTORE_PHRASE}」四个字以确认，操作未执行`);
+    }
+
+    // 密码闸：验的是**当前登录者**的密码，不是别人的
+    const dbUser = await prisma.user.findUnique({ where: { id: user.id }, select: { passwordHash: true, active: true } });
+    if (!dbUser || !dbUser.active) throw unauthorized('账号已停用或不存在');
+    if (!verifyPassword(body.password, dbUser.passwordHash)) {
+      await writeAudit(req, { action: 'BACKUP_RESTORE_DENIED', targetType: 'Database', detail: { reason: '密码不正确' } });
+      throw unauthorized('管理员密码不正确，操作未执行');
+    }
+
+    const prepared = await prepareRestore({
+      backupName: body.backupName,
+      uploadedName: body.uploadedName,
+      uploadedBase64: body.uploadedBase64,
+    });
+
+    // 审计必须写在断开之前 —— 连接一断就再也写不进去了
+    await writeAudit(req, {
+      action: 'BACKUP_RESTORE',
+      targetType: 'Database',
+      detail: { source: prepared.sourceLabel, safetyBackup: prepared.safetyBackup },
+    });
+
+    // 先发响应，再动手：换文件要断开连接，响应留在后面就永远发不出去了
+    reply.send({
+      ok: true,
+      source: prepared.sourceLabel,
+      safetyBackup: prepared.safetyBackup,
+      restartInMs: 900,
+    });
+
+    setTimeout(() => {
+      applyRestoreAndRestart(prepared.staged).catch((err) => {
+        // 换文件失败时**不能停服务**：数据库还是恢复前的样子，停掉只会让人以为库坏了。
+        // 留在运行态、把这行写进日志，用户可以重试或按提示手工恢复。
+        console.error(
+          `[恢复] 换文件/重启失败，服务继续以恢复前的数据库运行（安全备份：${prepared.safetyBackup}）：${(err as Error).message}`,
+        );
+      });
+    }, 900);
+  });
+
   // ---------------------------------------------------------------- 备份
 
   app.get('/backups', { preHandler: requirePermission('setting:write') }, async () => {

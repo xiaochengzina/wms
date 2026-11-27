@@ -37,20 +37,16 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Dayjs } from 'dayjs';
 import { api, downloadFile, fmtDateTime } from '../api';
 import type { ApiError } from '../api';
-import type { AuditRow, Paged } from '../types';
+import type { AuditRow, BackupFile, Paged } from '../types';
 import { PAGINATION } from '@shared/constants';
 import { useAuth } from '../auth';
 import { useVersion } from '../version';
 import PageContainer from '../ui/PageContainer';
 import { EmptyCell } from '../ui/Bits';
+import RestoreCard from '../components/RestoreCard';
 
 // ------------------------------------------------------------------ 类型（对齐服务端 DTO）
-
-interface BackupFile {
-  name: string;
-  size: number;
-  mtime: string;
-}
+// BackupFile 提到 types.ts 了 —— 恢复卡片也要用它，定义在两处就会漂。
 
 interface BackupSettings {
   enabled: boolean;
@@ -394,17 +390,23 @@ function BackupSection() {
         )}
       </Card>
 
+      <RestoreCard files={files} onDone={() => qc.invalidateQueries({ queryKey: ['system', 'backups'] })} />
+
       <Alert
         type="info"
         showIcon
         icon={<SafetyCertificateOutlined />}
-        title="备份是怎么做的、怎么恢复"
+        title="备份是怎么做的、恢复还有哪条路"
         description={
           <Typography.Text style={{ fontSize: 13 }}>
             备份用 SQLite 的一致性快照（VACUUM INTO）生成，服务运行中也能安全备份，不会出现「复制到一半」的坏文件。
-            恢复要在服务器本机操作：停止服务 → 把备份文件替换成 <Typography.Text code>wms.db</Typography.Text> →
-            删掉同目录的 <Typography.Text code>wms.db-wal</Typography.Text> 和 <Typography.Text code>wms.db-shm</Typography.Text>{' '}
-            → 重新启动。为防止误点丢数据，网页上不提供一键恢复。
+            正常恢复就在上面这张卡片里做：选文件 → 输密码 → 逐字输入「恢复数据」，
+            系统会先给当前库留一份安全备份、校验文件确实是合法 SQLite 库，然后换库并自动重启服务。
+            <br />
+            <b>服务已经起不来时</b>才需要在服务器本机手工恢复：把备份文件替换成{' '}
+            <Typography.Text code>wms.db</Typography.Text>，删掉同目录的{' '}
+            <Typography.Text code>wms.db-wal</Typography.Text> 和 <Typography.Text code>wms.db-shm</Typography.Text>
+            ，再用托盘「启动服务」。
           </Typography.Text>
         }
       />

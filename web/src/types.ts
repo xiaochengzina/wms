@@ -8,6 +8,13 @@ export interface CurrentUser {
   lastLoginAt?: string | null;
 }
 
+/** 备份目录里的一个文件（服务端 listBackups 的投影） */
+export interface BackupFile {
+  name: string;
+  size: number;
+  mtime: string;
+}
+
 export interface Paged<T> {
   items: T[];
   total: number;
