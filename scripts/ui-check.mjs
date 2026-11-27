@@ -521,6 +521,37 @@ await step('machine', async () => {
   await shot('16b-machine');
 });
 
+// ---------------------------------------------------------------- 在库机型统计
+// 这一页以前完全没有自检覆盖，所以它的导出按钮漂成了"蓝色主按钮 + 只写导出"也没人发现。
+await step('models', async () => {
+  await page.locator('.ant-menu-item', { hasText: '在库机型' }).first().click();
+  await page.getByText(/按「型号 \+ CPU \+ 显卡」统计/).first().waitFor({ timeout: WAIT });
+  await page.waitForTimeout(900);
+
+  const btn = page.getByRole('button', { name: /导出 Excel/ });
+  if ((await btn.count()) === 0) errors.push('[models] 导出按钮不是「导出 Excel」，和其它页面不一致');
+  else {
+    const cls = await btn.first().getAttribute('class');
+    // 其它三处都是默认（非主）样式；漂成 primary 就是这次发现的问题
+    if (cls && /ant-btn-primary/.test(cls)) {
+      errors.push(`[models] 导出按钮是主按钮样式（蓝色），其它页面是默认样式：${cls.slice(0, 80)}`);
+    }
+  }
+  if ((await page.locator('button[aria-label="选择导出格式"]').count()) === 0) {
+    errors.push('[models] 没有格式选择下拉（CSV 入口丢了）');
+  }
+
+  // 点开下拉确认菜单文案与其它页一致（文案抄三份就会各写各的）
+  await page.locator('button[aria-label="选择导出格式"]').click();
+  await page.waitForTimeout(500);
+  const menuText = await page.locator('.ant-dropdown-menu').first().innerText().catch(() => '');
+  if (!menuText.includes('导出 Excel（.xlsx，推荐）') || !menuText.includes('导出 CSV（给脚本或别的软件用）')) {
+    errors.push(`[models] 导出菜单文案与其它页面不一致：${menuText.replace(/\n/g, ' | ').slice(0, 80)}`);
+  }
+  await page.keyboard.press('Escape');
+  await shot('16c-models');
+});
+
 // ---------------------------------------------------------------- 待还清单
 await step('loans', async () => {
   await page.locator('.ant-menu-item', { hasText: '待还清单' }).first().click();

@@ -4,13 +4,11 @@ import {
   Button,
   Card,
   Col,
-  Dropdown,
   Empty,
   Flex,
   Row,
   Segmented,
   Select,
-  Space,
   Switch,
   Table,
   Tag,
@@ -19,7 +17,7 @@ import {
   Typography,
 } from 'antd';
 import type { TableProps } from 'antd';
-import { BarChartOutlined, DownloadOutlined, DownOutlined, ReloadOutlined } from '@ant-design/icons';
+import { BarChartOutlined, ReloadOutlined } from '@ant-design/icons';
 import { useQuery } from '@tanstack/react-query';
 import dayjs from 'dayjs';
 import { api, downloadFile } from '../api';
@@ -27,6 +25,7 @@ import type { Options } from '../types';
 import { BRAND } from '../theme';
 import { useIsMobile } from '../hooks/useIsMobile';
 import PageContainer from '../ui/PageContainer';
+import ExportButton, { type ExportKind } from '../ui/ExportButton';
 import { EmptyCell, Money, StatCard } from '../ui/Bits';
 import { stockKey } from '../queryKeys';
 
@@ -53,7 +52,6 @@ interface StatsResp {
 }
 
 type SortDir = 'asc' | 'desc';
-type ExportKind = 'xlsx' | 'csv';
 
 /**
  * 在库机型统计。
@@ -247,27 +245,7 @@ export default function ModelStats() {
           <Button icon={<ReloadOutlined />} loading={isFetching && !isLoading} onClick={() => refetch()}>
             刷新
           </Button>
-          <Space.Compact>
-            <Button
-              type="primary"
-              icon={<DownloadOutlined />}
-              loading={exporting === 'xlsx'}
-              onClick={() => exportFile('xlsx')}
-            >
-              导出
-            </Button>
-            <Dropdown
-              menu={{
-                items: [
-                  { key: 'xlsx', label: '导出 Excel（.xlsx）' },
-                  { key: 'csv', label: '导出 CSV' },
-                ],
-                onClick: ({ key }) => exportFile(key as ExportKind),
-              }}
-            >
-              <Button icon={<DownOutlined />} loading={exporting === 'csv'} style={{ paddingInline: 8 }} />
-            </Dropdown>
-          </Space.Compact>
+          <ExportButton loadingKind={exporting} onPick={exportFile} />
         </>
       }
     >

@@ -27,6 +27,7 @@
 | `web/src/labelPrint.tsx` | 全局打印队列（`LabelPrintProvider`、`labelOfSerial`），单据中心补打、批量补打与库位批量补打共用同一个引擎 |
 | `web/src/queryKeys.ts` | `stockKey(...)` —— **库存派生视图的 queryKey 必须用它起头**；`STOCK_VIEWS` 只是给人看的目录，不再参与刷新逻辑 |
 | `web/src/refresh.ts` | `refreshStockViews(qc)` —— 动过库存的写操作成功后必须调它，不要在页面里各写各的 `invalidateQueries`。它只失效 `['stock']` 前缀，所以**新页面不需要在这里登记任何东西**，只要 key 用了 `stockKey()` 就自动被覆盖 |
+| `web/src/ui/ExportButton.tsx` | `ExportButton` —— **所有导出入口只用它**（「导出 Excel」+ 小箭头选 CSV，菜单文案也在这里）。以前四个页面各写一遍，结果「在库机型」漂成蓝色主按钮 + 只写「导出」，用户看到的就是同一个功能长得不一样。`test:ui` 有断言盯着 |
 | `web/src/hooks/useIsMobile.ts` | 移动端判断 |
 
 ## 页面结构规范

@@ -15,7 +15,6 @@ import {
   Card,
   Col,
   DatePicker,
-  Dropdown,
   Empty,
   Flex,
   Form,
@@ -23,7 +22,6 @@ import {
   Modal,
   Row,
   Select,
-  Space,
   Table,
   Tag,
   theme,
@@ -34,8 +32,6 @@ import {
   CalendarOutlined,
   CameraOutlined,
   ClockCircleOutlined,
-  DownloadOutlined,
-  DownOutlined,
   ReloadOutlined,
   SearchOutlined,
   UndoOutlined,
@@ -52,6 +48,7 @@ import { refreshStockViews } from '../refresh';
 import { INBOUND_TYPES, LIMITS, OUTBOUND_TYPES, PAGINATION, RETURN_INBOUND_TYPE, SERIAL_STATUS } from '@shared/constants';
 import { useIsMobile } from '../hooks/useIsMobile';
 import PageContainer from '../ui/PageContainer';
+import ExportButton from '../ui/ExportButton';
 import { EmptyCell, Money, SnText, StatCard } from '../ui/Bits';
 import { stockKey } from '../queryKeys';
 import CameraScanner from '../components/CameraScanner';
@@ -290,24 +287,7 @@ export default function Loans() {
       desc="借出和送修的机器都在这儿，归还或返库后自动回到库位"
       extra={
         <>
-          <Tooltip title="按当前筛选条件导出全部待还记录（不受分页影响）">
-            <Space.Compact>
-              <Button icon={<DownloadOutlined />} loading={exporting} onClick={() => void exportNow('xlsx')}>
-                导出 Excel
-              </Button>
-              <Dropdown
-                menu={{
-                  items: [
-                    { key: 'xlsx', label: '导出 Excel（.xlsx，推荐）' },
-                    { key: 'csv', label: '导出 CSV（给脚本或别的软件用）' },
-                  ],
-                  onClick: ({ key }) => void exportNow(key as 'xlsx' | 'csv'),
-                }}
-              >
-                <Button aria-label="选择导出格式" loading={exporting} icon={<DownOutlined />} style={{ paddingInline: 8 }} />
-              </Dropdown>
-            </Space.Compact>
-          </Tooltip>
+          <ExportButton loadingKind={exporting ? 'xlsx' : null} onPick={(k) => void exportNow(k)} />
           <Button icon={<ReloadOutlined />} loading={isFetching} onClick={() => refetch()}>
             刷新
           </Button>

@@ -1,10 +1,10 @@
 import { useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import {
-  App as AntApp, Button, Card, Col, DatePicker, Drawer, Dropdown, Empty, Flex, Form,
-  Input, Row, Select, Space, Table, Tabs, Tag, Tooltip, Typography,
+  App as AntApp, Button, Card, Col, DatePicker, Drawer, Empty, Flex, Form,
+  Input, Row, Select, Table, Tabs, Tag, Tooltip, Typography,
 } from 'antd';
-import { DownOutlined, DownloadOutlined, ReloadOutlined, SearchOutlined, StopOutlined } from '@ant-design/icons';
+import { ReloadOutlined, SearchOutlined, StopOutlined } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import dayjs, { type Dayjs } from 'dayjs';
 import { api, downloadFile, fmtDate, fmtDateTime } from '../api';
@@ -15,6 +15,7 @@ import { refreshStockViews } from '../refresh';
 import { INBOUND_TYPES, LIMITS, OUTBOUND_TYPES, PAGINATION } from '@shared/constants';
 import type { Order, Paged } from '../types';
 import PageContainer from '../ui/PageContainer';
+import ExportButton from '../ui/ExportButton';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { EmptyCell, Money, OrderStatusTag, SnText } from '../ui/Bits';
 import { stockKey } from '../queryKeys';
@@ -93,13 +94,6 @@ const TYPE_OPTIONS = [
   ...Object.entries(INBOUND_TYPES).map(([key, meta]) => ({ value: `IN:${key}`, label: `入库·${meta.label}` })),
   ...Object.entries(OUTBOUND_TYPES).map(([key, meta]) => ({ value: `OUT:${key}`, label: `出库·${meta.label}` })),
 ];
-
-const EXPORT_MENU = {
-  items: [
-    { key: 'xlsx', label: '导出 Excel（.xlsx，推荐）' },
-    { key: 'csv', label: '导出 CSV（给脚本或别的软件用）' },
-  ],
-};
 
 /** 调导出接口并按结果提示（truncated 单独警告，成功提示行数） */
 async function downloadSheet(
@@ -430,22 +424,11 @@ function FlowTab() {
             <Button icon={<ReloadOutlined />} onClick={reset}>
               重置
             </Button>
-            <Tooltip title="把当前筛选条件下的全部记录导出（不受分页影响，最多 2 万条）">
-              <Space.Compact>
-                <Button
-                  icon={<DownloadOutlined />}
-                  loading={exporting}
-                  onClick={() => void exportNow('xlsx')}
-                >
-                  导出 Excel
-                </Button>
-                <Dropdown
-                  menu={{ ...EXPORT_MENU, onClick: ({ key }) => void exportNow(key as 'xlsx' | 'csv') }}
-                >
-                  <Button aria-label="选择导出格式" loading={exporting} icon={<DownOutlined />} style={{ paddingInline: 8 }} />
-                </Dropdown>
-              </Space.Compact>
-            </Tooltip>
+            <ExportButton
+              loadingKind={exporting ? 'xlsx' : null}
+              onPick={(k) => void exportNow(k)}
+              tooltip="把当前筛选条件下的全部记录导出（不受分页影响，最多 2 万条）"
+            />
             {data && (
               <Typography.Text type="secondary" style={{ fontSize: 13 }}>
                 共 <b className="wms-num">{data.total}</b> 单
@@ -731,22 +714,11 @@ function MoveTab() {
             <Button icon={<ReloadOutlined />} onClick={reset}>
               重置
             </Button>
-            <Tooltip title="导出当前筛选下的全部移动记录（不受分页影响，最多 2 万条）">
-              <Space.Compact>
-                <Button
-                  icon={<DownloadOutlined />}
-                  loading={exporting}
-                  onClick={() => void exportNow('xlsx')}
-                >
-                  导出 Excel
-                </Button>
-                <Dropdown
-                  menu={{ ...EXPORT_MENU, onClick: ({ key }) => void exportNow(key as 'xlsx' | 'csv') }}
-                >
-                  <Button aria-label="选择导出格式" loading={exporting} icon={<DownOutlined />} style={{ paddingInline: 8 }} />
-                </Dropdown>
-              </Space.Compact>
-            </Tooltip>
+            <ExportButton
+              loadingKind={exporting ? 'xlsx' : null}
+              onPick={(k) => void exportNow(k)}
+              tooltip="导出当前筛选下的全部移动记录（不受分页影响，最多 2 万条）"
+            />
             {data && (
               <Typography.Text type="secondary" style={{ fontSize: 13 }}>
                 共 <b className="wms-num">{data.total}</b> 次
