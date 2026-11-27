@@ -453,145 +453,81 @@ function SystemStatusSection() {
   );
 
   return (
-    <Row gutter={[16, 16]}>
-      <Col xs={24} lg={12}>
-        <Card
-          className="wms-card"
-          title="开机自动启动"
-          loading={autostart.isLoading}
-          extra={autostart.data?.enabled ? <Tag color="success">已开启</Tag> : <Tag>未开启</Tag>}
-        >
-          <Flex vertical gap={14}>
-            <Descriptions
-              size="small"
-              column={1}
-              items={[
-                {
-                  key: 'task',
-                  label: '启动项文件名',
-                  children: (
-                    <Typography.Text
-                      className="wms-num"
-                      style={{ fontSize: 12 }}
-                      copyable={autostart.data?.path ? { text: autostart.data.path } : false}
-                    >
-                      {autostart.data?.taskName || <EmptyCell />}
-                    </Typography.Text>
-                  ),
-                },
-                { key: 'detail', label: '状态说明', children: autostart.data?.detail || <EmptyCell /> },
-              ]}
-            />
-            <Alert
-              type="info"
-              showIcon
-              title="请在服务器本机操作"
-              description={
-                <Typography.Text style={{ fontSize: 13 }}>
-                  开机自启改的是<b>服务器这台机器</b>的 Windows 启动项，属于本机运维操作。
-                  网页在局域网里谁都能打开，放个开关容易被误点，所以这里只读展示状态 ——
-                  请在<b>服务器右下角的托盘图标</b>上右键，勾选或取消「开机自动启动」。
-                </Typography.Text>
-              }
-            />
-            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              {autostart.data?.supported
-                ? '开启后登录 Windows 会自动在后台启动服务，右下角出现托盘图标，不需要管理员权限。'
-                : '当前服务器不是 Windows，开机自启请在系统层面（如 systemd）配置。'}
-            </Typography.Text>
-          </Flex>
-        </Card>
-      </Col>
-
-      <Col xs={24} lg={12}>
-        <Card className="wms-card" title="系统体检" loading={health.isLoading} extra={verifyTag}>
-          <Flex vertical gap={14}>
-            <Descriptions
-              size="small"
-              column={1}
-              items={[
-                {
-                  key: 'version',
-                  label: '服务版本',
-                  children: <span className="wms-num">v{health.data?.version || version || '—'}</span>,
-                },
-                { key: 'uptime', label: '已运行', children: <span className="wms-num">{uptime}</span> },
-                { key: 'at', label: '上次体检', children: h ? <span className="wms-num">{fmtDateTime(h.at)}</span> : <EmptyCell /> },
-                {
-                  key: 'sessions',
-                  label: '清理过期会话',
-                  children: h ? <span className="wms-num">{h.sessionsRemoved} 条</span> : <EmptyCell />,
-                },
-                {
-                  key: 'wal',
-                  label: 'WAL 检查点',
-                  children: h ? (h.walCheckpoint === 'ok' ? <Tag color="success">正常</Tag> : <Tag color="warning">{h.walCheckpoint}</Tag>) : <EmptyCell />,
-                },
-              ]}
-            />
-            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              服务启动 1 分钟后自动体检一次，之后每 24 小时一次：清理过期会话、合并 WAL、用流水重算余额与账面比对。
-              对账发现差异不会自动改账，只报告 —— 请先点「立即备份」保护现场，再联系管理员。
-            </Typography.Text>
-          </Flex>
-        </Card>
-      </Col>
-
-      <Col xs={24}>
-        <Card className="wms-card" title="访问方式与 HTTPS">
-          <Flex vertical gap={14}>
-            <Descriptions
-              size="small"
-              column={{ xs: 1, md: 2 }}
-              items={[
-                {
-                  key: 'origin',
-                  label: '当前访问地址',
-                  children: (
-                    <Typography.Text copyable style={{ fontSize: 12 }}>
-                      {window.location.origin}
-                    </Typography.Text>
-                  ),
-                },
-                {
-                  key: 'lan',
-                  label: '局域网 HTTPS 地址',
-                  children: probe.data?.lanUrl ? (
-                    <Typography.Text copyable style={{ fontSize: 12 }}>
-                      {probe.data.lanUrl}
-                    </Typography.Text>
-                  ) : (
-                    <EmptyCell />
-                  ),
-                },
-                {
-                  key: 'time',
-                  label: '服务器时间',
-                  children: <span className="wms-num">{fmtDateTime(probe.data?.time)}</span>,
-                },
-                { key: 'db', label: '数据库', children: 'SQLite（单文件 data/wms.db）' },
-              ]}
-            />
-            <Alert
-              type="info"
-              showIcon
-              title="HTTPS 在服务器本机配置"
-              description={
-                <Typography.Text style={{ fontSize: 13 }}>
-                  服务首次启动会自动生成自签名证书（存在 <Typography.Text code>data/certs/</Typography.Text>，10 年有效），
-                  手机扫码访问必须用 https 地址；浏览器提示「不受信任」属正常，继续访问即可。
-                  如不需要 https，在服务器 <Typography.Text code>.env</Typography.Text> 里设{' '}
-                  <Typography.Text code>HTTPS=0</Typography.Text> 后重启服务。改证书属于本机运维，网页上不提供开关。
-                </Typography.Text>
-              }
-            />
-            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              报问题时把服务版本 v{health.data?.version || version || '—'} 一起发出来，方便定位。
-            </Typography.Text>
-          </Flex>
-        </Card>
-      </Col>
-    </Row>
+    <Card
+      className="wms-card"
+      title="系统状态"
+      loading={autostart.isLoading || health.isLoading}
+      // 对账结果放在标题右侧：这是这一页唯一需要别人"看一眼就知道有没有事"的信号
+      extra={verifyTag}
+    >
+      <Descriptions
+        size="small"
+        column={{ xs: 1, sm: 2, lg: 3 }}
+        items={[
+          {
+            key: 'version',
+            label: '服务版本',
+            children: <span className="wms-num">v{health.data?.version || version || '—'}</span>,
+          },
+          { key: 'uptime', label: '已运行', children: <span className="wms-num">{uptime}</span> },
+          { key: 'at', label: '上次体检', children: h ? <span className="wms-num">{fmtDateTime(h.at)}</span> : <EmptyCell /> },
+          {
+            key: 'sessions',
+            label: '清理过期会话',
+            children: h ? <span className="wms-num">{h.sessionsRemoved} 条</span> : <EmptyCell />,
+          },
+          {
+            key: 'wal',
+            label: 'WAL 检查点',
+            children: h ? (h.walCheckpoint === 'ok' ? <Tag color="success">正常</Tag> : <Tag color="warning">{h.walCheckpoint}</Tag>) : <EmptyCell />,
+          },
+          {
+            key: 'autostart',
+            label: '开机自动启动',
+            children: autostart.data?.enabled ? <Tag color="success">已开启</Tag> : <Tag>未开启</Tag>,
+          },
+          {
+            key: 'task',
+            label: '启动项文件名',
+            children: (
+              <Typography.Text className="wms-num" style={{ fontSize: 12 }} copyable={autostart.data?.path ? { text: autostart.data.path } : false}>
+                {autostart.data?.taskName || <EmptyCell />}
+              </Typography.Text>
+            ),
+          },
+          {
+            key: 'origin',
+            label: '当前访问地址',
+            children: (
+              <Typography.Text copyable style={{ fontSize: 12 }}>
+                {window.location.origin}
+              </Typography.Text>
+            ),
+          },
+          {
+            key: 'lan',
+            label: '局域网 HTTPS 地址',
+            children: probe.data?.lanUrl ? (
+              <Typography.Text copyable style={{ fontSize: 12 }}>
+                {probe.data.lanUrl}
+              </Typography.Text>
+            ) : (
+              <EmptyCell />
+            ),
+          },
+          { key: 'time', label: '服务器时间', children: <span className="wms-num">{fmtDateTime(probe.data?.time)}</span> },
+          { key: 'db', label: '数据库', children: <span className="wms-num">SQLite（单文件 data/wms.db）</span> },
+          {
+            key: 'detail',
+            label: '自启状态说明',
+            children: <span style={{ fontSize: 12 }}>{autostart.data?.detail || <EmptyCell />}</span>,
+          },
+        ]}
+      />
+      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+        报问题时把服务版本 v{health.data?.version || version || '—'} 一起发出来，方便定位。
+      </Typography.Text>
+    </Card>
   );
 }
 

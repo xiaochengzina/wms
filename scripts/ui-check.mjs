@@ -724,6 +724,32 @@ await step('settings', async () => {
     if (!restore.warnsRestart) errors.push('[settings] 恢复卡片没有提示服务会重启');
   }
 
+  // 系统状态：三张卡合并成一张，且不再放"维护员操作说明"那种提示框
+  await page.locator('.ant-tabs-tab', { hasText: '系统状态' }).click();
+  await page.waitForTimeout(1200);
+  const status = await page.evaluate(() => {
+    const c = [...document.querySelectorAll('.ant-card')].find(
+      (x) => (x.querySelector('.ant-card-head-title')?.textContent || '').trim() === '系统状态',
+    );
+    if (!c) return { found: false };
+    const labels = [...c.querySelectorAll('.ant-descriptions-item-label')].map((x) => (x.textContent || '').trim());
+    return {
+      found: true,
+      alerts: c.querySelectorAll('.ant-alert').length,
+      labels,
+      hasVerify: /对账|等待首次体检/.test(c.querySelector('.ant-card-head')?.innerText || ''),
+    };
+  });
+  if (!status.found) {
+    errors.push('[settings] 没有「系统状态」卡片');
+  } else {
+    if (status.alerts > 0) errors.push(`[settings] 系统状态卡片里还有 ${status.alerts} 个提示框（运维说明应放 README，不放界面）`);
+    if (!status.hasVerify) errors.push('[settings] 系统状态标题右侧没有对账结果标签');
+    for (const need of ['服务版本', '已运行', '开机自动启动', '局域网 HTTPS 地址', '服务器时间', '数据库']) {
+      if (!status.labels.includes(need)) errors.push(`[settings] 系统状态卡片少了「${need}」这一项`);
+    }
+  }
+
   await shot('19-settings');
 });
 
