@@ -446,7 +446,11 @@ export default function Inbound() {
                     ]}
                   >
                     <Input
-                      style={MONO}
+                      // 高度锁在 token.controlHeight：带 suffix 的 Input，style 落在 affix wrapper 上，
+                      // 而 wrapper 默认由内容撑高 —— 相机按钮比文字行高，整框就变成 41px，
+                      // 比同排其它 36px 的框高 5px，旁边两个框会被衬得"小了"。
+                      // 按钮尺寸不动：它是手机上的点击目标，缩到 22px 就不够按了。
+                      style={{ ...MONO, height: token.controlHeight }}
                       placeholder="扫码枪扫描或粘贴，也可相机扫码"
                       onPressEnter={submit}
                       suffix={

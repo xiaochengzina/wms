@@ -49,6 +49,11 @@
 - **动过库存的刷新收成一处**：新增 `web/src/refresh.ts`。各页面原来自己列 `invalidateQueries`，
   已经漏过三次（借出后待还清单看不到、刚入库的机器在库位查询里查不到、移位后移动记录不更新），
   而漏掉的那条不会报错，只会让人以为数据丢了。
+- **入库页 SN 输入框不再比同排高 5px**：带 `suffix`（相机按钮）的 Input，affix wrapper 默认由内容撑高，
+  而 antd 小按钮 27px 比文字行高 22px —— 于是那个框 41px、同排其它 36px，旁边的「入库人/备注」被衬得偏小。
+  现在把 wrapper 高度锁在 `token.controlHeight`（`style` 在带前后缀时正是落在 wrapper 上）。
+  **按钮尺寸没动**：它是手机上的点击目标，缩到行高就不够按了 —— 第一版这么改过，量出来 22×22 后回退。
+  实测十个框现在全是 36.0px，相机弹窗仍能正常打开。
 - 入库页「确认入库」按钮补上 `inbound:write` 判断（SALES/VIEWER 原来能整页填完再吃 403）；
   待还导出的「配置」列改用 `specLine()`（手拼会丢"核显"兜底，导出列和界面不一致）；
   两处 antd v6 违规写法（`Tag bordered`、`Drawer width`）按 DESIGN.md 改正。
