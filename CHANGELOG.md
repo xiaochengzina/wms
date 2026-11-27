@@ -53,6 +53,40 @@
   断言"端口先死、60 秒内自己回来、PID 落在临时目录没有覆盖正式那份"。
   用 1 毫秒压不出稳定自杀（登录会在定时器开火前跑完），实测前 4 笔写正常返回 200、第 5 笔才死。
 
+### 数据层：把两条"只写在注释里的口径"落到数据库上
+
+- **`Product.specKey` 改成 NOT NULL**（底线 5 以前只是约定）。可空 + `@unique` 在 SQLite 里
+  **等于没有约束**：唯一索引不管 NULL，而 `findUnique({where:{specKey}})` 也永远匹配不到 NULL 行 ——
+  于是老库没跑过 `db:backfill-spec`、或恢复了一份早于该特性的备份之后，同一配置会继续裂成两个 SKU，
+  而 A（流水重算==余额）和 G（余额==在库 SN 数）两条对账**都查不出来**：数量对、状态也对，
+  只有"这批机器被记在两个型号名下"是错的。
+  迁移 `20261128120000_spec_key_not_null` 把历史 NULL 行填成 `'LEGACY:' || id` 而**不是在 SQL 里重算规范键**：
+  SQLite 压不出 JS 那种"连续空白折成一格"，重算会把两个真不同的配置算成同一个键、
+  再被唯一索引当成重复行合并掉 —— 那是静默的错误数据，比留着 NULL 更糟。
+  真要合并仍走 `npm run db:backfill-spec`（用的是 `specKeyOf` 同一份 JS 实现）。
+  本机实测：历史 NULL 行 **0 条**（所以这条在这里是"防未来"而不是"补旧账"），迁移后 `PRAGMA table_info` 确认 NOT NULL 生效。
+- **生产体检从 2 条不变量扩到 7 条**：`/stock/verify` 过去只查 A 和 G，而模糊测试里断言的
+  B1/B2/B3/C/D 五条**正式系统被违反后永远不会被发现**（界面照常显示、体检照常报平）。
+  现在五条都进 `verifyBalances`（都是走索引的便宜查询），返回体新增 `invariants` 与 `sentinels`。
+  **过程里我自己造了一个假绿**：第一版把列名写成 `balanceQty`（实际叫 `qty`），
+  SQL 每次都抛异常、被 catch 记成 `found: -1`，而 `ok` 依然是 `true` ——
+  跑不起来却报全绿的哨兵比没有哨兵更危险。现在哨兵执行失败会推一条 `SENTINEL_ERROR` 让体检变成不通过，
+  并加了断言"五条都必须返回可判定的结果"。
+- **`db:baseline` 不再"看见 User 表就把 8 条全标已应用"**：改为从每条迁移的 SQL 里抽出
+  它应当引入的表/列/索引，逐个到库里探测，只把**确实是干净前缀**的那几条记成已应用；
+  判定出现非单调（前面缺、后面却有）时**中止并要求人工**——基线化是在对历史签字，
+  签错的后果是以后每次 `db:migrate` 要么跳过该做的 ALTER、要么重跑已做过的 CREATE。
+- **`npm run prisma -- <破坏性子命令>` 不再会砍错库**：`env.ts` 会无条件覆写 `DATABASE_URL`，
+  所以 `DATABASE_URL=file:./tmp.db npm run prisma -- migrate reset` 实际执行在 `data/wms.db` 上
+  （本机有正式实例在跑，这是一条"你以为是临时库"的毁灭路径；`AGENTS.md` 记过同一根因的自检版）。
+  现在外部显式给的 URL 优先，且 `reset/deploy/dev/push` 会把目标库打出来。
+- **补四条索引**：`OutboundOrder.warehouseId`（出库列表要按仓库筛，InboundOrder 早有、这边是漏加）
+  与商品/入库/出库三张主列表的 `createdAt`（都是 `orderBy: {createdAt desc}`，缺索引就是全表扫再排序）。
+- `schema.prisma` 里 `StockLedger.bizType` 的注释清单与 `shared/constants.ts` 对齐
+  （原来少一多半、还留着一个不存在的 `ADJUST`；这行注释是这套口径的出处）。
+  **但 `InboundOrder.status` 那条注释没动**：`VOIDED` 是**序列号**的状态，
+  单据状态本来就只有 DRAFT/CONFIRMED/CANCELLED —— 审查里报的"缺 VOIDED"是误报。
+
 ### 接口层健壮性（第三轮审查 P1/P2）
 
 - **查询串终于有校验了**：新增 `listQuery(req)`，12 个列表接口的 `req.query as Record<string,string>`

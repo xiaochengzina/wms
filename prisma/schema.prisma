@@ -107,9 +107,15 @@ model Product {
 
   /// 「型号+CPU+显卡+内存+硬盘」的规范化组合键（小写、去多余空白、\\u0001 分隔）。
   /// SKU 匹配以它为准并加唯一约束：并发入库不会把同一配置裂成两个型号。
-  /// 空值参与组合（存 ""，不是 NULL —— SQLite 唯一索引里 NULL 互不相等，起不到约束作用）。
-  /// 老库用 npm run db:backfill-spec 回填并合并裂号商品。
-  specKey String? @unique
+  /// 空值参与组合（存 ""）。**这一列是 NOT NULL**：可空 + @unique 在 SQLite 里等于没有约束 ——
+  /// 唯一索引不管 NULL，而 findUnique({where:{specKey}}) 也永远匹配不到 NULL 行。
+  /// 于是老库没跑过 backfill、或恢复了一份早于该特性的备份之后，同一配置会继续裂成两个 SKU，
+  /// 而 A/G 两条对账都查不出来（数量对、状态也对，只有"这批机器记在两个型号名下"是错的）。
+  /// 历史 NULL 行由迁移填成 'LEGACY:' || id —— 刻意不在 SQL 里重算规范键：SQLite 压不出
+  /// JS 那种"连续空白折成一格"，重算会把两个真不同的配置算成同一个键再被唯一索引合并掉，
+  /// 那是静默的错误数据，比留着 NULL 更糟。真要合并请跑 npm run db:backfill-spec
+  /// （它用的就是 specKeyOf 那份 JS 实现）。
+  specKey String @unique
 
   /// 采购成本，单位：分
   costCents  Int @default(0)
@@ -133,6 +139,8 @@ model Product {
   @@index([brand])
   @@index([name])
   @@index([active])
+  /// 商品/入库/出库三个主列表都是 orderBy: { createdAt: 'desc' }，缺这条就是全表扫完再排序
+  @@index([createdAt])
 }
 
 // ---------------------------------------------------------------- 仓储结构
@@ -355,6 +363,7 @@ model InboundOrder {
   @@index([status])
   @@index([bizDate])
   @@index([warehouseId])
+  @@index([createdAt])
 }
 
 model InboundLine {
@@ -450,6 +459,10 @@ model OutboundOrder {
   @@index([bizDate])
   @@index([type])
   @@index([targetWarehouseId])
+  /// 出库列表要按仓库筛（routes/outbound.ts 的 warehouseId 条件）。
+  /// InboundOrder 早就有这条、这边一直没加，纯粹是漏
+  @@index([warehouseId])
+  @@index([createdAt])
 }
 
 model OutboundLine {

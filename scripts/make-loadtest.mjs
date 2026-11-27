@@ -18,6 +18,7 @@
  */
 import fs from 'node:fs';
 import { PrismaClient } from '@prisma/client';
+import { specKeyOf } from '../src/server/lib/sku.ts';
 
 const dbFile = process.env.WMS_DB_FILE;
 if (!dbFile) {
@@ -131,6 +132,16 @@ for (let i = 0; i < N_PRODUCTS; i++) {
       ram: mems[i % mems.length].split('+')[0] + 'G',
       disk: mems[i % mems.length].split('+').slice(1).map((x) => (/^\d+$/.test(x) ? `${x}G` : x)).join('+'),
       costCents: 100000 + rnd(1500000),
+      // specKey 现在是 NOT NULL（底线 5 落到数据库约束上）。
+      // 必须用同一份 specKeyOf 算、且 model 取的就是 name 那一行的值：
+      // 自己拼一个"看起来像"的键，等于绕开了这条约束要防的那件事。
+      specKey: specKeyOf({
+        model: `${brands[i % brands.length]} 型号${i + 1}`,
+        cpu: cpus[i % cpus.length],
+        gpu: gpus[i % gpus.length],
+        ram: mems[i % mems.length].split('+')[0] + 'G',
+        disk: mems[i % mems.length].split('+').slice(1).map((x) => (/^\d+$/.test(x) ? `${x}G` : x)).join('+'),
+      }),
     },
     update: {},
   });

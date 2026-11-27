@@ -193,6 +193,40 @@ async function main() {
   let verify = await call('/stock/verify');
   check('入库后对账一致', verify.data?.ok === true, JSON.stringify(verify.data?.issues));
 
+  // 体检报告里那五条业务哨兵必须**真的跑起来了**。只看 ok 是不够的：
+  // 第一版把列名写错（`balanceQty`，实际叫 `qty`）时 SQL 每次都抛异常，
+  // 而 ok 依然是 true —— 一个跑不起来却报全绿的哨兵比没有哨兵更危险。
+  const sentinels = verify.data?.sentinels ?? [];
+  check(
+    '五条业务哨兵都返回了可判定的结果（没有一条是"跑挂了"）',
+    sentinels.length === 5 && sentinels.every((s) => Number(s.found) >= 0),
+    JSON.stringify(sentinels),
+  );
+  check(
+    '体检声明的不变量条数 ≥ 7（A 流水重算 + G 账实相符 + 五条业务哨兵）',
+    Number(verify.data?.invariants ?? 0) >= 7,
+    `invariants=${verify.data?.invariants}`,
+  );
+  // 底线 5 现在落到数据库约束上：specKey 必须 NOT NULL。
+  // 可空 + @unique 在 SQLite 里等于没约束（唯一索引不管 NULL，findUnique 也匹配不到 NULL 行），
+  // 于是老库/恢复早期备份之后同一配置会继续裂成两个 SKU，而 A/G 两条对账都查不出来。
+  // 注意：本文件的 `prisma` 变量是**收尾清理段**才建的局部 client，main() 里没有，
+  // 所以这里自己开一个即用即关的（早先直接写 prisma 得到的是 ReferenceError: 未定义）
+  const { PrismaClient: PC } = await import('@prisma/client');
+  const pxSchema = new PC();
+  try {
+    const specCol = await pxSchema.$queryRawUnsafe(`PRAGMA table_info("Product")`);
+    const specKeyCol = specCol.find((c) => c.name === 'specKey');
+    // notnull 是 BigInt，直接和 1 比会恒 false —— 必须先 Number()
+    check(
+      'Product.specKey 是 NOT NULL（底线 5 由数据库兜，不只是约定）',
+      Number(specKeyCol?.notnull) === 1,
+      `notnull=${specKeyCol?.notnull}`,
+    );
+  } finally {
+    await pxSchema.$disconnect();
+  }
+
   // ---------------------------------------------------------------- 防重复入库
   const dupIn = await call('/inbound', 'POST', {
     type: 'PURCHASE',

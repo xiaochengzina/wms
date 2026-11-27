@@ -949,5 +949,84 @@ export async function verifyBalances() {
     }
   }
 
-  return { ok: issues.length === 0, checked: balances.length, issues };
+  // ---- 五条"业务状态自相矛盾"哨兵 ----------------------------------------------
+  //
+  // 模糊测试里断言过 A~H 八条，但正式系统的体检**只查 A 和 G**。剩下这几条一旦被违反
+  // （改错一处、或某条历史数据本来就是这样），永远不会被发现 —— 界面照常显示、对账照常报平。
+  // 它们都很便宜（走索引的聚合/存在性查询），没有理由只活在自检里。
+  const sentinels: { type: string; sql: string }[] = [
+    {
+      // D：余额不该为负。负数意味着出库记了两次或入库漏记。
+      type: 'NEGATIVE_BALANCE',
+      sql: `SELECT COUNT(*) AS n FROM StockBalance WHERE qty < 0`,
+    },
+    {
+      // B1：在库的机器不应该还挂着出库单号（那是"人已把机器拿走"的标记）。
+      type: 'IN_STOCK_WITH_OUTBOUND',
+      sql: `SELECT COUNT(*) AS n FROM SerialItem WHERE status = 'IN_STOCK' AND outboundOrderNo IS NOT NULL`,
+    },
+    {
+      // B2：不在库的机器必须挂着一张**已确认**的出库单，否则它"去哪了"没有凭据。
+      type: 'OUTBOUND_MISSING_ORDER',
+      sql: `SELECT COUNT(*) AS n FROM SerialItem s
+              WHERE s.status NOT IN ('IN_STOCK','VOIDED')
+                AND (s.outboundOrderNo IS NULL
+                     OR NOT EXISTS (SELECT 1 FROM OutboundOrder o
+                                    WHERE o.orderNo = s.outboundOrderNo AND o.status = 'CONFIRMED'))`,
+    },
+    {
+      // B3：作废档案（撤销过采购入库）不该还占着仓库或出库单号。
+      type: 'VOIDED_STILL_ASSIGNED',
+      sql: `SELECT COUNT(*) AS n FROM SerialItem
+              WHERE status = 'VOIDED' AND (warehouseId IS NOT NULL OR outboundOrderNo IS NOT NULL)`,
+    },
+    {
+      // C：作废/撤销过的单据，其流水净额必须为零（撤销是反向冲销，不是删流水）。
+      type: 'CANCELLED_ORDER_NOT_ZERO',
+      sql: `SELECT COUNT(*) AS n FROM (
+                SELECT l.bizNo FROM StockLedger l
+                 WHERE l.bizNo IN (SELECT orderNo FROM InboundOrder WHERE status = 'CANCELLED')
+                    OR l.bizNo IN (SELECT orderNo FROM OutboundOrder WHERE status = 'CANCELLED')
+                 GROUP BY l.bizNo HAVING SUM(l.qty) <> 0) e`,
+    },
+  ];
+
+  const sentinelResults: { type: string; found: number }[] = [];
+  for (const s of sentinels) {
+    try {
+      const rows = (await prisma.$queryRawUnsafe(s.sql)) as { n: number | bigint }[];
+      const found = Number(rows[0]?.n ?? 0);
+      sentinelResults.push({ type: s.type, found });
+      if (found > 0) {
+        issues.push({ type: s.type, sku: '', productName: '', warehouse: '', balanceQty: 0, ledgerQty: 0, diff: found, count: found });
+      }
+    } catch (err) {
+      // 跑不动**必须让体检变成不通过**，而不是记一个 -1 然后照常报 ok=true。
+      // 这条不是吹毛求疵：写完这五个哨兵的第一版里，`NEGATIVE_BALANCE` 因为列名写错
+      // （`balanceQty`，实际叫 `qty`）每次都抛异常，而 `/api/stock/verify` 依然回 `ok: true` ——
+      // 一个"跑不起来但显示全绿"的哨兵，比没有哨兵更危险。
+      const message = (err as Error)?.message ?? String(err);
+      console.warn('[verifyBalances] 哨兵', s.type, '执行失败：', message);
+      sentinelResults.push({ type: s.type, found: -1 });
+      issues.push({
+        type: 'SENTINEL_ERROR',
+        sku: '',
+        productName: s.type,
+        warehouse: '',
+        balanceQty: 0,
+        ledgerQty: 0,
+        diff: 0,
+        count: 1,
+        detail: message.slice(0, 200),
+      });
+    }
+  }
+
+  return {
+    ok: issues.length === 0,
+    checked: balances.length,
+    invariants: sentinels.length + 2, // +A（流水重算）+G（账实相符）
+    issues,
+    sentinels: sentinelResults,
+  };
 }
