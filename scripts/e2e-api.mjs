@@ -633,6 +633,18 @@ async function main() {
 
   const hist = await call('/history?pageSize=5');
   check('历史记录可查询', hist.status === 200 && hist.data?.total > 0, String(hist.status));
+  // 演示数据必须带着入库人：否则"入库人"这一列在界面和 docs/images 截图里永远是空的，
+  // 而这正是标签、出入库记录、导出的第 8 列 —— 没有数据，功能等于没被演示过。
+  // （不能只看 /history 第一页：那时列表里全是本脚本自己刚建的测试单。）
+  const demoIn = await call('/inbound?pageSize=50');
+  const demoHandlers = (demoIn.data?.items ?? []).filter((o) => o.type === 'PURCHASE' && o.handler).map((o) => o.handler);
+  check('演示数据里入库人不是空的', demoHandlers.length > 0, JSON.stringify((demoIn.data?.items ?? []).slice(0, 6).map((o) => [o.orderNo, o.handler])));
+  const demoHist = await call('/history?q=RK-DEMO-0001');
+  check(
+    '历史记录读得出演示单的入库人（读链路通到列）',
+    (demoHist.data?.items ?? []).some((x) => x.orderNo === 'RK-DEMO-0001' && !!x.handler),
+    JSON.stringify((demoHist.data?.items ?? []).map((x) => [x.orderNo, x.handler])),
+  );
   check('历史记录含方向字段', ['IN', 'OUT'].includes(hist.data?.items?.[0]?.direction), JSON.stringify(hist.data?.items?.[0]?.direction));
 
   const histIn = await call('/history?direction=IN&pageSize=5');

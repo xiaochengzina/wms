@@ -98,7 +98,7 @@ npm run db:migrate     # 已经包含 generate，见下
 ## 四、自检命令
 
 ```bash
-npm run check          # 类型检查 + 解析 41 项 + 完整性模糊测试 + 接口回归 220 项 + queryKey 约定 5 项 + 文档漂移（约 20 秒）
+npm run check          # 类型检查 + 解析 41 项 + 完整性模糊测试 + 接口回归 222 项 + queryKey 约定 5 项 + 文档漂移（约 20 秒）
 npm run test:browser   # 7 条界面自检：桌面全流程 / 手机端 14 页 / 标签 3 条 / 相机 / 二维码（约 2 分 10 秒）
 npm run test:ui        # 单独跑某一条：桌面端全流程 + 截图
 npm run test:mobile    # 390×844 逐页查横向溢出（覆盖全部 14 页）
@@ -122,6 +122,10 @@ npm run test:mobile    # 390×844 逐页查横向溢出（覆盖全部 14 页）
 - **别把自检管道进 `tail`/`head`**：`npm run check | tail -80` 的退出码是 `tail` 的，失败会看起来像成功。要么直接跑，要么先重定向到文件再取 `$?`。
 
 自检脚本的清理段统一走 `scripts/lib/db-url.mjs`：跑临时实例时必须让它跟着 `WMS_DB_FILE` 走，否则前面测得再干净，最后几刀 `deleteMany` 仍砍在默认库上。
+
+界面自检里"等某个元素出现"的超时只用 `scripts/lib/browser.mjs` 的 `WAIT`，**不要写 `timeout: 15000` 这类就地数字**。
+`test:browser` 连着起 7 个临时实例时机器是忙的，固定短超时会表现成"一条红 + 后面全部级联红"
+（一步点击超时 → 抽屉留在打开状态 → 后续每步点不动），看着像代码坏了，其实只是慢。
 
 ## 五、发布与版本
 

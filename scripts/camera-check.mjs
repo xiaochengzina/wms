@@ -11,7 +11,7 @@
  *
  * 运行：node scripts/camera-check.mjs
  */
-import { launchBrowser } from './lib/browser.mjs';
+import { launchBrowser, WAIT } from './lib/browser.mjs';
 import { checkTarget, lanIp } from './lib/instance.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -52,7 +52,7 @@ async function openApp(url, { ignoreHTTPSErrors = true, grant = true } = {}) {
   await page.getByPlaceholder('用户名').fill('admin');
   await page.getByPlaceholder('密码').fill('123456');
   await page.getByRole('button', { name: /登\s*录/ }).click();
-  await page.getByText('在库机器', { exact: true }).waitFor({ timeout: 15000 });
+  await page.getByText('在库机器', { exact: true }).waitFor({ timeout: WAIT });
   return { context, page, errors };
 }
 
@@ -60,7 +60,7 @@ async function goOutbound(page) {
   await page.locator('.ant-layout-header button').first().click();
   await page.waitForTimeout(400);
   await page.locator('.ant-drawer .ant-menu-item', { hasText: '出库' }).first().click();
-  await page.getByText('扫描要出库的机器').waitFor({ timeout: 10000 });
+  await page.getByText('扫描要出库的机器').waitFor({ timeout: WAIT });
   await page.waitForTimeout(500);
   await page.getByRole('button', { name: '相机扫码' }).first().click();
   await page.waitForTimeout(2500);

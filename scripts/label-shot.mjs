@@ -10,7 +10,7 @@
  *
  * 运行：node scripts/label-shot.mjs
  */
-import { launchBrowser } from './lib/browser.mjs';
+import { launchBrowser, WAIT } from './lib/browser.mjs';
 import { checkTarget } from './lib/instance.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -45,21 +45,21 @@ await page.goto(BASE, { waitUntil: 'networkidle' });
 await page.getByPlaceholder('用户名').fill('admin');
 await page.getByPlaceholder('密码').fill('123456');
 await page.getByRole('button', { name: /登\s*录/ }).click();
-await page.getByText('在库机器', { exact: true }).waitFor({ timeout: 15000 });
+await page.getByText('在库机器', { exact: true }).waitFor({ timeout: WAIT });
 
 await page.locator('.ant-menu-item', { hasText: '入库' }).first().click();
-await page.getByText('粘贴 Excel 里的一整行').first().waitFor({ timeout: 10000 });
+await page.getByText('粘贴 Excel 里的一整行').first().waitFor({ timeout: WAIT });
 
 await page.locator('textarea').first().fill(ROW);
 await page.waitForTimeout(700);
 await page.getByText('A-01-01', { exact: true }).first().click();
 await page.waitForTimeout(300);
 await page.getByRole('button', { name: '确认入库' }).click();
-await page.getByText(SN, { exact: false }).first().waitFor({ timeout: 15000 });
+await page.getByText(SN, { exact: false }).first().waitFor({ timeout: WAIT });
 await page.waitForTimeout(1000);
 
 const label = page.locator('.serial-label-preview').first();
-await label.waitFor({ timeout: 10000 });
+await label.waitFor({ timeout: WAIT });
 
 const info = await page.evaluate(() => {
   const el = document.querySelector('.serial-label-preview');

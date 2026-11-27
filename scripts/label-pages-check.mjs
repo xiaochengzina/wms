@@ -4,7 +4,7 @@
  *
  * 运行：node scripts/label-pages-check.mjs
  */
-import { launchBrowser } from './lib/browser.mjs';
+import { launchBrowser, WAIT } from './lib/browser.mjs';
 import { checkTarget } from './lib/instance.mjs';
 
 // 打印页数由当前前端代码决定：自建临时实例 + 按需重建 dist/web
@@ -36,7 +36,7 @@ await page.goto(BASE, { waitUntil: 'networkidle' });
 await page.getByPlaceholder('用户名').fill('admin');
 await page.getByPlaceholder('密码').fill('123456');
 await page.getByRole('button', { name: /登\s*录/ }).click();
-await page.getByText('在库机器', { exact: true }).waitFor({ timeout: 15000 });
+await page.getByText('在库机器', { exact: true }).waitFor({ timeout: WAIT });
 
 // 进库位管理 → 选一个**有机器**的库位 → 全选 → 点「补打标签」
 //
@@ -44,7 +44,7 @@ await page.getByText('在库机器', { exact: true }).waitFor({ timeout: 15000 }
 // 「勾选 + 批量按钮」了（见 Locations.tsx 的 printSelected），选择器指向的是一个不存在的按钮。
 // 这条自检不在 npm run check 里，所以坏了很久没人发现 —— 环境自包含之后第一次跑就抓出来了。
 await page.locator('.ant-menu-item', { hasText: '库位管理' }).first().click();
-await page.getByText('库位分布').first().waitFor({ timeout: 15000 });
+await page.getByText('库位分布').first().waitFor({ timeout: WAIT });
 await page.waitForTimeout(1200);
 
 const cards = await page.locator('[role="button"][aria-label^="库位 "]').all();
@@ -77,7 +77,7 @@ const rows = await detailTable.locator('tbody tr.ant-table-row').count();
 // 顶栏还有一个同名的「补打标签」入口（LabelReprintButton），只按名字匹配会撞车。
 // 库位明细这里的是批量按钮，带张数，用张数把它区分开 —— 顺带验证"勾选数确实传到了按钮"。
 const printBtn = page.getByRole('button', { name: /补打标签\s+\d+\s+张/ });
-await printBtn.waitFor({ timeout: 10000 });
+await printBtn.waitFor({ timeout: WAIT });
 const btnText = (await printBtn.textContent()) ?? '';
 const btnCount = Number(btnText.match(/(\d+)\s*张/)?.[1] ?? 0);
 console.log(`  勾选 ${rows} 台，按钮显示「${btnText.trim()}」`);
@@ -114,7 +114,7 @@ await page.evaluate(() => {
 });
 const printedBefore = printed;
 await printBtn.click();
-await page.waitForFunction((n) => (window.__printed ?? 0) > n, printedBefore, { timeout: 15000 }).catch(() => {});
+await page.waitForFunction((n) => (window.__printed ?? 0) > n, printedBefore, { timeout: WAIT }).catch(() => {});
 await page.waitForTimeout(300);
 
 const labelHtml = await page.evaluate(() => (document.querySelector('#print-root')?.textContent ?? '').trim());

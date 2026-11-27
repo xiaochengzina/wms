@@ -5,7 +5,7 @@
  * 运行：node scripts/ui-check.mjs
  * 只截图不写数据：$env:UI_CHECK_READONLY="1" (PowerShell)
  */
-import { launchBrowser } from './lib/browser.mjs';
+import { launchBrowser, WAIT } from './lib/browser.mjs';
 import { checkTarget } from './lib/instance.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -104,12 +104,12 @@ await page.goto(BASE, { waitUntil: 'networkidle' });
 
 // ---------------------------------------------------------------- 登录
 await step('login', async () => {
-  await page.getByPlaceholder('用户名').waitFor({ timeout: 15000 });
+  await page.getByPlaceholder('用户名').waitFor({ timeout: WAIT });
   await shot('01-login');
   await page.getByPlaceholder('用户名').fill('admin');
   await page.getByPlaceholder('密码').fill('123456');
   await page.getByRole('button', { name: /登\s*录/ }).click();
-  await page.getByText('在库机器', { exact: true }).waitFor({ timeout: 15000 });
+  await page.getByText('在库机器', { exact: true }).waitFor({ timeout: WAIT });
   await page.waitForTimeout(1200);
   await shot('02-screen');
   await cleanupStale();
@@ -125,7 +125,7 @@ await step('screen-locate', async () => {
   if (!sn) throw new Error('没有可用的在库序列号');
   await page.getByPlaceholder('输入序列号').fill(sn);
   await page.keyboard.press('Enter');
-  await page.getByText('这台机器在库位').waitFor({ timeout: 10000 });
+  await page.getByText('这台机器在库位').waitFor({ timeout: WAIT });
   await page.waitForTimeout(500);
   await shot('03-locate');
   await page.keyboard.press('Escape');
@@ -133,7 +133,7 @@ await step('screen-locate', async () => {
 });
 
 await step('screen-location', async () => {
-  await page.getByText('库位分布').waitFor({ timeout: 10000 });
+  await page.getByText('库位分布').waitFor({ timeout: WAIT });
   await page.getByText('A-01-01', { exact: true }).first().click({ timeout: 8000 });
   await page.getByText('库位 A-01-01').waitFor({ timeout: 8000 });
   await page.waitForTimeout(600);
@@ -145,7 +145,7 @@ await step('screen-location', async () => {
 // ---------------------------------------------------------------- 入库
 await step('inbound-form', async () => {
   await page.locator('.ant-menu-item', { hasText: '入库' }).first().click();
-  await page.getByText('粘贴 Excel 里的一整行').first().waitFor({ timeout: 15000 });
+  await page.getByText('粘贴 Excel 里的一整行').first().waitFor({ timeout: WAIT });
   await page.waitForTimeout(600);
   await shot('05-inbound');
 });
@@ -164,7 +164,7 @@ if (!READONLY) await step('inbound-submit', async () => {
     }
 
     await page.getByRole('button', { name: '确认入库' }).click();
-    await page.getByText(sn, { exact: false }).first().waitFor({ timeout: 15000 });
+    await page.getByText(sn, { exact: false }).first().waitFor({ timeout: WAIT });
     await page.waitForTimeout(600);
 
     if (i === 0) await shot('07-inbound-success');
@@ -192,7 +192,7 @@ if (READONLY) await step('inbound-preview', async () => {
 let outboundNo = '';
 if (!READONLY) await step('outbound-submit', async () => {
   await page.locator('.ant-menu-item', { hasText: '出库' }).first().click();
-  await page.getByText('扫描要出库的机器').waitFor({ timeout: 10000 });
+  await page.getByText('扫描要出库的机器').waitFor({ timeout: WAIT });
   await page.waitForTimeout(500);
 
   const types = (await page.locator('.ant-radio-wrapper').allInnerTexts()).map((t) => t.trim());
@@ -205,7 +205,7 @@ if (!READONLY) await step('outbound-submit', async () => {
   if (types.length !== 6) errors.push(`[outbound] 出库原因应为 6 项，实际 ${types.length}: ${types.join('/')}`);
 
   await page.locator('textarea').first().fill(`${SN_A}\n${SN_B}`);
-  await page.getByText(SN_A).first().waitFor({ timeout: 10000 });
+  await page.getByText(SN_A).first().waitFor({ timeout: WAIT });
   await page.waitForTimeout(900);
   await shot('08-outbound-resolved');
 
@@ -229,7 +229,7 @@ if (!READONLY) await step('outbound-submit', async () => {
   await submit.click();
   // 新版规范：提交前 modal.confirm 二次确认
   await page.locator('.ant-modal-confirm .ant-btn-primary').click();
-  await page.getByText(/完成，共 \d+ 台/).first().waitFor({ timeout: 15000 });
+  await page.getByText(/完成，共 \d+ 台/).first().waitFor({ timeout: WAIT });
   await page.waitForTimeout(600);
   await shot('09-outbound-success');
 
@@ -248,10 +248,10 @@ if (READONLY) await step('outbound-preview', async () => {
   });
   if (sns.length < 2) throw new Error('在库机器不足');
   await page.locator('.ant-menu-item', { hasText: '出库' }).first().click();
-  await page.getByText('扫描要出库的机器').waitFor({ timeout: 10000 });
+  await page.getByText('扫描要出库的机器').waitFor({ timeout: WAIT });
   await page.waitForTimeout(400);
   await page.locator('textarea').first().fill(sns.slice(0, 2).join('\n'));
-  await page.getByText(sns[0]).first().waitFor({ timeout: 10000 });
+  await page.getByText(sns[0]).first().waitFor({ timeout: WAIT });
   await page.waitForTimeout(900);
   await shot('08-outbound-resolved');
 });
@@ -259,7 +259,7 @@ if (READONLY) await step('outbound-preview', async () => {
 // ---------------------------------------------------------------- 大屏应已扣减
 await step('screen-after', async () => {
   await page.locator('.ant-menu-item', { hasText: '库存大屏' }).first().click();
-  await page.getByText('在库机器', { exact: true }).waitFor({ timeout: 15000 });
+  await page.getByText('在库机器', { exact: true }).waitFor({ timeout: WAIT });
   await page.waitForTimeout(1200);
   await shot('10-screen-after');
 });
@@ -267,7 +267,7 @@ await step('screen-after', async () => {
 // ---------------------------------------------------------------- 库位管理
 await step('locations', async () => {
   await page.locator('.ant-menu-item', { hasText: '库位管理' }).first().click();
-  await page.getByText('库位分布').waitFor({ timeout: 15000 });
+  await page.getByText('库位分布').waitFor({ timeout: WAIT });
   await page.waitForTimeout(900);
   await shot('11-locations');
 });
@@ -296,7 +296,7 @@ await step('location-move', async () => {
   await page.locator('.ant-select-item-option').first().click();
   await shot('12-location-move');
   await page.getByRole('button', { name: '确定移动' }).click();
-  await page.getByText(/已把 1 台移到/).first().waitFor({ timeout: 10000 });
+  await page.getByText(/已把 1 台移到/).first().waitFor({ timeout: WAIT });
   await page.waitForTimeout(900);
   await shot('12b-location-moved');
 
@@ -363,7 +363,7 @@ if (!READONLY) await step('location-crud', async () => {
   await inputs.nth(0).fill(LOC_CODE);
   await inputs.nth(1).fill('自检临时库位');
   await page.getByRole('button', { name: '创 建' }).click();
-  await page.getByText(/库位 \S+ 已创建/).first().waitFor({ timeout: 10000 });
+  await page.getByText(/库位 \S+ 已创建/).first().waitFor({ timeout: WAIT });
   await page.waitForTimeout(800);
 
   await page.getByText(LOC_CODE, { exact: true }).first().click();
@@ -371,7 +371,7 @@ if (!READONLY) await step('location-crud', async () => {
   await page.getByRole('button', { name: /删除/ }).first().click();
   await page.waitForTimeout(400);
   await page.getByRole('button', { name: '确定删除' }).click();
-  await page.getByText(/已删除库位/).first().waitFor({ timeout: 10000 });
+  await page.getByText(/已删除库位/).first().waitFor({ timeout: WAIT });
   await page.waitForTimeout(600);
   await shot('11b-location-crud');
   console.log(`     库位 ${LOC_CODE} 已新建并删除`);
@@ -380,7 +380,7 @@ if (!READONLY) await step('location-crud', async () => {
 // ---------------------------------------------------------------- 库位查询
 await step('query', async () => {
   await page.locator('.ant-menu-item', { hasText: '库位查询' }).first().click();
-  await page.getByText('按型号、配置或序列号查机器放在哪个库位').waitFor({ timeout: 15000 });
+  await page.getByText('按型号、配置或序列号查机器放在哪个库位').waitFor({ timeout: WAIT });
   await page.waitForTimeout(900);
   await shot('15-query');
 
@@ -394,7 +394,7 @@ await step('query', async () => {
 // ---------------------------------------------------------------- 待还清单
 await step('loans', async () => {
   await page.locator('.ant-menu-item', { hasText: '待还清单' }).first().click();
-  await page.getByText('借出和送修的机器都在这儿').waitFor({ timeout: 15000 });
+  await page.getByText('借出和送修的机器都在这儿').waitFor({ timeout: WAIT });
   await page.waitForTimeout(900);
   await shot('17-loans');
 });
@@ -402,7 +402,7 @@ await step('loans', async () => {
 // ---------------------------------------------------------------- 盘点
 await step('stocktake', async () => {
   await page.locator('.ant-menu-item', { hasText: '盘点' }).first().click();
-  await page.getByText('不改库存').waitFor({ timeout: 15000 });
+  await page.getByText('不改库存').waitFor({ timeout: WAIT });
   await page.waitForTimeout(700);
 
   if (READONLY) {
@@ -427,7 +427,7 @@ await step('stocktake', async () => {
   await page.locator('.ant-modal-container .ant-select-content').nth(1).click();
   await page.locator('.ant-select-item-option').filter({ hasText: stLoc.code }).first().click();
   await page.getByRole('button', { name: '开始盘点' }).click();
-  await page.getByText('应盘', { exact: true }).first().waitFor({ timeout: 15000 });
+  await page.getByText('应盘', { exact: true }).first().waitFor({ timeout: WAIT });
   await page.waitForTimeout(900);
 
   // 扫一台进去
@@ -449,7 +449,7 @@ await step('stocktake', async () => {
 // ---------------------------------------------------------------- 系统设置
 await step('settings', async () => {
   await page.locator('.ant-menu-item', { hasText: '系统设置' }).first().click();
-  await page.getByText('自动备份').first().waitFor({ timeout: 15000 });
+  await page.getByText('自动备份').first().waitFor({ timeout: WAIT });
   await page.waitForTimeout(1000);
   await shot('19-settings');
 });
@@ -457,7 +457,7 @@ await step('settings', async () => {
 // ---------------------------------------------------------------- 历史记录
 await step('history', async () => {
   await page.locator('.ant-menu-item', { hasText: '出入库记录' }).first().click();
-  await page.getByText('出入库记录').first().waitFor({ timeout: 15000 });
+  await page.getByText('出入库记录').first().waitFor({ timeout: WAIT });
   await page.waitForTimeout(900);
   await shot('13-history');
 });
@@ -465,7 +465,7 @@ await step('history', async () => {
 // ---------------------------------------------------------------- 账号管理
 await step('users', async () => {
   await page.locator('.ant-menu-item', { hasText: '账号管理' }).first().click();
-  await page.getByRole('button', { name: '新增用户' }).waitFor({ timeout: 15000 });
+  await page.getByRole('button', { name: '新增用户' }).waitFor({ timeout: WAIT });
   await page.waitForTimeout(700);
   await shot('14-users');
 });

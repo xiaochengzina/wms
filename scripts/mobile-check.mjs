@@ -7,7 +7,7 @@
  *
  * 运行：node scripts/mobile-check.mjs
  */
-import { launchBrowser } from './lib/browser.mjs';
+import { launchBrowser, WAIT } from './lib/browser.mjs';
 import { checkTarget } from './lib/instance.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -91,13 +91,13 @@ console.log(`\n手机端自检 ${BASE}（390×844）\n`);
 await page.goto(BASE, { waitUntil: 'networkidle' });
 
 await step('login', async () => {
-  await page.getByPlaceholder('用户名').waitFor({ timeout: 15000 });
+  await page.getByPlaceholder('用户名').waitFor({ timeout: WAIT });
   await measure('登录页');
   await shot('01-login');
   await page.getByPlaceholder('用户名').fill('admin');
   await page.getByPlaceholder('密码').fill('123456');
   await page.getByRole('button', { name: /登\s*录/ }).click();
-  await page.getByText('在库机器', { exact: true }).waitFor({ timeout: 15000 });
+  await page.getByText('在库机器', { exact: true }).waitFor({ timeout: WAIT });
   await page.waitForTimeout(1200);
 });
 
@@ -117,7 +117,7 @@ await step('drawer', async () => {
 
 await step('inbound', async () => {
   await nav('收货入库');
-  await page.getByText('粘贴 Excel 里的一整行').first().waitFor({ timeout: 10000 });
+  await page.getByText('粘贴 Excel 里的一整行').first().waitFor({ timeout: WAIT });
   await page.waitForTimeout(600);
   await measure('入库');
   await shot('04-inbound');
@@ -125,7 +125,7 @@ await step('inbound', async () => {
 
 await step('outbound', async () => {
   await nav('发货出库');
-  await page.getByText('扫描要出库的机器').waitFor({ timeout: 10000 });
+  await page.getByText('扫描要出库的机器').waitFor({ timeout: WAIT });
   await page.waitForTimeout(500);
   const sns = await page.evaluate(async () => {
     const d = await (await fetch('/api/stock/serials?status=IN_STOCK&pageSize=2')).json();
@@ -148,7 +148,7 @@ await step('query', async () => {
 
 await step('loans', async () => {
   await nav('待还清单');
-  await page.getByText('借出和送修的机器都在这儿').waitFor({ timeout: 10000 });
+  await page.getByText('借出和送修的机器都在这儿').waitFor({ timeout: WAIT });
   await page.waitForTimeout(800);
   await measure('待还清单');
   await shot('07-loans');
@@ -156,7 +156,7 @@ await step('loans', async () => {
 
 await step('locations', async () => {
   await nav('库位管理');
-  await page.getByText('库位分布').first().waitFor({ timeout: 10000 });
+  await page.getByText('库位分布').first().waitFor({ timeout: WAIT });
   await page.waitForTimeout(800);
   await measure('库位管理');
   await shot('08-locations');
@@ -164,7 +164,7 @@ await step('locations', async () => {
 
 await step('stocktake', async () => {
   await nav('库存盘点');
-  await page.getByText('盘盈盘亏').waitFor({ timeout: 10000 });
+  await page.getByText('盘盈盘亏').waitFor({ timeout: WAIT });
   await page.waitForTimeout(700);
   await measure('库存盘点');
   await shot('09-stocktake');
@@ -172,7 +172,7 @@ await step('stocktake', async () => {
 
 await step('history', async () => {
   await nav('出入库记录');
-  await page.getByText('出入库记录').first().waitFor({ timeout: 10000 });
+  await page.getByText('出入库记录').first().waitFor({ timeout: WAIT });
   await page.waitForTimeout(900);
   await measure('出入库记录');
   await shot('10-history');
@@ -180,7 +180,7 @@ await step('history', async () => {
 
 await step('models', async () => {
   await nav('在库机型');
-  await page.getByText('在库机型统计').first().waitFor({ timeout: 10000 });
+  await page.getByText('在库机型统计').first().waitFor({ timeout: WAIT });
   await page.waitForTimeout(800);
   await measure('在库机型');
   await shot('11-models');
@@ -188,7 +188,7 @@ await step('models', async () => {
 
 await step('customers', async () => {
   await nav('客户管理');
-  await page.getByRole('button', { name: '新增客户' }).waitFor({ timeout: 10000 });
+  await page.getByRole('button', { name: '新增客户' }).waitFor({ timeout: WAIT });
   await page.waitForTimeout(700);
   await measure('客户管理');
   await shot('12-customers');
@@ -196,7 +196,7 @@ await step('customers', async () => {
 
 await step('users', async () => {
   await nav('账号管理');
-  await page.getByRole('button', { name: '新增用户' }).waitFor({ timeout: 10000 });
+  await page.getByRole('button', { name: '新增用户' }).waitFor({ timeout: WAIT });
   await page.waitForTimeout(700);
   await measure('账号管理');
   await shot('13-users');
@@ -204,7 +204,7 @@ await step('users', async () => {
 
 await step('settings', async () => {
   await nav('系统设置');
-  await page.getByText('改完立即生效').waitFor({ timeout: 10000 });
+  await page.getByText('改完立即生效').waitFor({ timeout: WAIT });
   await page.waitForTimeout(900);
   await measure('系统设置');
   await shot('14-settings');

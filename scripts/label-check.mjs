@@ -5,7 +5,7 @@
  *
  * 运行：node scripts/label-check.mjs
  */
-import { launchBrowser } from './lib/browser.mjs';
+import { launchBrowser, WAIT } from './lib/browser.mjs';
 import { checkTarget } from './lib/instance.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -39,17 +39,17 @@ await page.goto(BASE, { waitUntil: 'networkidle' });
 await page.getByPlaceholder('用户名').fill('admin');
 await page.getByPlaceholder('密码').fill('123456');
 await page.getByRole('button', { name: /登\s*录/ }).click();
-await page.getByText('在库机器', { exact: true }).waitFor({ timeout: 15000 });
+await page.getByText('在库机器', { exact: true }).waitFor({ timeout: WAIT });
 
 await page.locator('.ant-menu-item', { hasText: '入库' }).first().click();
-await page.getByText('粘贴 Excel 里的一整行').first().waitFor({ timeout: 10000 });
+await page.getByText('粘贴 Excel 里的一整行').first().waitFor({ timeout: WAIT });
 
 const row = `2026-11-22\t${MODEL}\ti7-1365U\t\t32+1T\t8999\t${SN}\t张三\t\t\t\t标签测试`;
 await page.locator('textarea').first().fill(row);
 await page.waitForTimeout(500);
 await page.getByText('A-01-01', { exact: true }).first().click();
 await page.getByRole('button', { name: '确认入库' }).click();
-await page.getByText(/已入库 · 单据/).first().waitFor({ timeout: 15000 });
+await page.getByText(/已入库 · 单据/).first().waitFor({ timeout: WAIT });
 await page.waitForTimeout(900);
 
 const printed = await page.evaluate(() => window.__printed ?? 0);

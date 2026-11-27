@@ -135,6 +135,7 @@ async function seedDemo(adminId: string, warehouseId: string) {
       loc: locs[0],
       partnerId: suppliers[0].id,
       remark: '演示数据：首批到货',
+      handler: '李仓管',
       refNo: '采购单 PO-20261120',
       lines: [
         { product: products[0], qty: 4, prefix: 'PF' },
@@ -145,6 +146,7 @@ async function seedDemo(adminId: string, warehouseId: string) {
       loc: locs[1],
       partnerId: suppliers[0].id,
       remark: '演示数据：补货',
+      handler: '王仓管',
       refNo: '采购单 PO-20261122',
       lines: [
         { product: products[1], qty: 2, prefix: 'C02' },
@@ -155,6 +157,7 @@ async function seedDemo(adminId: string, warehouseId: string) {
       loc: locs[2],
       partnerId: suppliers[1].id,
       remark: '演示数据：渠道到货',
+      handler: '陈仓管',
       refNo: null,
       lines: [{ product: products[3], qty: 2, prefix: 'HP' }],
     },
@@ -173,6 +176,9 @@ async function seedDemo(adminId: string, warehouseId: string) {
         locationId: r.loc.id,
         refNo: r.refNo,
         remark: r.remark,
+        // 演示数据也要有入库人：否则新装完打开界面这一列全空，
+        // 而标签、出入库记录、导出里都有它（docs/images 的截图也出自这份数据）
+        handler: r.handler,
         operatorId: adminId,
         totalQty: r.lines.reduce((s, l) => s + l.qty, 0),
         totalAmountCents: r.lines.reduce((s, l) => s + l.qty * l.product.costCents, 0),

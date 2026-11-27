@@ -6,7 +6,7 @@
  *
  * 运行：node scripts/qr-scan-check.mjs
  */
-import { launchBrowser } from './lib/browser.mjs';
+import { launchBrowser, WAIT } from './lib/browser.mjs';
 import { checkTarget } from './lib/instance.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -52,13 +52,13 @@ await page.goto(inst.lanHttps ?? inst.httpsBase, { waitUntil: 'networkidle' });
 await page.getByPlaceholder('用户名').fill('admin');
 await page.getByPlaceholder('密码').fill('123456');
 await page.getByRole('button', { name: /登\s*录/ }).click();
-await page.getByText('在库机器', { exact: true }).waitFor({ timeout: 15000 });
+await page.getByText('在库机器', { exact: true }).waitFor({ timeout: WAIT });
 
 // 出库页 → 相机扫码 → 切到二维码模式
 await page.locator('.ant-layout-header button').first().click();
 await page.waitForTimeout(400);
 await page.locator('.ant-drawer .ant-menu-item', { hasText: '出库' }).first().click();
-await page.getByText('扫描要出库的机器').waitFor({ timeout: 10000 });
+await page.getByText('扫描要出库的机器').waitFor({ timeout: WAIT });
 await page.getByRole('button', { name: '相机扫码' }).first().click();
 await page.waitForTimeout(800);
 await page.getByRole('button', { name: '扫二维码' }).click();
