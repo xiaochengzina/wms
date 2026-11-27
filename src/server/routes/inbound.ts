@@ -357,6 +357,10 @@ export default async function inboundRoutes(app: FastifyInstance) {
     }
 
     const costCents = body.priceYuan != null ? Math.round(body.priceYuan * 100) : serial.costCents;
+    // 留空就沿用这台机器当初的备注：机器档案那层本来就跟着机器走（stock.ts 的 existing.remark 兜底），
+    // 但单据上的备注列以前会是空的 —— 出入库记录里这张退货单看起来"什么都没写"。
+    // 现在和经手人一样，界面留空 = 用旧值，界面填了 = 用填的。
+    const returnRemark = body.remark?.trim() || serial.remark || null;
 
     const order = await prisma.$transaction(
       async (tx) => {
@@ -369,7 +373,7 @@ export default async function inboundRoutes(app: FastifyInstance) {
             warehouseId: body.warehouseId,
             locationId: body.locationId || null,
             bizDate: new Date(),
-            remark: body.remark || null,
+            remark: returnRemark,
             // 界面上填了就用填的；留空就沿用这台机器当初的入库人（而不是留一行空白）
             handler: body.handler?.trim() || (await originalInboundHandler(tx, serial)),
             extra: writeExtra({ source: 'return-ui' }),
@@ -385,7 +389,7 @@ export default async function inboundRoutes(app: FastifyInstance) {
                   // 建单即占位：如果这个 SN 已被别的草稿占着，唯一索引会让整个事务回滚，
                 // 不会出现"建了草稿、确认时才报错、机器却已经贴了标签"的情况
                 serials: { create: [{ sn, heldSn: sn }] },
-                  remark: body.remark || null,
+                  remark: returnRemark,
                 },
               ],
             },

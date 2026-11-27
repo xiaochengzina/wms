@@ -918,6 +918,29 @@ async function main() {
   const rtDupSn = await call('/inbound/return', 'POST', { sn: `${SN_RETURN} ${SN_RETURN}X`, warehouseId, locationId });
   check('退货入库一次只接受一个序列号', expectFail(rtDupSn, '只处理一台'), JSON.stringify(rtDupSn.data));
 
+  // 留空沿用：经手人和备注不填，应该带出这台机器当初的值（而不是在单据上留空白）
+  const CF_SN = `E2ECF${Date.now().toString(36).toUpperCase().slice(-6)}`;
+  const cfIn = await call('/inbound/quick', 'POST', {
+    raw: `2026-11-25\tThinkPad X1 Carbon Gen 12\ti7-1365U\t核显\t16+512\t3999\t${CF_SN}\t张三\t\t\t\t客户预留`,
+    warehouseId,
+    locationId,
+  });
+  check('建"有入库人和备注"的原始入库单', cfIn.status === 200, JSON.stringify(cfIn.data?.message ?? cfIn.status));
+  const cfOut = await call('/outbound', 'POST', {
+    type: 'SALE',
+    warehouseId,
+    partnerId: customerId,
+    lines: [{ productId: cfIn.data?.product?.id, qty: 1, unitPriceCents: 1, snList: [CF_SN] }],
+  });
+  await call(`/outbound/${cfOut.data?.id}/confirm`, 'POST');
+  const cfBack = await call('/inbound/return', 'POST', { sn: CF_SN, warehouseId, locationId });
+  check('退货入库只填 SN 也能成功', cfBack.status === 200, JSON.stringify(cfBack.data?.message ?? cfBack.status));
+  const cfOrder = cfBack.data?.orderNo ? (await call(`/inbound?q=${cfBack.data.orderNo}`)).data?.items?.[0] : null;
+  const cfDetail = cfOrder ? (await call(`/inbound/${cfOrder.id}`)).data : null;
+  check('经手人留空 → 沿用当初的入库人', cfDetail?.handler === '张三', JSON.stringify(cfDetail?.handler));
+  check('备注留空 → 沿用当初的备注（单据上也带出来，不再只留在机器档案）', cfDetail?.remark === '客户预留', JSON.stringify(cfDetail?.remark));
+  check('价格留空 → 沿用当初的入库成本', cfDetail?.lines?.[0]?.unitCostCents === 399900, JSON.stringify(cfDetail?.lines?.[0]?.unitCostCents));
+
   // 历史类型带方向前缀：只查一张表
   const outOther = await call('/history?type=OUT:OTHER');
   check('type=OUT:OTHER 不会把入库的「其它」一起带出来', outOther.status === 200 && (outOther.data?.items ?? []).every((x) => x.direction === 'OUT'), JSON.stringify((outOther.data?.items ?? []).map((x) => x.direction)));

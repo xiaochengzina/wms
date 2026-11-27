@@ -150,6 +150,56 @@ await step('inbound-form', async () => {
   await shot('05-inbound');
 });
 
+// 客户退货入库弹窗：三个入口/提示都要在（少了任何一个，仓库就得手填或猜）
+await step('return-modal', async () => {
+  await page.getByRole('button', { name: /客户退货入库/ }).first().click();
+  const modal = page.locator('.ant-modal', { hasText: '客户退货入库' }).last();
+  await modal.waitFor({ timeout: WAIT });
+  await page.waitForTimeout(500);
+
+  // 一次 evaluate 量完：分开调用会把 actionability 等待串起来，一处卡住就拖满超时
+  const m = await page.evaluate(() => {
+    const card = [...document.querySelectorAll('.ant-modal')].find((x) =>
+      (x.querySelector('.ant-modal-title')?.textContent || '').includes('客户退货入库'),
+    );
+    if (!card) return null;
+    const box = (el) => {
+      const r = el?.getBoundingClientRect();
+      return r ? { w: +r.width.toFixed(1), h: +r.height.toFixed(1) } : null;
+    };
+    const cam = card.querySelector('button[aria-label="相机扫码（退货入库）"]');
+    const sn = card.querySelector('.ant-input-affix-wrapper');
+    const sel = card.querySelector('.ant-select-selector');
+    return {
+      cam: box(cam),
+      snH: sn ? +sn.getBoundingClientRect().height.toFixed(1) : null,
+      selH: sel ? +sel.getBoundingClientRect().height.toFixed(1) : null,
+      alert: (card.querySelector('.ant-alert')?.innerText || '').replace(/\s+/g, ' '),
+    };
+  });
+  if (!m) {
+    errors.push('[return-modal] 弹窗内容量不到');
+  } else {
+    if (!m.cam) errors.push('[return-modal] 序列号框没有相机扫码按钮');
+    else if (m.cam.w < 28 || m.cam.h < 28) {
+      errors.push(`[return-modal] 相机按钮点击区 ${m.cam.w}×${m.cam.h}，手机上不够按（要求 ≥28）`);
+    }
+    if (!m.alert.includes('配置已经变')) errors.push('[return-modal] 提示里没有"配置变了请走收货入库"的说明');
+    if (!m.alert.includes('沿用')) errors.push('[return-modal] 提示里没说清留空会沿用旧值');
+    if (m.snH && m.selH && Math.abs(m.snH - m.selH) > 1) {
+      errors.push(`[return-modal] SN 框 ${m.snH}px 与仓库下拉 ${m.selH}px 不齐`);
+    }
+  }
+  await shot('05b-return-modal');
+
+  // 一定要关干净：留着遮罩会把后面每一步的点击都吃掉（表现成全线超时，看不出根因在这）
+  await page.locator('.ant-modal .ant-modal-close').last().click({ timeout: 5000 }).catch(() => {});
+  await page
+    .waitForSelector('.ant-modal-wrap:not([style*="display: none"])', { state: 'detached', timeout: 8000 })
+    .catch(() => errors.push('[return-modal] 弹窗没能关闭 —— 后续步骤会被遮罩吃掉点击，别把它们的失败当成独立问题'));
+  await page.waitForTimeout(300);
+});
+
 const inboundNos = [];
 if (!READONLY) await step('inbound-submit', async () => {
   // 一次入一台：粘贴一行 → 选库位 → 确认，重复两次

@@ -93,6 +93,8 @@ export default function Inbound() {
   const [locationId, setLocationId] = useState<string | undefined>();
   const [result, setResult] = useState<QuickResult | null>(null);
   const [scanOpen, setScanOpen] = useState(false);
+  /** 相机扫码的结果写进哪张表单：核对信息（主表单）还是客户退货入库弹窗 */
+  const [scanTarget, setScanTarget] = useState<'main' | 'return'>('main');
 
   const canWrite = can('inbound:write');
 
@@ -455,7 +457,20 @@ export default function Inbound() {
                       onPressEnter={submit}
                       suffix={
                         <Tooltip title="相机扫码">
-                          <Button type="text" size="small" aria-label="相机扫码" icon={<CameraOutlined />} onClick={() => setScanOpen(true)} />
+                          <Button
+                            type="text"
+                            size="small"
+                            aria-label="相机扫码"
+                            icon={<CameraOutlined />}
+                            // 手机上的点击目标，别交给组件自己去决定大小（实测主表单 27px、
+                            // 退货弹窗里同样的写法只有 20px）。wrapper 高度已经锁在
+                            // token.controlHeight，所以这里给到 28px 不会再撑高输入框。
+                            style={{ width: 28, height: 28, padding: 0 }}
+                            onClick={() => {
+                              setScanTarget('main');
+                              setScanOpen(true);
+                            }}
+                          />
                         </Tooltip>
                       }
                     />
@@ -713,7 +728,16 @@ export default function Inbound() {
           showIcon
           style={{ margin: '12px 0 16px' }}
           title="只收「已售出」的机器"
-          description="扫码枪扫一下或手填序列号即可。借出的机器请在「待还清单」归还，送修的请在「待还清单」返库。"
+          description={
+            <>
+              扫码枪扫一下、点输入框右侧的相机，或手填序列号即可。借出的机器请在「待还清单」归还，送修的请在「待还清单」返库。
+              <br />
+              <b>如果这台机器的配置已经变了（换过内存、硬盘、显卡等），不要走这里</b>
+              —— 退货入库沿用机器原来挂的型号，改了配置也不会新建型号，请改走「收货入库」按新配置入。
+              <br />
+              经手人和备注留空时，自动沿用这台机器当初的值；要改成别的，直接填上即可。
+            </>
+          }
         />
         <Form
           form={retForm}
@@ -722,7 +746,28 @@ export default function Inbound() {
           initialValues={{ warehouseId: activeWarehouseId }}
         >
           <Form.Item name="sn" label="序列号" rules={[{ required: true, message: '请扫描或输入序列号' }]}>
-            <Input placeholder="扫码枪扫一下，或手工输入" autoFocus allowClear />
+            <Input
+              // 同主表单那条：带 suffix 后 wrapper 会被按钮撑高，锁回 controlHeight
+              style={{ ...MONO, height: token.controlHeight }}
+              placeholder="扫码枪扫一下，或手工输入，也可相机扫码"
+              autoFocus
+              allowClear
+              suffix={
+                <Tooltip title="相机扫码">
+                  <Button
+                    type="text"
+                    size="small"
+                    aria-label="相机扫码（退货入库）"
+                    icon={<CameraOutlined />}
+                    style={{ width: 28, height: 28, padding: 0 }}
+                    onClick={() => {
+                      setScanTarget('return');
+                      setScanOpen(true);
+                    }}
+                  />
+                </Tooltip>
+              }
+            />
           </Form.Item>
           <Form.Item name="warehouseId" label="退回哪个仓库" rules={[{ required: true, message: '请选择仓库' }]}>
             <Select
@@ -758,7 +803,10 @@ export default function Inbound() {
         title="相机扫码（序列号）"
         onDetect={(code) => {
           const sn = parseSn(code)[0];
-          if (sn) form.setFieldsValue({ sn });
+          if (!sn) return;
+          // 相机是全局一个，结果写进哪张表单由打开它的那个按钮决定
+          if (scanTarget === 'return') retForm.setFieldsValue({ sn });
+          else form.setFieldsValue({ sn });
         }}
       />
 
