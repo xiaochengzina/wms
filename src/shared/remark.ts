@@ -10,7 +10,9 @@ const HANDLER_IN_REMARK = /^入库人：([^；;]+)[；;]?\s*/;
 
 /** 从备注里剥掉「入库人：xxx」前缀；没有前缀就原样返回 */
 export function handlerFromRemark(remark?: string | null): { handler: string | null; remark: string | null } {
-  if (!remark) return { handler: null, remark: remark ?? null };
+  // 空串与 null 在这里必须归一：同一种"没有备注"如果有两种写法，
+  // 界面上就会出现一格是空白、一格显示「—」，而导出 Excel 里又是一回事。
+  if (!remark) return { handler: null, remark: null };
   const m = HANDLER_IN_REMARK.exec(remark);
   if (!m) return { handler: null, remark };
   return { handler: m[1].trim() || null, remark: remark.slice(m[0].length).trim() || null };
