@@ -548,6 +548,35 @@ await step('models', async () => {
   if (!menuText.includes('导出 Excel（.xlsx，推荐）') || !menuText.includes('导出 CSV（给脚本或别的软件用）')) {
     errors.push(`[models] 导出菜单文案与其它页面不一致：${menuText.replace(/\n/g, ' | ').slice(0, 80)}`);
   }
+  // 「数量排序」：文案与方向必须对得上（以前写的是「多 → 少」，改成正序/倒序后
+  // 最怕的就是文案换了、点下去方向反了，或者 README 还在说旧文案）
+  const seg = await page.evaluate(() => {
+    const items = [...document.querySelectorAll('.ant-segmented-item')];
+    return items.map((x) => ({
+      label: (x.textContent || '').trim(),
+      selected: /selected/.test(x.className),
+    }));
+  });
+  const labels = seg.map((s) => s.label).join('/');
+  if (labels !== '正序/倒序') errors.push(`[models] 数量排序文案不是「正序/倒序」，而是「${labels}」`);
+  if (!seg.find((s) => s.label === '倒序')?.selected) {
+    errors.push('[models] 默认应是倒序（多的在前），现在不是');
+  }
+
+  const firstQty = async () =>
+    page.evaluate(() => {
+      const cell = document.querySelector('.ant-table-tbody .ant-table-row .wms-num');
+      return parseInt((cell?.textContent || '').replace(/\D/g, ''), 10);
+    });
+  const qtyDesc = await firstQty();
+  await page.locator('.ant-segmented-item', { hasText: '正序' }).click();
+  await page.waitForTimeout(1500);
+  const qtyAsc = await firstQty();
+  if (!(qtyDesc > qtyAsc)) {
+    errors.push(`[models] 切到「正序」后首行台数没有变小（倒序 ${qtyDesc} → 正序 ${qtyAsc}），文案和方向对不上`);
+  } else {
+    console.log(`     数量排序 OK（倒序首行 ${qtyDesc} 台 → 正序首行 ${qtyAsc} 台）`);
+  }
   await page.keyboard.press('Escape');
   await shot('16c-models');
 });

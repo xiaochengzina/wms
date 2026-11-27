@@ -337,8 +337,9 @@ export default function ModelStats() {
                   setPage(1);
                 }}
                 options={[
-                  { value: 'desc', label: '多 → 少' },
-                  { value: 'asc', label: '少 → 多' },
+                  // 正序 = 数量由少到多，倒序 = 数量由多到少（默认仍是倒序，和以前一致）
+                  { value: 'asc', label: '正序' },
+                  { value: 'desc', label: '倒序' },
                 ]}
               />
             </Flex>
