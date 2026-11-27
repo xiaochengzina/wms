@@ -153,6 +153,10 @@ model Location {
   code        String
   name        String
   active      Boolean  @default(true)
+  /// 容量上限：null = 无限制；填数字则"该库位上的在库机器数"不得超过它。
+  /// 只在机器**进入**库位的那一刻拦（入库确认、移库、撤销出库归位），
+  /// 不做存量清理 —— 上限改小之后已有的机器不会被赶走，但再也塞不进新的。
+  capacity    Int?
   createdAt   DateTime @default(now())
 
   warehouse Warehouse    @relation(fields: [warehouseId], references: [id], onDelete: Cascade)

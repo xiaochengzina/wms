@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { computeModelStats } from '../services/stats.js';
+import { assertLocationCapacity } from '../services/capacity.js';
 import { sheetToCsv, sheetToXlsx, sendSheet, type Sheet } from '../lib/sheet.js';
 import { prisma } from '../db.js';
 import { badRequest, conflict, notFound, pageParams, paged, parse, toDate } from '../lib/http.js';
@@ -412,6 +413,12 @@ export default async function stockRoutes(app: FastifyInstance) {
             throw conflict(`序列号 ${s.sn} 已经在库位 ${target.code} 里了`);
           }
         }
+
+        // 目标库位有上限时，一次要搬进去的台数必须装得下
+        await assertLocationCapacity(tx, {
+          locationId: target.id,
+          need: serials.length,
+        });
 
         const res = await tx.serialItem.updateMany({
           where: {

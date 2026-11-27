@@ -1,6 +1,7 @@
 import { prisma } from '../db.js';
 import { badRequest, conflict, notFound } from '../lib/http.js';
 import { readExtra } from '../lib/extra.js';
+import { assertLocationCapacity } from './capacity.js';
 import {
   INBOUND_TYPES,
   INBOUND_BIZ_TYPE,
@@ -197,6 +198,14 @@ async function confirmInboundTx(tx: any, orderId: string, ctx: OpCtx) {
   }
 
   // ---------- 第二步：落库（序列号 / 流水 / 余额 / 单据状态） ----------
+  // 库位有上限时，这一单要进的机器数必须装得下 —— 拦在真正记账之前，
+  // 不能先建好档案再发现放不下（那时序列号已经落库了）
+  await assertLocationCapacity(tx, {
+    locationId: order.locationId,
+    need: planned.length,
+    orderNo: order.orderNo,
+  });
+
   const ledgerRows: any[] = [];
   const bizType = INBOUND_BIZ_TYPE[order.type as keyof typeof INBOUND_BIZ_TYPE] ?? 'ADJUST_IN';
   let totalQty = 0;
@@ -754,6 +763,14 @@ export async function cancelOutboundOrder(orderId: string, ctx: OpCtx) {
       const restored = original?.locationId
         ? await tx.location.findUnique({ where: { id: original.locationId }, select: { id: true } })
         : null;
+
+      // 归位也是"进入库位"，所以同样受容量限制（按决定：拦住并提示先腾位）。
+      // 不做"允许它回去"的例外 —— 上限若能被"出库再撤销"绕过，就不是约束而是装饰。
+      await assertLocationCapacity(tx, {
+        locationId: restored?.id ?? null,
+        need: 1,
+        orderNo: order.orderNo,
+      });
 
       await tx.serialItem.update({
         where: { id: s.id },

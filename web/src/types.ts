@@ -63,6 +63,8 @@ export interface Location {
   code: string;
   name: string;
   active: boolean;
+  /** 容量上限；null = 无限制。只拦"进入"，不赶已在架上的机器 */
+  capacity?: number | null;
 }
 
 export interface Warehouse {

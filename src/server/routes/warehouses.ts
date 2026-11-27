@@ -17,6 +17,12 @@ const locationSchema = z.object({
   code: z.string().trim().min(1, '库位编码不能为空').max(30),
   name: z.string().trim().min(1, '库位名称不能为空').max(80),
   active: z.boolean().default(true),
+  /**
+   * 容量上限：null / 不传 = 无限制；数字 = 该库位上最多能放几台在库机器。
+   * 故意不收 0 —— 想封一个库位应该用"停用"，把上限设成 0 既拦不住已在架上的机器，
+   * 又会让界面上出现一个"限容 0 台却还有 3 台"的怪状态。
+   */
+  capacity: z.number().int('容量必须是整数台数').min(1, '容量至少 1 台；要封住这个库位请改成停用').nullable().optional(),
 });
 
 export default async function warehouseRoutes(app: FastifyInstance) {

@@ -589,6 +589,119 @@ async function main() {
   const locList = await call(`/warehouses/${warehouseId}/locations`);
   check('删除后列表里不再有它', !(locList.data ?? []).some((l) => l.id === madeLoc.data.id));
 
+  // ---------------------------------------------------------------- 库位容量上限
+  // 机器一律先在「无限制」的库位里造出来，再用移库去撞上限 ——
+  // 被拦的入库根本不会创建序列号，拿它的 SN 去移库只会测到个 null。
+  {
+    const CAP = `CP${Date.now().toString(36).toUpperCase().slice(-6)}`;
+    const mkLoc = async (suffix, capacity) => {
+      const r = await call(`/warehouses/${warehouseId}/locations`, 'POST', {
+        code: `${CAP}${suffix}`,
+        name: `容量测试${suffix}`,
+        capacity,
+      });
+      check(`建库位 ${CAP}${suffix}（容量 ${capacity ?? '无限制'}）`, r.status === 200 && !!r.data?.id, JSON.stringify(r.data?.message ?? r.status));
+      return r.data;
+    };
+    const park = await mkLoc('P', null);
+    const twoCap = await mkLoc('A', 2);
+    const oneCap = await mkLoc('B', 1);
+
+    let seq = 0;
+    const makeIn = async (n, where) => {
+      const sns = Array.from({ length: n }, () => `E2ECAP${Date.now().toString(36).toUpperCase().slice(-6)}${(seq += 1)}`);
+      const c = await call('/inbound', 'POST', {
+        type: 'PURCHASE',
+        warehouseId,
+        locationId: where.id,
+        lines: [{ productId, qty: n, unitCostCents: 1, snList: sns }],
+      });
+      const f = await call(`/inbound/${c.data?.id}/confirm`, 'POST');
+      return { sns, confirm: f, orderId: c.data?.id };
+    };
+    const serialOf = async (sn) => (await call(`/stock/serials?q=${sn}&status=ALL`)).data?.items?.[0];
+
+    const batch = await makeIn(4, park);
+    check('先在无限制库位造 4 台', batch.confirm.status === 200, JSON.stringify(batch.confirm.data?.message ?? batch.confirm.status));
+    const s1 = await serialOf(batch.sns[0]);
+    const s2 = await serialOf(batch.sns[1]);
+    const s3 = await serialOf(batch.sns[2]);
+    const s4 = await serialOf(batch.sns[3]);
+
+    const move = async (ids, loc) => call('/stock/move-location', 'POST', { serialIds: ids, locationId: loc.id });
+
+    const m1 = await move([s1?.id, s2?.id], twoCap);
+    check('移 2 台进限容 2 的库位成功', m1.status === 200, JSON.stringify(m1.data?.message ?? m1.status));
+
+    const m2 = await move([s3?.id], twoCap);
+    check(
+      '第 3 台被拦（提示里带上限、已放、要进几台）',
+      m2.status === 409 && /限容 2 台/.test(String(m2.data?.message ?? '')) && /已放 2 台/.test(String(m2.data?.message ?? '')),
+      JSON.stringify(m2.data?.message ?? m2.status),
+    );
+    const s3after = await serialOf(batch.sns[2]);
+    check('被拦的移库没有改动机器库位', s3after?.locationId === park.id, JSON.stringify(s3after?.locationId));
+
+    const inFull = await makeIn(1, twoCap);
+    check('入库直接撞满库位同样被拦（拦在记账之前）', inFull.confirm.status === 409, JSON.stringify(inFull.confirm.data?.message ?? inFull.confirm.status));
+    const ghost = await call(`/stock/serials?q=${inFull.sns[0]}&status=ALL`);
+    check('被拦的入库没有留下半入库的机器', (ghost.data?.items ?? []).length === 0, JSON.stringify(ghost.data?.total));
+    await call(`/inbound/${inFull.orderId}/cancel`, 'POST');
+
+    const freeOne = await move([s1?.id], park);
+    check('腾出一台', freeOne.status === 200, JSON.stringify(freeOne.data?.message ?? freeOne.status));
+    const m3 = await move([s3?.id], twoCap);
+    check('腾出位置后第 3 台可以移入', m3.status === 200, JSON.stringify(m3.data?.message ?? m3.status));
+
+    const toUnlimited = await call(`/warehouses/${warehouseId}/locations/${twoCap.id}`, 'PUT', { capacity: null });
+    check(
+      '容量能改回无限制（PUT 必须显式发 null，partial 校验否则当作没改）',
+      toUnlimited.status === 200 && toUnlimited.data?.capacity === null,
+      JSON.stringify(toUnlimited.data?.capacity ?? toUnlimited.status),
+    );
+    const m4 = await move([s4?.id], twoCap);
+    check('改成无限制后不再拦', m4.status === 200, JSON.stringify(m4.data?.message ?? m4.status));
+
+    // 上限调低到低于现有：允许（架子自然疏散），但不许赶走已在架的
+    const lower = await call(`/warehouses/${warehouseId}/locations/${twoCap.id}`, 'PUT', { capacity: 2 });
+    check('上限可以调低到低于现有台数', lower.status === 200 && lower.data?.capacity === 2, JSON.stringify(lower.data?.capacity ?? lower.status));
+    const onTwo = (await call('/stock/serials?pageSize=500')).data?.items?.filter((x) => x.locationId === twoCap.id).length ?? 0;
+    check('调低上限没有把已在架的机器赶走', onTwo === 3, `实际还有 ${onTwo} 台`);
+    const back = await makeIn(1, park);
+    check('再造一台备用', back.confirm.status === 200, JSON.stringify(back.confirm.data?.message ?? back.confirm.status));
+    const sB = await serialOf(back.sns[0]);
+    const m5 = await move([sB?.id], twoCap);
+    check('超员库位拒绝新机器进入', m5.status === 409, JSON.stringify(m5.data?.message ?? m5.status));
+
+    // 撤销出库归位也受限（按决定：拦住并提示先腾位），腾开后才允许
+    const o1 = await move([s1?.id], oneCap);
+    check('移 1 台进限容 1 的库位', o1.status === 200, JSON.stringify(o1.data?.message ?? o1.status));
+    const sellOut = await call('/outbound', 'POST', {
+      type: 'SALE',
+      warehouseId,
+      partnerId: customerId,
+      lines: [{ productId: s1?.productId ?? productId, qty: 1, unitPriceCents: 1, snList: [s1?.sn] }],
+    });
+    const sellOk = await call(`/outbound/${sellOut.data?.id}/confirm`, 'POST');
+    check('把它出库（空出那一格）', sellOk.status === 200, JSON.stringify(sellOk.data?.message ?? sellOk.status));
+    const o2 = await move([sB?.id], oneCap);
+    check('空位被别人补上', o2.status === 200, JSON.stringify(o2.data?.message ?? o2.status));
+    const cancelBack = await call(`/outbound/${sellOut.data?.id}/cancel`, 'POST');
+    check(
+      '原库位已满时撤销被拦并提示先腾位',
+      cancelBack.status === 409 && /限容/.test(String(cancelBack.data?.message ?? '')),
+      JSON.stringify(cancelBack.data?.message ?? cancelBack.status),
+    );
+    const halfState = await serialOf(s1?.sn);
+    check('被拦的撤销整体回滚（仍是已售，没有半撤销）', halfState?.status === 'SOLD', JSON.stringify(halfState?.status));
+    const undo = await move([sB?.id], park);
+    check('把补进来的移走', undo.status === 200, JSON.stringify(undo.data?.message ?? undo.status));
+    const cancelOk = await call(`/outbound/${sellOut.data?.id}/cancel`, 'POST');
+    check('腾开位置后撤销成功', cancelOk.status === 200, JSON.stringify(cancelOk.data?.message ?? cancelOk.status));
+    const homeAgain = await serialOf(s1?.sn);
+    check('撤销成功后机器回到原库位', homeAgain?.locationId === oneCap.id, JSON.stringify(homeAgain?.locationId));
+  }
+
   if (s1?.locationId) {
     const delBusy = await call(`/warehouses/${warehouseId}/locations/${s1.locationId}`, 'DELETE');
     check('有机器的库位不能删除', expectFail(delBusy, '台机器'), JSON.stringify(delBusy.data));

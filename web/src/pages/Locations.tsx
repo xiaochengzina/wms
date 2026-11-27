@@ -15,7 +15,9 @@ import {
   Flex,
   Form,
   Input,
+  InputNumber,
   Modal,
+  Radio,
   Row,
   Select,
   Table,
@@ -53,6 +55,9 @@ import { stockKey } from '../queryKeys';
 interface LocFormValues {
   code: string;
   name: string;
+  /** 界面上的选择：无限制 / 限容。落到服务端时 unlimited → capacity: null */
+  capacityMode: 'unlimited' | 'limited';
+  capacity?: number | null;
 }
 
 interface WhFormValues {
@@ -68,6 +73,7 @@ interface LocEditing {
   id?: string;
   code?: string;
   name?: string;
+  capacity?: number | null;
 }
 
 /** 新建 / 编辑仓库弹窗的目标 */
@@ -147,6 +153,29 @@ function WarehouseLocations({
             const qty = qtyMap.get(r.id);
             if (qty === undefined) return <EmptyCell />;
             return <span className="wms-num">{qty} 台</span>;
+          },
+        },
+        {
+          title: '容量',
+          width: 130,
+          align: 'right',
+          render: (_, r) => {
+            const qty = qtyMap.get(r.id);
+            if (r.capacity == null) return <Typography.Text type="secondary" style={{ fontSize: 12 }}>无限制</Typography.Text>;
+            if (qty === undefined) return <span className="wms-num">限 {r.capacity} 台</span>;
+            // 上限可以调低到低于现有台数（让架子自然疏散），所以超员是允许存在的状态，
+            // 但必须看得见 —— 悄悄显示"5 台"而不限容，没人知道这架子已经塞不进东西了
+            return qty > r.capacity ? (
+              <Tooltip title={`已超出上限 ${qty - r.capacity} 台：这些机器不会被赶走，但再也放不进新机器`}>
+                    <Typography.Text type="danger" className="wms-num" style={{ fontSize: 12 }}>
+                      {qty} / {r.capacity} 台
+                    </Typography.Text>
+              </Tooltip>
+            ) : (
+              <span className="wms-num">
+                {qty} / {r.capacity} 台
+              </span>
+            );
           },
         },
         ...(canWrite
@@ -288,10 +317,18 @@ export default function Locations() {
   };
 
   const saveLocation = useMutation({
-    mutationFn: (v: LocFormValues & LocEditing) =>
-      v.id
-        ? api.put<Location>(`/warehouses/${v.warehouseId}/locations/${v.id}`, { code: v.code, name: v.name })
-        : api.post<Location>(`/warehouses/${v.warehouseId}/locations`, { code: v.code, name: v.name }),
+    mutationFn: (v: LocFormValues & LocEditing) => {
+      const payload = {
+        code: v.code,
+        name: v.name,
+        // 无限制要显式发 null：不发的话 PUT 的 partial 校验会当作"没改"，
+        // 于是从限容改回无限制永远改不掉
+        capacity: v.capacityMode === 'unlimited' ? null : v.capacity ?? null,
+      };
+      return v.id
+        ? api.put<Location>(`/warehouses/${v.warehouseId}/locations/${v.id}`, payload)
+        : api.post<Location>(`/warehouses/${v.warehouseId}/locations`, payload);
+    },
     onSuccess: (loc, v) => {
       message.success(v.id ? `库位 ${loc.code} 已保存` : `库位 ${loc.code} 已创建`);
       setLocModal(null);
@@ -430,8 +467,8 @@ export default function Locations() {
     setLocModal({ warehouseId: activeWarehouseId });
   };
 
-  const openEditLocation = (loc: { id: string; code: string; name: string; warehouseId: string }) => {
-    setLocModal({ id: loc.id, code: loc.code, name: loc.name, warehouseId: loc.warehouseId });
+  const openEditLocation = (loc: { id: string; code: string; name: string; warehouseId: string; capacity?: number | null }) => {
+    setLocModal({ id: loc.id, code: loc.code, name: loc.name, warehouseId: loc.warehouseId, capacity: loc.capacity ?? null });
   };
 
   const openCreateWarehouse = () => setWhModal({});
@@ -1057,7 +1094,13 @@ export default function Locations() {
           form={locForm}
           layout="vertical"
           style={{ marginTop: 12 }}
-          initialValues={{ code: locModal?.code ?? '', name: locModal?.name ?? '' }}
+          initialValues={{
+            code: locModal?.code ?? '',
+            name: locModal?.name ?? '',
+            // 编辑时按现有值回填：null 才是"无限制"，别把没设过和设成 0 混成一类
+            capacityMode: locModal?.capacity == null ? 'unlimited' : 'limited',
+            capacity: locModal?.capacity ?? 50,
+          }}
           onFinish={(v) =>
             locModal && saveLocation.mutate({ ...v, warehouseId: locModal.warehouseId, id: locModal.id })
           }
@@ -1072,6 +1115,30 @@ export default function Locations() {
           </Form.Item>
           <Form.Item name="name" label="库位名称" rules={[{ required: true, message: '请输入名称' }]}>
             <Input placeholder="A区 3号架 1层" onPressEnter={() => locForm.submit()} />
+          </Form.Item>
+          <Form.Item name="capacityMode" label="库位容量">
+            <Radio.Group
+              optionType="button"
+              buttonStyle="solid"
+              options={[
+                { value: 'unlimited', label: '无限制' },
+                { value: 'limited', label: '指定数量' },
+              ]}
+            />
+          </Form.Item>
+          <Form.Item shouldUpdate={(a, b) => a.capacityMode !== b.capacityMode} noStyle>
+            {({ getFieldValue }) =>
+              getFieldValue('capacityMode') === 'limited' ? (
+                <Form.Item
+                  name="capacity"
+                  label="最多可放（台）"
+                  rules={[{ required: true, message: '请输入台数，或改回「无限制」' }]}
+                  extra="超出这个台数后，入库、移库、撤销归位都不会再把机器放进这个库位；已在架上的不会被赶走，等自然疏散"
+                >
+                  <InputNumber min={1} max={9999} precision={0} style={{ width: '100%' }} addonAfter="台" />
+                </Form.Item>
+              ) : null
+            }
           </Form.Item>
         </Form>
       </Modal>
