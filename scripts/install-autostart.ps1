@@ -1,4 +1,4 @@
-﻿﻿# 设置开机自启：调用服务自己的实现（src/server/services/autostart.ts），不在这里重复写一遍。
+﻿# 设置开机自启：调用服务自己的实现（src/server/services/autostart.ts），不在这里重复写一遍。
 #
 # 以前这个脚本自己往「启动」文件夹写 WMS-Laptop.bat，而服务和托盘用的是 WMS-Tray.bat：
 # 两边各写各的文件名，结果 uninstall 找不到文件、报"无需操作"，自启却还生效。

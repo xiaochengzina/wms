@@ -53,6 +53,50 @@ for (const f of ['node_modules/tsx', 'node_modules/esbuild', 'node_modules/@esbu
   ok(!has(...f.split('/')), `包里混进了转译器残留：${f}（服务端应该只用 Node 原生类型剥离）`);
 }
 
+// 上一条只查"包里没有 tsx"，**没查"包里的脚本还在喊 tsx"** —— 而事故恰恰出在这里：
+// `更新数据库结构.bat` 生成时写的是 `node_modules\tsx\dist\cli.mjs`，包里没有那个目录
+// （正是上面这条断言保证的），于是绿色包用户唯一的结构升级手段一执行就 Cannot find module。
+// 两条规定各自都"对"，合起来是坏的，而没有任何一方检查引用是否可满足。
+{
+  // 分两类扫，不能混成一锅正则：
+  //   · 真正会被执行的 .bat/.sh —— 出现任何 tsx 字样就是坏引用（它们没有"注释讲历史"这回事）
+  //   · .mjs 脚本 —— 只匹配**调用点**（execSync/spawn 里带 tsx）。
+  // 只写一条"文件里出现 node_modules\tsx 就报错"的正则，会被自己写的解释性注释命中：
+  // 第一次跑就把 `package.mjs` 里那段"以前这里写的是 tsx"的判断说明判成了违规。
+  const shellFiles = ['更新数据库结构.bat', '更新数据库结构.sh', '重置数据.bat', '重置数据.sh', 'start.sh', 'start.bat'];
+  const jsFiles = [
+    'scripts/package.mjs', 'scripts/launch-hidden.mjs', 'scripts/stop-server.mjs', 'scripts/start-console.mjs',
+    'scripts/sync-schema.mjs', 'scripts/restart-after.mjs', 'scripts/build-tray.mjs', 'src/server/boot.mjs',
+  ];
+  const offenders = [];
+  for (const rel of [...shellFiles, ...jsFiles]) {
+    const abs = path.join(PKG, ...rel.split('/'));
+    if (!fs.existsSync(abs)) continue; // 有的包没有 bat / 没有 sh，缺文件由上面的"缺文件"检查负责
+    const raw = fs.readFileSync(abs, 'utf8');
+    // 先把注释剥掉再匹配。第一次写这条检查时没剥，结果它把 `package.mjs` 里
+    // 那段"以前这里写的是 node_modules\tsx\dist\cli.mjs"的**解释性注释**判成了违规 ——
+    // 一条拦事的检查，拦到的第一个人是自己写的说明书，这种检查会被直接删掉。
+    // （只剥整行与块注释；行尾追加的注释仍可能误报，真遇到再说。）
+    const text = raw.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|\n)\s*\/\/[^\n]*/g, '$1');
+    const bad = shellFiles.includes(rel)
+      ? /tsx/.test(raw)
+      : /(execSync|execFileSync|spawn|spawnSync)\s*\([\s\S]{0,60}?tsx|node_modules[/\\]+tsx/.test(text);
+    if (bad) offenders.push(rel);
+  }
+  ok(offenders.length === 0, `这些地方还在调用包里必然不存在的 tsx：${offenders.join('、')}`);
+}
+
+// 内置库必须带迁移历史。以前用 `db push` 建库，历史是空的（实测命中 0 次），
+// 于是"包里带着 prisma/migrations"这件事纯属装饰：从包安装的实例一补 db:migrate 就撞
+// `table already exists`，而补救脚本《安装说明》从未提过。
+{
+  const db = path.join(PKG, 'data', 'wms.db');
+  if (fs.existsSync(db)) {
+    const raw = fs.readFileSync(db);
+    ok(raw.includes('_prisma_migrations'), '内置库没有迁移历史（_prisma_migrations 不存在），装机后 db:migrate 会重跑 init');
+  }
+}
+
 // ---------------------------------------------------------------- 各自的原生二进制
 const engines = fs.existsSync(path.join(PKG, 'node_modules', '.prisma', 'client'))
   ? fs.readdirSync(path.join(PKG, 'node_modules', '.prisma', 'client')).filter((f) => /(_engine|\.node$)/.test(f) && !f.includes('bg'))

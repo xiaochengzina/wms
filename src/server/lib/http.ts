@@ -1,7 +1,7 @@
 import type { FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { ZodTypeAny } from 'zod';
-import { LIMITS } from '../../shared/constants.ts';
+import { LIMITS, PAGINATION } from '../../shared/constants.ts';
 
 /**
  * 是否本机（回环）发起的请求。
@@ -81,10 +81,38 @@ export function parse<S extends ZodTypeAny>(schema: S, data: unknown): z.infer<S
 /** 取值来自 shared/LIMITS，和界面文案、其它限额同一处定义（不在这里另立一份数字） */
 export const MAX_PAGE_DEPTH = LIMITS.pageDepth;
 
+/**
+ * 列表接口的查询串。**必须走这里，不要再写 `req.query as Record<string, string>`。**
+ *
+ * 那个类型断言是谎话：Fastify 默认的 query 解析遇到重复键会给出**数组**
+ * （`?q=a&q=b` → `q.q = ['a','b']`），于是 `q.q.toUpperCase()` / `q.sn.trim()` 当场炸，
+ * 用户看到的是一句"服务器内部错误"。实测 `/api/stock/serials?q=a&q=b` 与
+ * `/api/partners?q=x&q=y` 都是 500 —— 而 12 个列表端点里只有 `history.ts` 做过校验。
+ *
+ * 这里把"必须是标量"这件事一次性做实：重复键明确报 400 并说出是哪个键。
+ * 不静默取第一个值 —— 那等于把调用方的 bug 藏起来，而本项目栽过好几次
+ * "静默兼容 → 界面放行、后端 400" 的同类坑。
+ */
+export function listQuery(req: FastifyRequest): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(req.query as Record<string, unknown>)) {
+    if (value === undefined || value === null) continue;
+    if (typeof value === 'string') {
+      out[key] = value;
+    } else if (Array.isArray(value)) {
+      throw badRequest(`查询参数 ${key} 重复了（每个参数只能出现一次）`);
+    } else {
+      throw badRequest(`查询参数 ${key} 格式不对`);
+    }
+  }
+  return out;
+}
+
 /** 分页参数标准化 */
 export function pageParams(query: Record<string, unknown>) {
   const page = Math.max(1, Number(query.page ?? 1) || 1);
-  const pageSize = Math.min(500, Math.max(1, Number(query.pageSize ?? 20) || 20));
+  // 上限取自 LIMITS.pageSizeMax（以前这里写死 500，是"同一个数字的第二份"）
+  const pageSize = Math.min(LIMITS.pageSizeMax, Math.max(1, Number(query.pageSize ?? PAGINATION.defaultPageSize) || PAGINATION.defaultPageSize));
   const skip = (page - 1) * pageSize;
   if (skip + pageSize > MAX_PAGE_DEPTH) {
     throw badRequest(`翻页最多支持前 ${MAX_PAGE_DEPTH} 条，请缩小筛选范围或改用导出`);

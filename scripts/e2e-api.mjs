@@ -1372,7 +1372,11 @@ async function main() {
       const upJson = await up.json().catch(() => null);
       check('真 SQLite 能上传成功（失败要留给安全备份那一步）', up.status === 200 && !!upJson?.uploadId, JSON.stringify(upJson));
 
-      const staged = path.join(ROOT, 'data', upJson.uploadId);
+      // 上传的落地目录**跟着库走**（`restore.ts` 的 `dataDir()`）。
+      // 以前它写死 `<项目>/data/`，于是任何把 `WMS_DB_FILE` 指到别处的部署，
+      // 恢复流程的临时文件都会落在默认目录里 —— 自检跑一次就在仓库 `data/` 留一个孤儿库，
+      // 看着像"用户自己上传过备份"，删都不敢删。这条断言就是拦住它退回写死。
+      const staged = path.join(path.dirname(bad.dbFile), upJson.uploadId);
       check('上传临时文件确实落盘了（后面的"没留下孤儿"才有意义）', fs.existsSync(staged), staged);
 
       const rs = await fetch(`${bad.base}/api/system/backups/restore`, {

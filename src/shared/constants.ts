@@ -339,4 +339,10 @@ export const LIMITS = {
   exportRows: 20_000,
   /** /options 商品下拉条数上限，超限返回 productsTruncated=true 让界面明示 */
   optionsProducts: 5000,
+  /**
+   * 单个列表接口一次最多返回多少行（`?pageSize=` 的上界）。
+   * 以前这个数字只写 in `lib/http.ts` 的 `Math.min(500, ...)` 里，
+   * 于是"一次能拉多少"这件事没有出处，界面也各自写 `pageSize: 300` 这种就地值。
+   */
+  pageSizeMax: 500,
 } as const;

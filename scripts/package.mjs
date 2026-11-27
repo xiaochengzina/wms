@@ -24,6 +24,33 @@ const ROOT = process.cwd();
 const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
 const VERSION = pkg.version;
 
+const KNOWN_FLAGS = ['--green', '--linux', '--help'];
+// 未知参数以前是**静默忽略**的：`node scripts/package.mjs --hepl` 或者打错一个 flag，
+// 不会报任何问题，而是闷头把两个包都打一遍（robocopy + tar，几分钟，还覆盖 release/）。
+// 发版脚本的默认行为不该是"看不懂的参数就当没看见"。
+const unknown = process.argv.slice(2).filter((a) => !KNOWN_FLAGS.includes(a));
+if (unknown.length) {
+  console.error(`✗ 不认识的参数：${unknown.join(' ')}`);
+  console.error('  可用：（无参数=两个包都打）--green 只打 Windows 绿色包，--linux 只打 Linux 服务器包');
+  process.exit(1);
+}
+if (process.argv.includes('--help')) {
+  console.log(
+    [
+      '用法：node scripts/package.mjs [--green|--linux]',
+      '',
+      '  （无参数）  两个包都打：release/wms-<版本>-green.zip + wms-<版本>-linux.tar.gz',
+      '  --green     只打 Windows 绿色包（内置 Node 运行时，解压即用）',
+      '  --linux     只打 Linux 服务器包（目标机器自己装了 Node ≥ 22.18）',
+      '',
+      '打包机需要：Git Bash 的 GNU tar、能访问 npm registry、以及跑过 npm run prisma -- generate',
+      '（binaryTargets 里要有 Linux 目标，见 prisma/schema.prisma 的注释）。',
+      '打包末尾会自动跑 scripts/package-check.mjs，核对不过就不产出文件。',
+    ].join('\n'),
+  );
+  process.exit(0);
+}
+
 const TARGETS = process.argv.includes('--green')
   ? ['green']
   : process.argv.includes('--linux')
@@ -62,7 +89,13 @@ const LINUX_SKIP_EXT = new Set(['.ps1', '.bat', '.cmd', '.cs', '.exe']);
 
 /**
  * 可以删掉的包：全部是前端（已经打进 dist）或开发期工具，服务端运行时不 import。
- * 服务端实际只用到：fastify、@fastify/cookie、@fastify/static、@prisma/client、zod、selfsigned。
+ *
+ * 服务端运行时实际只 import 这 7 个（`grep` 过 `src/server` + `src/shared`）：
+ * fastify、@fastify/cookie、@fastify/static、@prisma/client、zod、selfsigned、write-excel-file。
+ * 它们现在也确实都在 `package.json` 的 `dependencies` 里 —— 以前前端那 9 个包被错放在
+ * `dependencies`，才需要下面这份手工清单去把它们捞回来；分类修正后这份清单剩下的作用是
+ * "删掉那些**运行时用得到但发布包用不到**的开发期包"（比如 prisma CLI 只在跑迁移时才需要）。
+ * 下面那条 assert 保证：`dependencies` 里的任何一个都不许出现在这份清单里。
  */
 const PRUNE = [
   'antd', '@ant-design', '@rc-component', 'effect', 'react', 'react-dom', 'react-router-dom', 'scheduler',
@@ -75,6 +108,20 @@ const PRUNE = [
   // package-check 直接断言"包里不许有 esbuild"。
   'esbuild', '@esbuild',
 ];
+
+// PRUNE 与 dependencies 不能互相打脸：把某个运行时真正要用的包写进 PRUNE，
+// 表现是"打包成功、装到服务器上第一次请求才 500（Cannot find module）"——
+// 那是最难查的一类现场，因为它只在**另一台机器**上发生。
+{
+  const deps = Object.keys(JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).dependencies ?? {});
+  const scoped = (n) => (n.startsWith('@') ? n.split('/')[0] : n);
+  const conflict = deps.filter((d) => PRUNE.includes(d) || PRUNE.includes(scoped(d)));
+  if (conflict.length) {
+    console.error(`✗ PRUNE 里删掉了 dependencies 中的包：${conflict.join('、')}`);
+    console.error('  这会让发布包在目标机器上第一次 import 时才崩。要么它不该在 dependencies，要么不该在 PRUNE。');
+    process.exit(1);
+  }
+}
 
 /** `tar` 必须是 GNU tar：Windows 自带的同名程序是 bsdtar，在这套依赖上会段错误并静默少文件。 */
 function gnuTar() {
@@ -140,9 +187,34 @@ function buildDatabase(targetFile) {
   // DATABASE_URL 给 prisma CLI 用；WMS_DB_FILE 给 seed.ts 用（它会经过 env.ts，那里以 WMS_DB_FILE 为准）
   const env = { ...process.env, DATABASE_URL: url, WMS_DB_FILE: path.join(tmp, 'wms.db') };
 
-  console.log('  建表 + 初始化管理员账号…');
-  execSync('npx prisma db push --skip-generate', { cwd: ROOT, env, stdio: 'pipe' });
-  execSync('npx tsx prisma/seed.ts', { cwd: ROOT, env, stdio: 'pipe' });
+  // 三处都刻意不走 `npx`：npx 在本地解析不到时会**联网去装一个包**。
+  // 以前这里是 `npx prisma db push` + `npx tsx prisma/seed.ts` —— 后者尤其离谱：
+  // tsx 早从依赖里删掉了（`AGENTS.md` 底线 8），能跑通只是因为打包机的 `npm-cache/_npx` 里
+  // 还留着上一次下载的东西。换一台干净的离线机器打包，发版就在第一步断掉，
+  // 而且报的是"下载失败"，看不出和发版有任何关系。
+  const prismaBin = path.join(ROOT, 'node_modules', 'prisma', 'build', 'index.js');
+  const runNode = (args) => execFileSync(process.execPath, args, { cwd: ROOT, env, stdio: 'pipe' });
+
+  console.log('  建表（走迁移，让内置库带上迁移历史）…');
+  // 以前用 `db push --skip-generate`：建出来的库**没有 `_prisma_migrations`**（实测内置库里
+  // 命中 0 次，而开发库有 2 次）。于是从包安装的实例第一次补 `db:migrate` 就会去重跑
+  // `20261126000000_init` 撞 `table already exists`，而补救用的 `db:baseline` 是开发机脚本、
+  // 《安装说明》从未提过。用 `migrate deploy` 建库，这件事从根上不存在。
+  runNode([prismaBin, 'migrate', 'deploy']);
+  console.log('  初始化管理员账号…');
+  // 服务端改用 Node 原生类型剥离直接跑 .ts，seed 也一样：裸 node 就可以
+  runNode([path.join(ROOT, 'prisma', 'seed.ts')]);
+
+  // **自证**：不只要"建出来了"，还要确认那套迁移历史是真的可用 ——
+  // 否则发出去的包带着一个"看着有历史、实际对不上"的库，比没有历史更难查。
+  const status = runNode([prismaBin, 'migrate', 'status']).toString();
+  if (!/up to date/i.test(status)) {
+    console.error('✗ 内置库的迁移状态不是 "up to date"，这个包发出去后 db:migrate 会撞车：');
+    console.error(status.split('\n').slice(0, 12).join('\n'));
+    process.exit(1);
+  }
+  const counted = (status.match(/(\d+) migrations? found/i) ?? [])[1] ?? '?';
+  console.log(`  迁移历史已写入并核对通过（${counted} 条）`);
 
   fs.mkdirSync(path.dirname(targetFile), { recursive: true });
   fs.copyFileSync(path.join(tmp, 'wms.db'), targetFile);
@@ -253,10 +325,15 @@ function buildWindows(stage) {
       'echo 正在停止服务…',
       'curl -s -m 3 -X POST http://127.0.0.1/api/system/shutdown >nul 2>&1',
       'ping -n 6 127.0.0.1 >nul',
+      // 裸 node 跑 .ts（Node 22.18+ 自带类型剥离）。这里以前写的是
+      // `node_modules\\tsx\\dist\\cli.mjs scripts\\sync-schema.mjs` —— 而 `package-check.mjs`
+      // 正是**断言包里不许有 tsx** 的那一条，于是这个 bat 指着一个必然不存在的文件：
+      // 绿色包用户唯一的结构升级手段一执行就 "Cannot find module"。
+      // 两条规定互相掩蔽，谁都没发现，因为没有任何一方检查"bat 引用的东西在不在包里"。
       'if exist "runtime\\node.exe" (',
-      '  "runtime\\node.exe" node_modules\\tsx\\dist\\cli.mjs scripts\\sync-schema.mjs --yes',
+      '  "runtime\\node.exe" scripts\\sync-schema.mjs --yes',
       ') else (',
-      '  node node_modules\\tsx\\dist\\cli.mjs scripts\\sync-schema.mjs --yes',
+      '  node scripts\\sync-schema.mjs --yes',
       ')',
       'echo.',
       'echo 完成后重新双击 WMS-Tray.exe 启动。',
@@ -538,7 +615,7 @@ if (fs.existsSync(trayCs) && fs.existsSync(trayExe) && fs.statSync(trayCs).mtime
 // 两个包都靠 node_modules/.prisma/client 里已生成的产物运行（prisma CLI 会被剪掉）。
 // 没跑过 prisma generate 的机器上打包，得到的是一个"一打开就崩"的包，而现场看不出原因。
 if (!fs.existsSync(path.join(ROOT, 'node_modules', '.prisma', 'client', 'index.js'))) {
-  console.error('node_modules/.prisma/client 不存在：先跑 npx prisma generate 再打包');
+  console.error('node_modules/.prisma/client 不存在：先跑 npm run prisma -- generate 再打包');
   process.exit(1);
 }
 

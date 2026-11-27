@@ -53,6 +53,39 @@
   断言"端口先死、60 秒内自己回来、PID 落在临时目录没有覆盖正式那份"。
   用 1 毫秒压不出稳定自杀（登录会在定时器开火前跑完），实测前 4 笔写正常返回 200、第 5 笔才死。
 
+### 发布与依赖（P0-2）
+
+- **绿色包的「更新数据库结构.bat」修好了 —— 它在已发布的 v0.1.3 包里是坏的**。生成时写的是
+  `node_modules\tsx\dist\cli.mjs scripts\sync-schema.mjs`，而同一个包的 `package-check.mjs:52`
+  正是**断言包里不许有 tsx** 的那一条。于是"唯一的双击升级入口"指向一个必然不存在的文件，
+  一执行就 `Cannot find module`；两条规定各自都"对"，合起来是坏的，因为没有任何一方检查
+  "脚本引用的东西在不在包里"。现在 bat 用裸 node（Node 22.18+ 自带类型剥离），
+  并给 `package-check` 补上那条"引用可满足性"检查 —— 注意它**必须先剥注释再匹配**，
+  第一版没剥，把 `package.mjs` 里解释这段历史的注释本身判成了违规。
+- **内置库改为用 `migrate deploy` 建**（原来是 `db push --skip-generate`）。实测原包里
+  `_prisma_migrations` 命中 **0 次**，即"带着 8 条迁移却没有迁移历史"：从包安装的实例第一次补
+  `db:migrate` 就会重跑 init 撞 `table already exists`，而补救用的 `db:baseline` 是开发机脚本、
+  《安装说明》从未提过。打包末尾现在自动跑 `migrate status` 自证，不是 "up to date" 就不产出文件。
+- **打包不再经过 `npx`**。`npx tsx prisma/seed.ts` 能跑通只是因为打包机的 `npm-cache/_npx` 里
+  还留着上一次下载的残留（`npm ls tsx` 是空的）—— 换一台干净离线机器发版，会在第一步断掉，
+  而且报的是"下载失败"，看不出和发版有什么关系。
+- **`package.json` 的依赖分类改正**：react / react-dom / antd / @ant-design/icons /
+  @tanstack/react-query / react-router-dom / dayjs / @zxing/browser / jsbarcode 这 9 个纯前端包
+  移到 `devDependencies`（服务端只 import 7 个包，已 grep 核实）。以前它们错在 `dependencies`，
+  才需要发布脚本里那份手工 PRUNE 清单去把它们捞回来。并加了一条断言：
+  **`dependencies` 里的任何一个包都不许出现在 PRUNE 里** —— 打脸的后果是"打包成功、
+  装到服务器上第一次请求才 Cannot find module"，那是只在另一台机器上发生、最难查的一类现场。
+- **删掉 `package.json` 的 `allowScripts` 字段**：npm 核心不读它，全仓也没有任何消费者（grep 只命中定义处），
+  而且键名钉死了精确版本，一升级就静默失配 —— **留着它的代价不是没用，而是让人以为供应链脚本被管过**。
+  本项目的实际管控是"人工 review `package-lock.json`"。
+- **`scripts/install-autostart.ps1` 去掉重复的 BOM**（头 12 字节实测是 `EF BB BF EF BB BF`，
+  另两个 ps1 都是单 BOM）。PowerShell 会把第二个 BOM 当正文，第 1 行直接解析失败 → 这脚本从没跑起来过。
+- **`package.mjs` 不再对未知参数装聋**：以前 `--hepl` 或任何拼错的 flag 会被静默忽略，
+  然后闷头把两个包都打一遍（robocopy + tar 几分钟，还覆盖 `release/`）。现在未知参数直接报错退出，
+  并补了 `--help`。
+- **`npm run setup` 补上 `db:sync`**：新克隆按文档跑完 `setup` 后拿不到结构指纹文件，
+  而这是文档给新手的第一条命令。
+
 ### 正确性（后端）
 
 - **撤销冲销的流水补记 `occurredAt`**：三处 `reverseRows` 都省略了这个字段，落到 `@default(now())`。
