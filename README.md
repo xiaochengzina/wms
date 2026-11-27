@@ -548,37 +548,47 @@ D:\WMS
 - 「系统设置 → 关于」
 - 服务端启动窗口顶部横幅 + `GET /api/health` 返回的 `version` 字段
 
-**打一个发布包**：
+**打发布包**：以后固定两个产物，一条命令两个都出。
 
 ```bash
-npm run release                    # 小包，约 1.5MB：源码 + 已构建前端，目标机器自己装 Node
-npm run release -- --with-deps     # 含依赖，约 150MB：可离线，但仍需装 Node
-npm run release -- --green         # 绿色版，约 80MB：零安装，解压即用
+npm run release                # 两个都打（发版就是这条）
+npm run release -- --green     # 只打 Windows 绿色包
+npm run release -- --linux     # 只打 Linux 服务器包
 ```
 
-三个包的区别：
+| | `wms-<版本>-green.zip` | `wms-<版本>-linux.tar.gz` |
+|---|---|---|
+| 给谁 | Windows 电脑 / 服务器 | 已经装了 Node 的 Linux 服务器 |
+| 大小 | 解压约 410 MB → 压缩约 145 MB | 解压约 340 MB → 压缩约 115 MB |
+| 目标机器要装 Node | 不用（包内 `runtime\node.exe`） | 要（先 `node -v`，需 **20.12+**） |
+| 要联网 `npm install` | 不用 | 不用（依赖已打进包） |
+| 首次初始化命令 | 不用，双击就跑 | 不用，`sh start.sh` 就跑 |
+| 常驻方式 | 托盘 `WMS-Tray.exe`（右键管理一切） | systemd（包内带 `wms.service`） |
 
-| | 小包 | 含依赖 | **绿色版** |
-|---|---|---|---|
-| 大小 | 1.5 MB | ~150 MB | **~80 MB** |
-| 目标机器要装 Node | 要 | 要 | **不用** |
-| 目标机器要联网 npm install | 要 | 不用 | **不用** |
-| 首次启动要做初始化命令 | 要（`npm run setup`） | 要 | **不用，双击就跑** |
+以前有三种模式（小包 / 含依赖 / 绿色版），实际只会用到两个，而多出来的那条路让"这次该发哪些文件"
+变成每次都要重新想一遍的问题，所以收成上面这两个固定产物。
 
-**绿色版做了什么**：把当前跑着的 `node.exe` 复制进 `runtime\`；`node_modules` 里删掉纯前端和开发用的包（antd、react、typescript、vite、prisma CLI 等约 200MB，这些要么已经打进 `dist`，要么只在开发期用）；内置一个建好表、建好管理员账号的空数据库（`data\wms.db`）和一份空库模板（`data\wms-template.db`）。
+**两个包共同的做法**：`node_modules` 里删掉纯前端和开发用的包（antd、react、typescript、vite、
+prisma CLI 等约 200MB —— 要么已经打进 `dist`，要么只在开发期用）；内置一个建好表、建好管理员账号的
+空数据库 `data/wms.db` 和一份空库模板（SQLite 文件跨平台，两个包共用同一套建库代码）；
+**压缩完核对条目数 == 目录文件数**，不一致就当场失败 —— 漏文件不会报错，只会在实机上撞到"某个文件不存在"。
 
-绿色版里另附 **`重置数据.bat`**：一键把数据库恢复成刚装好的样子（会先把当前库另存为 `wms.db.bak`）。
+**Linux 包特别要盯的两样东西**：Prisma 查询引擎和 esbuild 的原生二进制都是按"打包这台机器"的平台装的。
+所以 `prisma/schema.prisma` 里写了 `binaryTargets = ["native", "debian-openssl-3.0.x"]`（覆盖 glibc + OpenSSL 3
+的发行版：Ubuntu 22.04/24.04、Debian 12、RHEL/Rocky 9；Alpine 加 `linux-musl`），打包时再取一份
+`@esbuild/linux-x64`（不写进 `package.json` 和 lock），并在打 Linux 包时断言这两样确实在包里 ——
+少任何一个，服务器上是"服务起不来"，而报的错只有现场才看得到。Linux 包里也不放 `.bat` / `.ps1` / `.exe`。
 
-包内都附带《安装说明.txt》。
+两个包各自附一份《安装说明.txt》，写的是自己那套部署步骤（Windows 讲托盘，Linux 讲 systemd、
+特权端口 `setcap`、防火墙和升级顺序）。
 
 发版流程：
 
 1. 改 `package.json` 的 `version`
-2. `npm run release`（按目标机器情况选包，见上面「打一个发布包」）
+2. `npm run release`（两个包一起出）
 3. 提交并打标签：`git tag v0.1.3 && git push --tags`
-4. 把 `release/wms-0.1.3.zip` 传到 Gitee 的「发行版」里，或直接拷给要部署的机器
-
-目标机器上的安装步骤写在包内的《安装说明.txt》里，核心就三步：`npm install` → `npm run build` → `npm run setup`，然后双击 `start.bat`。
+4. 把 `release/wms-0.1.3-green.zip` 和 `release/wms-0.1.3-linux.tar.gz` 一起传到 Gitee 的「发行版」，
+   或直接拷给要部署的机器
 
 ---
 

@@ -1,15 +1,20 @@
 /**
- * 打包发布。
+ * 打包发布 —— 固定两个包：
  *
- * 三种模式：
- *   node scripts/package.mjs                 小包（约 1.5MB）：源码 + 已构建前端，目标机器自己 npm install
- *   node scripts/package.mjs --with-deps     含依赖（约 150MB）：目标机器可离线，但仍需装 Node
- *   node scripts/package.mjs --green         绿色版（约 80MB）：连 Node 运行时都带上，解压即用、零安装
+ *   node scripts/package.mjs              两个都打（发版就是这条）
+ *   node scripts/package.mjs --green      只打 Windows 绿色包（内置 Node 运行时，解压即用）
+ *   node scripts/package.mjs --linux      只打 Linux 服务器包（目标机器自己装了 Node）
  *
- * 绿色版额外做了三件事：
- *   1. 把当前跑着的 node.exe 复制进包里的 runtime\ 目录
- *   2. 精简 node_modules：删掉纯前端/开发用的包（antd、react、typescript、vite…），只留服务端运行需要的
- *   3. 内置一个已经建好表和管理员账号的空数据库，第一次打开就能登录，不需要任何命令
+ * 以前有三种模式（小包 / 含依赖 / 绿色版）。实际只会用到两个，而多出来那条路让
+ * "这次该发哪些文件"变成每次都要重新想一遍的问题，所以收成两个固定产物。
+ *
+ * 两个包共同的三件事：
+ *   1. 精简 node_modules：删掉纯前端和开发用的包（antd、react、typescript、vite、prisma CLI…），
+ *      只留服务端运行时 import 得到的东西
+ *   2. 内置一个已建好表和管理员账号的空数据库（SQLite 文件跨平台，两个包共用同一套建库代码）
+ *   3. **压缩完核对条目数 == 目录文件数** —— 漏文件不会报错，只会在实机上撞到"某个文件不存在"
+ *
+ * Windows 绿色包额外把当前正在跑的 node.exe 复制进 runtime\，做到零安装。
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -19,16 +24,17 @@ const ROOT = process.cwd();
 const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
 const VERSION = pkg.version;
 
-const GREEN = process.argv.includes('--green');
-const WITH_DEPS = process.argv.includes('--with-deps') || GREEN;
+const TARGETS = process.argv.includes('--green')
+  ? ['green']
+  : process.argv.includes('--linux')
+    ? ['linux']
+    : ['green', 'linux'];
 
 const RELEASE_DIR = path.join(ROOT, 'release');
-const SUFFIX = GREEN ? '-green' : '';
-const STAGE = path.join(RELEASE_DIR, `wms-${VERSION}${SUFFIX}`);
-const ZIP = path.join(RELEASE_DIR, `wms-${VERSION}${SUFFIX}.zip`);
+const mb = (bytes) => `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 
-/** 要打进包里的东西 */
-const INCLUDE = [
+/** 两个包都带的东西 */
+const SHARED_INCLUDE = [
   'src',
   'web',
   'prisma',
@@ -45,31 +51,105 @@ const INCLUDE = [
   'AGENTS.md',
   'DESIGN.md',
   'CHANGELOG.md',
-  'WMS-Tray.exe',
 ];
 
+/** 只属于 Windows 包的入口 */
+const WINDOWS_ONLY = ['WMS-Tray.exe'];
+
 const SKIP_INSIDE = new Set(['node_modules', '.git', 'data', 'backups', '.artifacts', 'release', '.env']);
+/** Linux 包里不放的扩展名 —— 留着只会让人以为能在服务器上跑 */
+const LINUX_SKIP_EXT = new Set(['.ps1', '.bat', '.cmd', '.cs', '.exe']);
 
 /**
- * 绿色版里可以删掉的包：全部是前端（已经打进 dist）或开发期工具，服务端运行时不 import。
+ * 可以删掉的包：全部是前端（已经打进 dist）或开发期工具，服务端运行时不 import。
  * 服务端实际只用到：fastify、@fastify/cookie、@fastify/static、@prisma/client、zod、selfsigned。
  */
-const GREEN_PRUNE = [
+const PRUNE = [
   'antd', '@ant-design', '@rc-component', 'effect', 'react', 'react-dom', 'react-router-dom', 'scheduler',
   '@tanstack', '@zxing', 'jsbarcode',
   'typescript', 'playwright-core', 'vite', '@vitejs', '@types', 'concurrently',
   'prisma', '@prisma/engines', '.cache',
 ];
 
-const mb = (bytes) => `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+/**
+ * tsx 靠 esbuild 的**平台原生二进制**转译 TS：它按当前系统去 `@esbuild/<os>-<arch>` 里找。
+ * 打包机是 Windows，node_modules 里就只有 `win32-x64` 那一个 —— 原样搬到 Linux 上，
+ * 服务在 import 阶段就崩（"The package @esbuild/linux-x64 could not be found"）。
+ *
+ * 直接从 registry 取那个包的 tarball 塞进发布目录，不装进本机的 node_modules：
+ * `npm install @esbuild/linux-x64` 会被 npm 的平台检查挡掉（EBADPLATFORM/notsup），
+ * 而 `--force` 装进开发用的依赖树里又是另一回事 —— 发布产物不该改动仓库环境。
+ */
+function addLinuxEsbuild(stage) {
+  const version = JSON.parse(
+    fs.readFileSync(path.join(ROOT, 'node_modules', 'esbuild', 'package.json'), 'utf8'),
+  ).version;
+  const dest = path.join(stage, 'node_modules', '@esbuild', 'linux-x64');
+  if (fs.existsSync(path.join(dest, 'bin', 'esbuild'))) return;
 
-function copyRecursive(src, dest) {
+  const tmp = path.join(RELEASE_DIR, '.tmp-esbuild');
+  fs.rmSync(tmp, { recursive: true, force: true });
+  fs.mkdirSync(tmp, { recursive: true });
+  console.log(`  取 Linux 版 esbuild 二进制：@esbuild/linux-x64@${version}…`);
+  let tgz = '';
+  try {
+    tgz = execSync(`npm pack --silent --pack-destination "${tmp}" @esbuild/linux-x64@${version}`, {
+      cwd: ROOT,
+      encoding: 'utf8',
+    })
+      .trim()
+      .split('\n')
+      .pop();
+  } catch (err) {
+    console.error(`✗ 取不到 @esbuild/linux-x64@${version}（打包机需要能访问 npm registry）`);
+    console.error(String(err?.stderr ?? err?.message ?? '').split('\n').slice(0, 4).join('\n'));
+    process.exit(1);
+  }
+  // 一律 cwd + 相对路径：GNU tar 在 Git Bash 下拿到 `D:\...` 这种绝对路径会失败
+  // （表现为 `Child returned status 128` / `Broken pipe`，看着像磁盘或 gzip 的问题）
+  execFileSync(gnuTar(), ['-xzf', path.basename(tgz), '-C', '.', '--strip-components=1'], {
+    cwd: tmp,
+    stdio: 'inherit',
+  });
+
+  // 下载到的可能是一个 404 网页 —— 按 ELF 魔数确认这真是 Linux 可执行文件
+  const bin = path.join(tmp, 'bin', 'esbuild');
+  const head = fs.readFileSync(bin).subarray(0, 4);
+  if (!(head[0] === 0x7f && head[1] === 0x45 && head[2] === 0x4c && head[3] === 0x46)) {
+    console.error('✗ 取到的 @esbuild/linux-x64/bin/esbuild 不是 ELF 可执行文件，不能进包');
+    process.exit(1);
+  }
+  fs.mkdirSync(path.join(dest, 'bin'), { recursive: true });
+  fs.copyFileSync(bin, path.join(dest, 'bin', 'esbuild'));
+  fs.copyFileSync(path.join(tmp, 'package.json'), path.join(dest, 'package.json'));
+  fs.rmSync(tmp, { recursive: true, force: true });
+}
+
+/** `tar` 必须是 GNU tar：Windows 自带的同名程序是 bsdtar，在这套依赖上会段错误并静默少文件。 */
+function gnuTar() {
+  let flavor = '';
+  try {
+    flavor = execFileSync('tar', ['--version'], { encoding: 'utf8' }).split('\n')[0];
+  } catch {
+    console.error('✗ 需要 tar 命令（Git Bash / WSL / Linux 自带），这台机器上没找到');
+    process.exit(1);
+  }
+  if (!/GNU tar/.test(flavor)) {
+    console.error(`✗ 这里的 tar 是 ${flavor || '未知版本'}，不是 GNU tar。`);
+    console.error('   bsdtar 打这套依赖会段错误、静默少文件 —— 请从 Git Bash 里跑打包。');
+    process.exit(1);
+  }
+  return 'tar';
+}
+
+function copyRecursive(src, dest, linux) {
   const stat = fs.statSync(src);
   if (stat.isDirectory()) {
     fs.mkdirSync(dest, { recursive: true });
     for (const name of fs.readdirSync(src)) {
       if (SKIP_INSIDE.has(name)) continue;
-      copyRecursive(path.join(src, name), path.join(dest, name));
+      if (linux && LINUX_SKIP_EXT.has(path.extname(name).toLowerCase())) continue;
+      copyRecursive(path.join(src, name), path.join(dest, name), linux);
     }
   } else {
     fs.mkdirSync(path.dirname(dest), { recursive: true });
@@ -85,6 +165,19 @@ function dirSize(dir) {
     else total += fs.statSync(p).size;
   }
   return total;
+}
+
+const countFiles = (dir) =>
+  fs.readdirSync(dir, { recursive: true, withFileTypes: true }).filter((d) => d.isFile()).length;
+
+/** 脚本里写 \r\n 的 shell 文件在 Linux 上会以 `bash\r: command not found` 收场 */
+function writeSh(file, lines) {
+  const text = lines.join('\n') + '\n';
+  if (text.includes('\r')) {
+    console.error(`✗ ${path.basename(file)} 里混进了 \\r，Linux 上跑不了`);
+    process.exit(1);
+  }
+  fs.writeFileSync(file, text, 'utf8');
 }
 
 // ---------------------------------------------------------------- 准备一个干净的数据库
@@ -105,57 +198,14 @@ function buildDatabase(targetFile) {
   fs.rmSync(tmp, { recursive: true, force: true });
 }
 
-// ---------------------------------------------------------------- 开始
-console.log(`\n打包 v${VERSION}${GREEN ? '（绿色版 · 零安装）' : WITH_DEPS ? '（含依赖）' : '（不含依赖）'}\n`);
-
-if (!fs.existsSync(path.join(ROOT, 'dist', 'web', 'index.html'))) {
-  console.error('dist/web 不存在，先跑 npm run build');
-  process.exit(1);
-}
-
-// 托盘 exe 是提交进仓库的编译产物，而 release 流程不含 build:tray（重编需要 .NET csc，
-// 不是每台机器都有）。源码改了忘了重编，发布包里就还是一个旧 exe —— 至少当场喊一声。
-const trayCs = path.join(ROOT, 'scripts', 'WMS-Tray.cs');
-const trayExe = path.join(ROOT, 'WMS-Tray.exe');
-if (fs.existsSync(trayCs) && fs.existsSync(trayExe) && fs.statSync(trayCs).mtimeMs > fs.statSync(trayExe).mtimeMs) {
-  console.warn('⚠️  scripts/WMS-Tray.cs 比 WMS-Tray.exe 新：发布包里的托盘是旧编译产物，请跑 npm run build:tray');
-}
-
-// 绿色版会删掉 @prisma/engines，运行时靠 node_modules/.prisma/client 里已生成的产物
-// （含 query_engine-windows.dll.node）。没跑过 prisma generate 的机器上打包，
-// 得到的是一个"双击即崩"的绿色包，而现场根本看不出原因。
-if (GREEN && !fs.existsSync(path.join(ROOT, 'node_modules', '.prisma', 'client', 'index.js'))) {
-  console.error('node_modules/.prisma/client 不存在：先跑 npx prisma generate 再打绿色包');
-  process.exit(1);
-}
-
-fs.rmSync(STAGE, { recursive: true, force: true });
-if (fs.existsSync(ZIP)) fs.rmSync(ZIP, { force: true });
-fs.mkdirSync(STAGE, { recursive: true });
-
-for (const item of INCLUDE) {
-  const src = path.join(ROOT, item);
-  if (!fs.existsSync(src)) {
-    console.warn(`  跳过（不存在）：${item}`);
-    continue;
-  }
-  copyRecursive(src, path.join(STAGE, item));
-}
-
-// ---------------------------------------------------------------- 绿色版：Node 运行时 + 精简依赖 + 内置数据库
-if (GREEN) {
-  // 1. Node 运行时（直接用当前跑着的这个 node.exe，版本肯定对）
-  const runtimeDir = path.join(STAGE, 'runtime');
-  fs.mkdirSync(runtimeDir, { recursive: true });
-  fs.copyFileSync(process.execPath, path.join(runtimeDir, 'node.exe'));
-  console.log(`  已内置 Node ${process.version}`);
-
-  // 2. 依赖
+// ---------------------------------------------------------------- 依赖
+function copyNodeModules(dest, keepEsbuildPlatform) {
   console.log('  复制依赖（约 1 分钟）…');
   try {
+    // robocopy 比 fs 递归快一个数量级（打包机是 Windows；Linux 包也是在这台机器上产的）
     execFileSync(
       'robocopy',
-      [path.join(ROOT, 'node_modules'), path.join(STAGE, 'node_modules'), '/E', '/MT:8', '/NFL', '/NDL', '/NJH', '/NJS', '/NC', '/NS', '/NP'],
+      [path.join(ROOT, 'node_modules'), dest, '/E', '/MT:8', '/NFL', '/NDL', '/NJH', '/NJS', '/NC', '/NS', '/NP'],
       { stdio: 'ignore' },
     );
   } catch (err) {
@@ -163,33 +213,54 @@ if (GREEN) {
     if ((err.status ?? 99) > 7) throw err;
   }
   console.log('  精简依赖（删掉纯前端和开发用的包）…');
-  for (const name of GREEN_PRUNE) {
-    for (const target of [path.join(STAGE, 'node_modules', name)]) {
-      if (fs.existsSync(target)) fs.rmSync(target, { recursive: true, force: true });
-    }
+  for (const name of PRUNE) {
+    const p = path.join(dest, name);
+    if (fs.existsSync(p)) fs.rmSync(p, { recursive: true, force: true });
   }
   // 手工裁剪清单最容易出的问题不是"多删"，而是"删不掉还没人知道"：
   // 依赖改名、装成传递依赖、或拼错一个字母，那一项就静默地留在包里，
-  // 绿色包一点点变胖而没人察觉。所以裁剪后要回头核对每一项确实处理过了。
-  const notFound = GREEN_PRUNE.filter((n) => !fs.existsSync(path.join(ROOT, 'node_modules', n)));
+  // 包一点点变胖而没人察觉。所以裁剪后要回头核对每一项确实处理过了。
+  const notFound = PRUNE.filter((n) => !fs.existsSync(path.join(ROOT, 'node_modules', n)));
   if (notFound.length) {
-    console.warn(`⚠️  GREEN_PRUNE 里这些包在本机 node_modules 找不到，等于没被裁剪：${notFound.join('、')}`);
+    console.warn(`⚠️  PRUNE 里这些包在本机 node_modules 找不到，等于没被裁剪：${notFound.join('、')}`);
     console.warn('   依赖改名或换包时请同步这份清单（它不会自动跟着 package.json 变）。');
   }
-  for (const entry of fs.readdirSync(path.join(STAGE, 'node_modules'))) {
-    if (entry.startsWith('rc-')) fs.rmSync(path.join(STAGE, 'node_modules', entry), { recursive: true, force: true });
+  for (const entry of fs.readdirSync(dest)) {
+    if (entry.startsWith('rc-')) fs.rmSync(path.join(dest, entry), { recursive: true, force: true });
   }
+  // 另一个平台的原生文件在这个包里是死重量（esbuild 按平台目录分，Prisma 引擎按文件名后缀分）。
+  // Prisma 那份是 `binaryTargets` 加了 Linux 目标之后才出现的：不删，Windows 包就白胖 17MB。
+  const esbuildDir = path.join(dest, '@esbuild');
+  if (fs.existsSync(esbuildDir)) {
+    for (const name of fs.readdirSync(esbuildDir)) {
+      if (name !== keepEsbuildPlatform) fs.rmSync(path.join(esbuildDir, name), { recursive: true, force: true });
+    }
+  }
+  const clientDir = path.join(dest, '.prisma', 'client');
+  if (fs.existsSync(clientDir)) {
+    const foreign = keepEsbuildPlatform === 'linux-x64' ? /query_engine-.*\.dll\.node$/ : /^libquery_engine-.*\.so\.node$/;
+    for (const f of fs.readdirSync(clientDir)) {
+      // `*.dll.node.tmp12345` 是 generate 时目标被运行中的服务占住、改名失败留下的半成品。
+      // 它不影响运行，但实测在仓库里堆了 6 个 = 126MB，会跟着 robocopy 原样进每一个发布包。
+      if (foreign.test(f) || /\.tmp\d+$/.test(f)) fs.rmSync(path.join(clientDir, f), { force: true });
+    }
+  }
+}
 
-  // 3. 内置数据库（建好表 + 管理员账号，业务数据为空）
-  buildDatabase(path.join(STAGE, 'data', 'wms.db'));
-  fs.copyFileSync(path.join(STAGE, 'data', 'wms.db'), path.join(STAGE, 'data', 'wms-template.db'));
+// ---------------------------------------------------------------- Windows 绿色包
+function buildWindows(stage) {
+  // Node 运行时：直接用当前跑着的这个 node.exe，版本肯定对
+  const runtimeDir = path.join(stage, 'runtime');
+  fs.mkdirSync(runtimeDir, { recursive: true });
+  fs.copyFileSync(process.execPath, path.join(runtimeDir, 'node.exe'));
+  console.log(`  已内置 Node ${process.version}`);
 
-  // 4. 启动脚本统一用仓库里那份（内部会自动找 runtime\node.exe）。
-  //    .bat 只保留 ASCII 三行，中文提示由 scripts/start-console.mjs 打 ——
-  //    cmd.exe 读 .bat 用的是当前代码页，写中文会被拆错。
+  // 启动脚本统一用仓库里那份（内部会自动找 runtime\node.exe）。
+  // .bat 只保留 ASCII 三行，中文提示由 scripts/start-console.mjs 打 ——
+  // cmd.exe 读 .bat 用的是当前代码页，写中文会被拆错。
 
   fs.writeFileSync(
-    path.join(STAGE, '重置数据.bat'),
+    path.join(stage, '重置数据.bat'),
     [
       '@echo off',
       'chcp 65001 >nul',
@@ -224,7 +295,7 @@ if (GREEN) {
   // 结构同步：绿色包把 Prisma CLI 剪掉了，`db push` 在这种部署里根本跑不了，
   // 而"发版后旧库少一列"恰恰是它最容易撞上的问题。给用户一个双击就能做的加法。
   fs.writeFileSync(
-    path.join(STAGE, '更新数据库结构.bat'),
+    path.join(stage, '更新数据库结构.bat'),
     [
       '@echo off',
       'chcp 65001 >nul',
@@ -251,9 +322,98 @@ if (GREEN) {
   );
 }
 
+// ---------------------------------------------------------------- Linux 服务器包
+function buildLinux(stage) {
+  addLinuxEsbuild(stage);
+  // Prisma 默认只带"打包这台机器"的查询引擎。少了 Linux 那一个，包解到服务器上
+  // 是 PrismaClient 连不上库，而且错只在现场出 —— 所以在这里当场拦住。
+  const engines = fs.readdirSync(path.join(stage, 'node_modules', '.prisma', 'client')).filter((f) => /libquery_engine-.*\.so\.node$/.test(f));
+  if (!engines.length) {
+    console.error('✗ 包里没有 Linux 的 Prisma 查询引擎，Linux 上跑不起来。');
+    console.error('   请在 prisma/schema.prisma 的 generator.client.binaryTargets 里加上目标（见该处注释），');
+    console.error('   再跑 npm run prisma -- generate（跑之前先停服务，否则替换引擎会 EPERM）。');
+    process.exit(1);
+  }
+  if (!fs.existsSync(path.join(stage, 'node_modules', '@esbuild', 'linux-x64', 'bin', 'esbuild'))) {
+    console.error('✗ 包里没有 Linux 版 esbuild 二进制，tsx 在 Linux 上会在 import 阶段就崩。');
+    process.exit(1);
+  }
+  console.log(`  Linux 查询引擎：${engines.join('、')}；esbuild：@esbuild/linux-x64`);
+
+  // tar 是从 Windows 打的，条目不带可执行位；esbuild 是被 execFile 起来的，必须要 +x。
+  // （Prisma 引擎是 dlopen 进来的，只要求可读，所以不用管。）
+  const chmodEsbuild = 'chmod +x node_modules/@esbuild/*/bin/esbuild 2>/dev/null || true';
+
+  writeSh(path.join(stage, 'start.sh'), [
+    '#!/bin/sh',
+    '# 笔记本仓库管理系统 —— 前台启动（Ctrl+C 停止）。常驻后台请装 wms.service，见 安装说明.txt',
+    'cd "$(dirname "$0")" || exit 1',
+    chmodEsbuild,
+    'exec node --import tsx src/server/index.ts',
+  ]);
+
+  writeSh(path.join(stage, 'wms.service'), [
+    '[Unit]',
+    'Description=WMS laptop warehouse management system',
+    'After=network-online.target',
+    '',
+    '[Service]',
+    'Type=simple',
+    '# 装到别处的话，改这两处路径',
+    'WorkingDirectory=/opt/wms',
+    'ExecStart=/bin/sh /opt/wms/start.sh',
+    'Restart=always',
+    'RestartSec=3',
+    'Environment=NODE_ENV=production',
+    '',
+    '# 默认端口 80/443 是特权端口。要么用普通端口（在目录里建 .env 写 PORT=8080 HTTPS_PORT=8443），',
+    '# 要么给 node 授权绑低端口：',
+    '#   sudo setcap cap_net_bind_service=+ep $(readlink -f $(command -v node))',
+    '',
+    '[Install]',
+    'WantedBy=multi-user.target',
+  ]);
+
+  writeSh(path.join(stage, '更新数据库结构.sh'), [
+    '#!/bin/sh',
+    '# 把数据库结构补齐到当前程序版本（只加列，不修改也不删除任何数据）。',
+    '# 只在启动时看到「数据库结构落后于代码」的提示时才需要跑。',
+    'cd "$(dirname "$0")" || exit 1',
+    'printf "确定要继续吗？输入 y 回车："',
+    'read ok',
+    '[ "$ok" = "y" ] || { echo "已取消。"; exit 0; }',
+    'echo "正在停止服务…"',
+    'curl -s -m 3 -X POST http://127.0.0.1/api/system/shutdown >/dev/null 2>&1 || true',
+    'sleep 5',
+    chmodEsbuild,
+    'node --import tsx scripts/sync-schema.mjs --yes',
+    'echo "完成后重新 systemctl start wms（或 sh start.sh）。"',
+  ]);
+
+  writeSh(path.join(stage, '重置数据.sh'), [
+    '#!/bin/sh',
+    '# 把数据库恢复成刚装好的样子（账号 admin/123456，业务数据清空）。',
+    'cd "$(dirname "$0")" || exit 1',
+    'printf "确定要继续吗？输入 y 回车："',
+    'read ok',
+    '[ "$ok" = "y" ] || { echo "已取消。"; exit 0; }',
+    'echo "正在停止服务…"',
+    'curl -s -m 3 -X POST http://127.0.0.1/api/system/shutdown >/dev/null 2>&1 || true',
+    'sleep 5',
+    'if ! mv data/wms.db data/wms.db.bak 2>/dev/null; then',
+    '  echo "数据库文件搬不动，说明服务没停下来。请先 systemctl stop wms，再重新运行本脚本。"',
+    '  exit 1',
+    'fi',
+    'cp data/wms-template.db data/wms.db',
+    'rm -f data/wms.db-wal data/wms.db-shm',
+    'echo "已重置。原数据库另存为 data/wms.db.bak"',
+  ]);
+}
+
 // ---------------------------------------------------------------- 安装说明
-const readme = GREEN
-  ? `笔记本电脑仓库管理系统 v${VERSION} —— 绿色版（零安装）
+function notes(target) {
+  if (target === 'green') {
+    return `笔记本电脑仓库管理系统 v${VERSION} —— 绿色版（零安装）
 ${'='.repeat(46)}
 
 这个版本**不用装任何东西**：Node 运行时、依赖、数据库都在包里。
@@ -291,6 +451,8 @@ ${'='.repeat(46)}
   菜单项会随服务状态自动变灰/可点：在跑时"启动"变灰，停了时"停止/重启/备份"变灰。
   启停、备份完成都有气泡提示。这个 exe 是"窗口子系统"程序，Windows 不给它分配控制台，
   所以从机制上不会出现黑框。
+  开机自动拉起如果一次没成功（登录那一阵机器忙），托盘每 3 秒自己再试一次、最多 12 次，
+  原因会写在 logs\\server.log 的 [tray] 行里。
 
 【四、开机自动启动】
   在服务器右下角的托盘图标上右键 → 勾选「开机自动启动」，不需要管理员权限。
@@ -300,6 +462,7 @@ ${'='.repeat(46)}
 【五、备份】
   「系统设置」里默认已开启自动备份（每天一次，保留 30 份），备份在 backups\\ 目录。
   恢复：停服务 → 把备份文件复制成 data\\wms.db（删掉 data\\wms.db-wal 和 wms.db-shm）→ 启动。
+  网页「系统设置 → 数据备份」也能直接恢复（需要管理员账号 + 管理员密码）。
 
 【六、想恢复成刚装好的样子】
   双击 重置数据.bat（会把当前数据库另存为 data\\wms.db.bak，再套用模板）。
@@ -319,119 +482,218 @@ ${'='.repeat(46)}
   - 想改端口：新建 .env 文件，写一行 PORT=8080（参考 .env.example）
 
 版本：v${VERSION}
-`
-  : `笔记本电脑仓库管理系统  v${VERSION}
-${'='.repeat(40)}
+`;
+  }
+  return `笔记本电脑仓库管理系统 v${VERSION} —— Linux 服务器版
+${'='.repeat(46)}
 
-【一、准备】
-  需要 Node.js 20.11 或更高版本（推荐 22 / 24）。
-  检查：命令行执行 node -v
-  没有的话去 https://nodejs.org 下载 LTS 版安装。
+这个包**不带 Node**，服务器上得自己装（面向已经有 Node 环境的机器）。
+数据库、依赖、构建好的网页都在包里，解包即可跑，不需要 npm install。
 
-${WITH_DEPS ? '  本包已包含 node_modules，可以离线运行。\n' : '  本包不含 node_modules，第一次启动前需要联网装一次依赖。\n'}
+【一、要求】
+  Node.js 20.12 或更高（package.json 的 engines 就是这个要求；低于 20.12 读不了 .env）。推荐 22 / 24。
+  检查：node -v
+  发行版：glibc + OpenSSL 3 —— Ubuntu 22.04/24.04、Debian 12、RHEL/Rocky 9。
+  Alpine(musl) 或 CentOS 7 这类要改 prisma/schema.prisma 的 binaryTargets（见该处注释）再重新打包。
+  包内已带 Linux 版 Prisma 查询引擎与 esbuild 二进制，跑起来不需要联网。
 
 【二、安装】
-  把整个文件夹放到比如 D:\\WMS，然后在文件夹里打开命令行：
+  sudo mkdir -p /opt/wms
+  sudo tar -xzf wms-${VERSION}-linux.tar.gz -C /opt/wms --strip-components=1
+  cd /opt/wms
+  sh start.sh                      ← 先这么跑一次，确认界面能打开、能登录 admin / 123456
 
-${WITH_DEPS ? '    npm run setup' : '    npm install\n    npm run build\n    npm run setup'}
+  脚本不需要 chmod（都是 sh xxx.sh 方式调用）。默认端口 80/443 是特权端口，两种办法：
+    · 用普通端口：新建 .env 写 PORT=8080 与 HTTPS_PORT=8443
+    · 或者给 node 授权：sudo setcap cap_net_bind_service=+ep $(readlink -f $(command -v node))
+  用非 root 跑的话（在 wms.service 里加 User=wms），要保证 data/ 与 backups/ 对那个用户可写：
+    sudo mkdir -p data backups && sudo chown -R wms:wms data backups
 
-  npm run setup 会建数据库、建管理员账号（admin / 123456）。
+【三、开机常驻（systemd）】
+  sudo cp wms.service /etc/systemd/system/wms.service
+  # 装的路径不是 /opt/wms 的话，改 wms.service 里的 WorkingDirectory 和 ExecStart
+  sudo systemctl daemon-reload
+  sudo systemctl enable --now wms
+  systemctl status wms
+  journalctl -u wms -f              ← 运行日志走 journald
+                                    （logs/server.log 是 Windows 托盘那条路的产物，systemd 下不会有）
 
-  如果复制的是 .env.example，先复制成 .env（默认配置就能用，不用改）。
-
-【三、启动】
-  双击 start.bat
-  窗口里会显示访问地址，例如：
-    本机访问   http://localhost
-    局域网访问 http://192.168.x.x
-  手机扫码头：https://192.168.x.x（首次提示证书不受信任，点「继续访问」）
-
-  浏览器打开上面的地址即可，登录 admin / 123456，登录后马上改密码。
-
-  不想看到黑窗口：双击 WMS-Tray.exe，右下角出现托盘图标，右键即可管理服务、备份、开机自启。
-  日志在 logs\server.log。
+  停止：sudo systemctl stop wms     ← 会走优雅关闭，数据先落盘
+  重启：sudo systemctl restart wms
 
 【四、让局域网其它电脑/手机能访问】
-  用管理员 PowerShell 运行：scripts\\open-firewall.ps1
-  （会放行 80 和 443 端口）
+  开放端口（按发行版选一种）：
+    sudo ufw allow 80/tcp   && sudo ufw allow 443/tcp
+    sudo firewall-cmd --permanent --add-service=http --add-service=https && sudo firewall-cmd --reload
+  启动横幅里会直接打印本机与局域网地址；网页「系统设置 → 系统状态」也显示同一份地址。
 
-【五、日常运维】
-  - 开机自启：托盘图标右键 → 勾选「开机自动启动」（网页里只显示状态）
-  - 自动备份：网页「系统设置」里默认已开启（每天一次，保留 30 份）
-  - 备份文件在 backups\\ 目录，可以下载或复制到别的盘
-  - 恢复：停服务 → 把备份文件复制成 data\\wms.db（删掉 wms.db-wal / wms.db-shm）→ 启动
+【五、备份与恢复】
+  「系统设置」里默认已开启自动备份（每天一次，保留 30 份），文件在 backups/。
+  网页上可以直接从备份恢复（需要管理员账号 + 管理员密码，恢复后会重启服务）。
+  systemd 下这一步的重启由 systemd 负责（服务自己退出，Restart=always 把它带回来），
+  不会再另起一个进程抢同一个端口。
+  手工恢复：systemctl stop wms → 把备份复制成 data/wms.db → 删掉 data/wms.db-wal 与 wms.db-shm
+            → systemctl start wms
+  想让自动备份目录挂到别的盘：改 backups/ 或用 .env 指定（见 README「数据备份」）。
 
 【六、升级】
-  1. 先备份（系统设置里点「立即备份」）
-  2. 停掉服务，保留 data\\ 和 backups\\ 两个目录
-  3. 用新版本的其它文件覆盖（别覆盖 data 和 backups）
-  4. npm install（如果依赖有变化）→ npm run build
-  5. **更新数据库结构**：npm run db:migrate
-     - 第一次用迁移的老库先跑一次 npm run db:baseline（只补迁移历史，不动业务数据）
-     - 绿色包没有命令行环境：双击「更新数据库结构.bat」（只加新列；改名/改类型会拒绝并说明原因）
-     - 漏了这一步的典型症状：启动时提示"数据库结构落后于代码"，或第一次写入报 no such column
-  6. 启动服务
+  1. 先在网页「系统设置 → 数据备份」点一次「立即备份」
+  2. sudo systemctl stop wms
+  3. 解压新版本覆盖，**不要覆盖 data/ 和 backups/**
+  4. sh 更新数据库结构.sh   ← 只加新列。改名/改类型它会拒绝并说明原因：那种迁移要在开发机的仓库里
+     跑 npm run db:migrate（本包按精简依赖打包，不含 Prisma CLI）
+  5. sudo systemctl start wms
 
-【七、端口改了】
-  改 .env 里的 PORT（默认 80）。改完记得防火墙也要放行对应端口。
+【七、想恢复成刚装好的样子】
+  sh 重置数据.sh（当前数据库另存为 data/wms.db.bak，再套用空库模板）
+
+【八、这个包里有什么】
+  src/ prisma/ scripts/   服务端源码与脚本（前端已经构建进 dist/web）
+  dist/web/               网页
+  node_modules/           运行依赖（已删掉前端与开发用的包）
+  data/wms.db             数据库（已建好表和管理员账号）
+  data/wms-template.db    空库模板，重置时用
+  start.sh                前台启动
+  wms.service             systemd 服务单元（开机常驻、崩溃自动重启）
+  更新数据库结构.sh        只补新列
+  重置数据.sh             恢复成刚装好的状态
+
+【九、注意】
+  - 不要放在网盘/NFS 弱一致性挂载上（SQLite 的 WAL 需要正常的文件锁）
+  - 同一份 data/wms.db 只能被一个进程打开（会锁库）
+  - 网页「系统状态」里的「开机自动启动」在 Linux 上不适用 —— 那是 Windows 启动项，
+    Linux 用上面的 systemd
 
 版本：v${VERSION}
 `;
-fs.writeFileSync(path.join(STAGE, '安装说明.txt'), readme, 'utf8');
-
-// 源码版/含依赖版：附 start.bat 供命令行启动（这类包本来就是给会用命令行的人）。
-// 绿色版：只留 WMS-Tray.exe 一个入口，不放任何启动脚本 —— 一切交给托盘。
-if (!GREEN) {
-  fs.copyFileSync(path.join(ROOT, 'start.bat'), path.join(STAGE, 'start.bat'));
 }
 
-// ---------------------------------------------------------------- 压缩
-console.log('  压缩中（绿色版比较慢，请稍等）…');
-const stageSize = dirSize(STAGE);
-// 不用 `Compress-Archive`：它把条目名写成**反斜杠**，而 zip 规范（APPNOTE 4.6）要求正斜杠。
-// 资源管理器和 7-Zip 认反斜杠，换别的解压器（unzip、Python zipfile、Mac 归档工具）解出来
-// 就是一堆乱码文件名 —— 现象是"这个包坏了"，而打包这台机器上验过一切正常，最难联想到原因。
-// 这里直接走 .NET 的 ZipArchive，条目名自己拼（正斜杠）。
-// 试过系统自带的 bsdtar：在这套 node_modules 上会段错误（0xC0000005），产物少了 300 个文件还看着像成功。
-const stageFiles = fs.readdirSync(STAGE, { recursive: true, withFileTypes: true }).filter((d) => d.isFile()).length;
-const zipPs = [
-  `$ErrorActionPreference='Stop'`,
-  'Add-Type -AssemblyName System.IO.Compression; Add-Type -AssemblyName System.IO.Compression.FileSystem',
-  `$root=(Resolve-Path -LiteralPath '${STAGE}').Path.TrimEnd('\\')`,
-  // 条目要带顶层目录名：Compress-Archive 原来就是这么排的，解压出来是一个文件夹而不是散一地的文件
-  `$pre=(Split-Path -Leaf $root)+'/'`,
-  `$dst='${ZIP}'`,
-  'if (Test-Path -LiteralPath $dst) { Remove-Item -LiteralPath $dst -Force }',
-  '$fs=[IO.File]::Open($dst,[IO.FileMode]::Create)',
-  'try {',
-  '  $arc=New-Object IO.Compression.ZipArchive($fs,[IO.Compression.ZipArchiveMode]::Create)',
-  '  try {',
-  '    $n=0',
-  "    foreach ($f in [IO.Directory]::GetFiles($root,'*',[IO.SearchOption]::AllDirectories)) {",
-  "      $rel=$pre+$f.Substring($root.Length+1).Replace('\\','/')",
-  '      [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($arc,$f,$rel,[IO.Compression.CompressionLevel]::Optimal) | Out-Null',
-  '      $n++',
-  '    }',
-  "    Write-Output \"entries=$n\"",
-  '  } finally { $arc.Dispose() }',
-  '} finally { $fs.Dispose() }',
-].join('; ');
-const zipOut = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', zipPs], {
-  encoding: 'utf8',
-});
-// 条目数必须和目录里的文件数一致：漏文件不会报错，只会让人在实机上撞到"某个文件不存在"
-const packed = Number((String(zipOut).match(/entries=(\d+)/) ?? [])[1] ?? -1);
-if (packed !== stageFiles) {
-  console.error(`✗ 压缩条目数 ${packed} ≠ 目录文件数 ${stageFiles}，这个包不能用`);
+// ---------------------------------------------------------------- 主流程
+console.log(`\n打包 v${VERSION}：${TARGETS.map((t) => (t === 'green' ? 'Windows 绿色包' : 'Linux 服务器包')).join(' + ')}\n`);
+
+if (!fs.existsSync(path.join(ROOT, 'dist', 'web', 'index.html'))) {
+  console.error('dist/web 不存在，先跑 npm run build');
   process.exit(1);
 }
-console.log(`  ✓ ${packed} 个文件全部入包（条目名用正斜杠）`);
 
-const zipSize = fs.statSync(ZIP).size;
+// 托盘 exe 是提交进仓库的编译产物，而 release 流程不含 build:tray（重编需要 .NET csc，
+// 不是每台机器都有）。源码改了忘了重编，发布包里就还是一个旧 exe —— 至少当场喊一声。
+const trayCs = path.join(ROOT, 'scripts', 'WMS-Tray.cs');
+const trayExe = path.join(ROOT, 'WMS-Tray.exe');
+if (fs.existsSync(trayCs) && fs.existsSync(trayExe) && fs.statSync(trayCs).mtimeMs > fs.statSync(trayExe).mtimeMs) {
+  console.warn('⚠️  scripts/WMS-Tray.cs 比 WMS-Tray.exe 新：发布包里的托盘是旧编译产物，请跑 npm run build:tray');
+}
+
+// 两个包都靠 node_modules/.prisma/client 里已生成的产物运行（prisma CLI 会被剪掉）。
+// 没跑过 prisma generate 的机器上打包，得到的是一个"一打开就崩"的包，而现场看不出原因。
+if (!fs.existsSync(path.join(ROOT, 'node_modules', '.prisma', 'client', 'index.js'))) {
+  console.error('node_modules/.prisma/client 不存在：先跑 npx prisma generate 再打包');
+  process.exit(1);
+}
+
+fs.mkdirSync(RELEASE_DIR, { recursive: true });
+const built = [];
+
+for (const target of TARGETS) {
+  const linux = target === 'linux';
+  const stage = path.join(RELEASE_DIR, `wms-${VERSION}-${target}`);
+  const archive = path.join(RELEASE_DIR, `wms-${VERSION}-${target}${linux ? '.tar.gz' : '.zip'}`);
+  console.log(`\n—— ${linux ? 'Linux 服务器包' : 'Windows 绿色包'} ——`);
+
+  fs.rmSync(stage, { recursive: true, force: true });
+  if (fs.existsSync(archive)) fs.rmSync(archive, { force: true });
+  fs.mkdirSync(stage, { recursive: true });
+
+  for (const item of [...SHARED_INCLUDE, ...(linux ? [] : WINDOWS_ONLY)]) {
+    const src = path.join(ROOT, item);
+    if (!fs.existsSync(src)) {
+      console.warn(`  跳过（不存在）：${item}`);
+      continue;
+    }
+    copyRecursive(src, path.join(stage, item), linux);
+  }
+
+  copyNodeModules(path.join(stage, 'node_modules'), linux ? 'linux-x64' : 'win32-x64');
+  buildDatabase(path.join(stage, 'data', 'wms.db'));
+  fs.copyFileSync(path.join(stage, 'data', 'wms.db'), path.join(stage, 'data', 'wms-template.db'));
+
+  if (linux) buildLinux(stage);
+  else buildWindows(stage);
+
+  fs.writeFileSync(path.join(stage, '安装说明.txt'), notes(target), 'utf8');
+
+  // 压缩之前先按"部署目标"把包问一遍：裁剪清单删错东西不会在任何地方报错，
+  // 只会在服务器上表现为"服务起不来"
+  execFileSync(process.execPath, [path.join(ROOT, 'scripts', 'package-check.mjs'), stage, target], {
+    stdio: 'inherit',
+  });
+
+  // ------------------------------------------------------------ 压缩
+  // 打包机制两个包共用一套断言：条目数必须等于目录里的文件数。
+  // 试过系统自带的 bsdtar：在这套 node_modules 上会段错误（0xC0000005），
+  // 产物少 300~1500 个文件却仍然"看着像成功" —— 这类静默少文件比直接报错危险得多。
+  const stageFiles = countFiles(stage);
+  console.log('  压缩中…');
+  let packed = -1;
+  if (linux) {
+    const tar = gnuTar();
+    // 全部用相对路径 + cwd：GNU tar 在 Git Bash 下拿到 `D:\...` 这种绝对路径会写失败
+    // （表现为 `Cannot write: Broken pipe`，看着像磁盘问题，其实是路径形式）
+    execFileSync(tar, ['--format', 'gnu', '-czf', path.basename(archive), '-C', '.', path.basename(stage)], {
+      cwd: RELEASE_DIR,
+      stdio: 'inherit',
+    });
+    packed = Number(
+      execFileSync(tar, ['-tzf', path.basename(archive)], {
+        cwd: RELEASE_DIR,
+        encoding: 'utf8',
+        maxBuffer: 64 * 1024 * 1024,
+      })
+        .split('\n').filter((l) => l && !l.endsWith('/')).length,
+    );
+  } else {
+    // 不用 `Compress-Archive`：它把条目名写成**反斜杠**，而 zip 规范（APPNOTE 4.6）要求正斜杠。
+    // 资源管理器和 7-Zip 认反斜杠，换别的解压器（unzip、Python zipfile、Mac 归档工具）解出来
+    // 就是一堆乱码文件名 —— 现象是"这个包坏了"，而打包这台机器上验过一切正常，最难联想到原因。
+    const zipPs = [
+      `$ErrorActionPreference='Stop'`,
+      'Add-Type -AssemblyName System.IO.Compression; Add-Type -AssemblyName System.IO.Compression.FileSystem',
+      `$root=(Resolve-Path -LiteralPath '${stage}').Path.TrimEnd('\\')`,
+      `$pre=(Split-Path -Leaf $root)+'/'`,
+      `$dst='${archive}'`,
+      'if (Test-Path -LiteralPath $dst) { Remove-Item -LiteralPath $dst -Force }',
+      '$fs=[IO.File]::Open($dst,[IO.FileMode]::Create)',
+      'try {',
+      '  $arc=New-Object IO.Compression.ZipArchive($fs,[IO.Compression.ZipArchiveMode]::Create)',
+      '  try {',
+      '    $n=0',
+      "    foreach ($f in [IO.Directory]::GetFiles($root,'*',[IO.SearchOption]::AllDirectories)) {",
+      "      $rel=$pre+$f.Substring($root.Length+1).Replace('\\','/')",
+      '      [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($arc,$f,$rel,[IO.Compression.CompressionLevel]::Optimal) | Out-Null',
+      '      $n++',
+      '    }',
+      '    Write-Output "entries=$n"',
+      '  } finally { $arc.Dispose() }',
+      '} finally { $fs.Dispose() }',
+    ].join('; ');
+    const zipOut = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', zipPs], {
+      encoding: 'utf8',
+    });
+    packed = Number((String(zipOut).match(/entries=(\d+)/) ?? [])[1] ?? -1);
+  }
+  if (packed !== stageFiles) {
+    console.error(`✗ 压缩条目数 ${packed} ≠ 目录文件数 ${stageFiles}，这个包不能用`);
+    process.exit(1);
+  }
+
+  built.push({ name: path.basename(archive), dir: mb(dirSize(stage)), file: mb(fs.statSync(archive).size), files: stageFiles });
+  console.log(`  ✓ ${packed} 个文件全部入包`);
+}
+
 console.log('');
-console.log(`  目录   ${path.relative(ROOT, STAGE)}  （${mb(stageSize)}）`);
-console.log(`  压缩包 ${path.relative(ROOT, ZIP)}  （${mb(zipSize)}）`);
+for (const b of built) {
+  console.log(`  ${b.name}  解压后 ${b.dir} → 压缩包 ${b.file}（${b.files} 个文件）`);
+}
 console.log('');
-console.log(`  含：${INCLUDE.join('、')}${WITH_DEPS ? '、node_modules' : ''}${GREEN ? '、runtime/node.exe、data/wms.db' : ''}`);
-console.log(`  不含：data、backups、.env${WITH_DEPS ? '' : '、node_modules'}`);
+console.log('  两个包都不含：data（除初始库）、backups、.env、node_modules 里的前端与开发依赖');
 console.log('');

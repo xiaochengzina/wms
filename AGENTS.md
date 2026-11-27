@@ -130,7 +130,13 @@ npm run test:mobile    # 390×844 逐页查横向溢出（覆盖全部 15 页）
 ## 五、发布与版本
 
 - 版本号只在 `package.json` 的 `version` 写一次；服务端运行时读它，前端通过 `/api/health` 拿。**不要在第二处写死版本号。**
-- 发版：改 `version` → `npm run release`（`--green` 出绿色版）→ 提交并打 tag → 把包传到 Gitee 发行版。
+- 发版固定**两个包**：`npm run release` 一次出 `release/wms-<版本>-green.zip`（Windows，零安装）
+  和 `release/wms-<版本>-linux.tar.gz`（Linux 服务器，机器自己装 Node）。只想打一个用 `--green` / `--linux`。
+  **别再恢复成"小包 / 含依赖 / 绿色版"三种模式** —— 多一条路只是让"这次发哪些文件"每次都要重新想一遍。
+- 发版：改 `version` → `npm run release` → 提交并打 tag → 两个包一起传到 Gitee 发行版。
+- 打包机需要：Git Bash 的 GNU tar（打 tar.gz；Windows 自带的 bsdtar 会段错误并静默少文件）、
+  能访问 npm registry（Linux 包要取 `@esbuild/linux-x64`）、以及跑过 `npx prisma generate`
+  （`schema.prisma` 的 `binaryTargets` 里要有 Linux 目标，否则服务器上 PrismaClient 连不上库）。
 - **打 tag 和发版是单独的决定**，不要和日常代码提交混在一起做。
 
 ## 六、明确不处理的项（决定，不是遗漏）

@@ -122,7 +122,7 @@ export async function getAutostartStatus(): Promise<AutostartStatus> {
       supported: false,
       enabled: false,
       taskName: AUTOSTART_FILENAME,
-      detail: '当前系统不是 Windows。Linux 上请用 systemd 配置开机启动。',
+      detail: '当前系统不是 Windows，这个开关不适用。Linux 请用 systemd 配置常驻（Linux 发布包里带了 wms.service）。',
     };
   }
 

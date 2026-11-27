@@ -35,6 +35,13 @@
 
 generator client {
   provider = "prisma-client-js"
+  // debian-openssl-3.0.x：Linux 服务器包要能在内网/离线机器上直接跑起来。Prisma 默认只下载
+  // "当前这台机器"的查询引擎，在 Windows 上打出来的包里只有 query_engine-windows.dll.node ——
+  // 解到 Linux 上 PrismaClient 直接连不上库，报的是只有现场才看得到的错。
+  // 这一个目标覆盖 glibc + OpenSSL 3 的发行版（Ubuntu 22.04/24.04、Debian 12、RHEL/Rocky 9）。
+  // Alpine 等 musl 系统请再加 "linux-musl"，CentOS 7 这类老系统加 "debian-openssl-1.1.x"，
+  // 然后重新打包（scripts/package.mjs 会核对包里有这个引擎）。
+  binaryTargets = ["native", "debian-openssl-3.0.x"]
 }
 
 datasource db {

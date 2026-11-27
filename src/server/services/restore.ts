@@ -136,15 +136,23 @@ export async function applyRestoreAndRestart(staged: string): Promise<void> {
   for (const suffix of ['-wal', '-shm']) fs.rmSync(live + suffix, { force: true });
   fs.rmSync(staged, { force: true });
 
-  // 托盘不会自动拉起（它只更新状态文字），所以由这里负责重新拉起服务
-  const relauncher = path.join(ROOT_DIR, 'scripts', 'restart-after.mjs');
-  const child = spawn(process.execPath, [relauncher, String(process.pid)], {
-    cwd: ROOT_DIR,
-    detached: true,
-    stdio: 'ignore',
-    windowsHide: true,
-  });
-  child.unref();
+  // 谁把我们拉起来的，就由谁负责再拉一次：
+  //   · Windows（托盘）或在终端里 `sh start.sh` —— 没人会替我们重启，必须自己拉起；
+  //     托盘只更新状态文字，不会自动拉起。
+  //   · systemd（Linux 发布包的常驻方式）—— 主进程一退出，`Restart=always` 立刻把它带回来。
+  //     这时再自己 spawn 一个，就是两个进程抢同一个端口，表现恰好是"恢复完服务起不来了"。
+  // INVOCATION_ID / SYSTEMD_EXEC_PID 只有被 systemd 启动的进程才有，用它分辨比猜父进程可靠。
+  const supervised = process.platform !== 'win32' && Boolean(process.env.INVOCATION_ID || process.env.SYSTEMD_EXEC_PID);
+  if (!supervised) {
+    const relauncher = path.join(ROOT_DIR, 'scripts', 'restart-after.mjs');
+    const child = spawn(process.execPath, [relauncher, String(process.pid)], {
+      cwd: ROOT_DIR,
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+    child.unref();
+  }
 
   // 必须真的退出：重启器等的是"旧进程结束 + 端口释放"，我们不退出它就只能在 60 秒超时后
   // 硬起一个新进程，然后撞 EADDRINUSE —— 表现是"恢复完服务起不来了"。

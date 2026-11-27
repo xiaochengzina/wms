@@ -1063,6 +1063,53 @@ CSV 那层防护是必需的（纯文本无单元格类型），xlsx 不是。
 - 本机验证：`unzip -l` 里反斜杠条目 0 条；用 `unzip` 全新解压后目录树正常；
   包里的 `WMS-Tray.exe` 确实是新编译那一个（按字节数与 mtime 对过）。
 
+### 发布改成固定两个包：Windows 绿色包 + Linux 服务器包
+
+需求是"再打一份放 Linux 服务器上跑（那台机器有 Node），以后发布只出这两个包"。
+原来的三种模式（小包 / 含依赖 / 绿色版）里，"这次该发哪个"每次都要重新想一遍，
+所以收成两个固定产物，`npm run release` 一次全出，`--green` / `--linux` 单独出。
+
+- Linux 包是 `wms-<版本>-linux.tar.gz`：不带 Node、带精简后的依赖、带建好的空库，
+  外加 `start.sh` / `wms.service`（systemd）/ `更新数据库结构.sh` / `重置数据.sh`。
+  `.bat`、`.ps1`、`.exe`、托盘 exe 一概不放 —— 留着只会让人以为能在服务器上跑。
+- **两个坑都是"在 Windows 上一切正常，解到 Linux 就崩"**：
+  - Prisma 的查询引擎按"打包这台机器"选文件。`schema.prisma` 加了
+    `binaryTargets = ["native", "debian-openssl-3.0.x"]`（glibc + OpenSSL 3，
+    覆盖 Ubuntu 22.04/24.04、Debian 12、RHEL/Rocky 9；Alpine 要换 `linux-musl`）。
+  - `tsx` 依赖的 esbuild 原生二进制同理，本机 node_modules 里只有 `@esbuild/win32-x64`。
+    打包时 `npm pack` 取 Linux 那一份塞进发布目录，**不装进仓库的 node_modules** ——
+    实测 `npm install @esbuild/linux-x64` 会被 npm 的平台检查直接拒掉（`notsup / EBADPLATFORM`），
+    而 `--force` 把它装进开发依赖树又是另一回事。两个包各自删掉用不上的那个平台目录。
+- **新增 `scripts/package-check.mjs`，压缩之前把包当"部署目标"问一遍**：关键文件在不在、
+  原生二进制是不是本平台格式（按 ELF 魔数，防止取回来的其实是一个 404 网页）、shell 脚本里
+  有没有 `\r`（有就是 `bash\r: command not found`）、以及服务端源码里每一个裸 import
+  能否在**这个包的** `node_modules` 里解析到。最后这条是重点：裁剪清单删错东西不会在任何地方
+  报错，只表现为"服务器上服务起不来"。变异测过：删掉 `@esbuild/linux-x64` 立刻两条红。
+- 条目数继续核对 == 目录文件数。Linux 用 GNU tar 打 tar.gz（zip 不带可执行位，也不是 Linux
+  上的默认工具）；**bsdtar 在这套依赖上无论打 zip 还是 tar.gz 都会段错误**，产物少 300~1500 个
+  文件却仍然"看着像成功"，所以取 tar 时先验 `tar --version` 是 GNU tar。
+  还有两个只在这台机器上撞到的：GNU tar 拿到 `D:\...` 这种绝对路径会 `Broken pipe`（改成
+  cwd + 相对路径），`execFileSync('npm')` 在 Windows 上 ENOENT（npm 是 npm.cmd）。
+- 顺带发现**每个发布包里都白胖了 126MB**：`node_modules/.prisma/client` 里留着 6 个
+  `query_engine-windows.dll.node.tmp12345` —— 那是服务在跑时 `prisma generate` 改名失败留下的半成品
+  （就是 AGENTS 里记的那个 EPERM）。robocopy 原样搬进包，而它不影响运行，所以没人会发现。
+  现在打包时按 `.tmp<数字>` 清掉，并且把**另一个平台的引擎文件**也删掉（Linux 包里的 windows dll、
+  绿色包里的 linux so）：两个包从 152.5 / 114.8 MB 降到 97.9 / 59.6 MB，解压后 288 / 196 MB。
+- 顺手修一个 Linux 上才会撞到的问题：网页「从备份恢复」完成后原来是**无条件自己再拉起一个进程**
+  （Windows 上必须这样，托盘只更新状态文字）。可 systemd 下 `Restart=always` 已经把服务带回来了，
+  我们再 spawn 一个就是两个进程抢同一个端口 —— 表现恰好是"恢复完服务起不来了"。
+  现在按 `INVOCATION_ID` / `SYSTEMD_EXEC_PID` 认出"是被 systemd 拉起来的"，那种情况下只退出、
+  把重启交给 systemd；Windows 与手工 `sh start.sh` 两条路不变。
+- 两份产物：green **97.9 MB**（解压 288 MB / 12404 个文件）、linux **59.6 MB**（解压 196 MB / 12399 个文件）。
+  Linux 包解出来核对 18 项：关键文件齐、两个原生二进制都是 ELF、shell 脚本没有 \r、
+  7 个运行时依赖全部能在包内解析；再用包里的文件把服务跑到端口上，
+  `/api/health`、首页（`dist/web`）、`admin/123456` 登录、`/api/stock/verify` 对账全通
+  —— 只把两个平台二进制临时换成本机能执行的，其余一律用包里的。
+- **一处没法本机验证，说清楚**：这台机器没有 WSL 也没有 Docker，所以"在 Linux 上真跑一遍"
+  没做到，只做到"按部署目标核对包"。第一次在服务器上跑，要看的是 `sh start.sh` 起得来、
+  启动横幅里有局域网地址、`admin / 123456` 能登录、`systemctl enable --now wms` 后重启仍在。
+
+
 
 ---
 
