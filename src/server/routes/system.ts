@@ -5,7 +5,7 @@ import { badRequest, forbidden, localEndpointAllowed, notFound, parse, unauthori
 import { currentUser, requirePermission, verifyPassword } from '../lib/auth.ts';
 import { prisma } from '../db.ts';
 import { writeAudit } from '../lib/audit.ts';
-import { applyRestoreAndRestart, prepareRestore, RESTORE_PHRASE } from '../services/restore.ts';
+import { applyRestoreAndRestart, prepareRestore, RESTORE_PHRASE, UPLOAD_BODY_LIMIT } from '../services/restore.ts';
 import {
   BACKUP_DIR,
   createBackup,
@@ -34,7 +34,7 @@ export default async function systemRoutes(app: FastifyInstance) {
    *
    * 恢复完服务会自我重启（换文件必须先断开连接），前端拿到响应后就该提示"正在重启"。
    */
-  app.post('/backups/restore', { preHandler: requirePermission('setting:write') }, async (req, reply) => {
+  app.post('/backups/restore', { preHandler: requirePermission('setting:write'), bodyLimit: UPLOAD_BODY_LIMIT }, async (req, reply) => {
     const user = currentUser(req);
     const body = parse(
       z.object({

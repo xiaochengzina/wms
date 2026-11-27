@@ -126,6 +126,11 @@ export function buildApp(opts: { https?: { key: string; cert: string } } = {}) {
     if (anyErr.statusCode === 400 && anyErr.message) {
       return reply.code(400).send({ message: anyErr.message });
     }
+    // 框架层的请求体超限：原来没有分支，一路落到下面的 500，
+    // 界面拿到的是"服务器内部错误"，而浏览器还在传 body 就被掐，只剩一句 Failed to fetch。
+    if (anyErr.code === 'FST_ERR_CTP_BODY_TOO_LARGE') {
+      return reply.code(413).send({ code: 'BODY_TOO_LARGE', message: '请求体超过服务端上限，这条请求没有被处理' });
+    }
     // Prisma 唯一约束等
     if (anyErr.code === 'P2002') {
       return reply.code(409).send({ message: '数据重复，违反唯一性约束' });

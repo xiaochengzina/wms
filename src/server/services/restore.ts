@@ -19,14 +19,24 @@ import { spawn } from 'node:child_process';
 import { ROOT_DIR, config } from '../env.ts';
 import { prisma } from '../db.ts';
 import { badRequest, notFound } from '../lib/http.ts';
-import { createBackup, listBackups, resolveBackupFile, verifySnapshot } from './backup.ts';
+import { BACKUP_DIR, createBackup, listBackups, resolveBackupFile, verifySnapshot } from './backup.ts';
 
 /** 手动确认口令：要求逐字输入，不接受变体 */
 export const RESTORE_PHRASE = '恢复数据';
 
 const SQLITE_HEADER = 'SQLite format 3\0';
-/** 上传走 JSON + base64（服务没装 multipart 插件），上限配合 20MB 的 bodyLimit */
-const MAX_UPLOAD_BYTES = 18 * 1024 * 1024;
+/** 上传走 JSON + base64（服务没装 multipart 插件），上限配合路由级 bodyLimit */
+export const MAX_UPLOAD_BYTES = 18 * 1024 * 1024;
+
+/**
+ * 恢复路由自己的 bodyLimit —— 必须比 base64 后的 MAX_UPLOAD_BYTES 还大。
+ *
+ * base64 每 3 字节膨胀成 4 字节，18MB 的库编码完是 24MB。全局上限是 20MB，
+ * 于是原始文件超过 15MB 就会先在框架层挨一记 413，根本走不到下面那句
+ * 「超过 18MB 请改用备份列表」的诚实提示（实测上传 32MB 备份就是这样，
+ * 413 又没映射，一路落成 500，界面只剩一句 Failed to fetch）。
+ */
+export const UPLOAD_BODY_LIMIT = Math.ceil((MAX_UPLOAD_BYTES * 4) / 3) + 4 * 1024 * 1024;
 
 export interface RestoreRequest {
   /** 备份列表里的文件名；与 uploaded 二选一 */
@@ -82,7 +92,12 @@ export async function prepareRestore(req: RestoreRequest) {
   } else {
     const buf = Buffer.from(String(req.uploadedBase64), 'base64');
     if (buf.length === 0) throw badRequest('上传的文件是空的');
-    if (buf.length > MAX_UPLOAD_BYTES) throw badRequest('上传的备份超过 18MB，请先把服务重启后用备份列表恢复');
+    if (buf.length > MAX_UPLOAD_BYTES)
+      throw badRequest(
+        `上传的备份有 ${(buf.length / 1024 / 1024).toFixed(0)}MB，超过 ${(MAX_UPLOAD_BYTES / 1024 / 1024).toFixed(0)}MB 的上传上限` +
+          `（base64 走 JSON，太大整条请求会被掐）。把这份 .db 放进备份目录 ${BACKUP_DIR}，` +
+          '刷新后用「从备份文件选择」恢复即可，那条路没有体积限制',
+      );
     if (!/\.db$/i.test(String(req.uploadedName))) throw badRequest('只能恢复 .db 备份文件');
     source = stagingPath();
     fs.writeFileSync(source, buf);
