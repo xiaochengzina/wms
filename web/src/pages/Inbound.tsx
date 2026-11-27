@@ -176,19 +176,27 @@ export default function Inbound() {
   // 不再在本页挂第二个 PrintLabel —— #print-root 是同一个容器，
   // 两处同时有内容就会打出两张标签（入库结果卡没关时用顶栏补打正是这种情况）
   const { printLabels } = useLabelPrint();
-  const labelData: LabelData | null = result
-    ? {
-        sn: result.sn,
-        model: result.model,
-        cpu: result.product.cpu,
-        gpu: result.product.gpu,
-        ram: result.product.ram,
-        disk: result.product.disk,
-        inboundAt: result.inboundAt,
-        handler: result.handler,
-        priceYuan: result.costYuan,
-      }
-    : null;
+  // 必须 useMemo：原来每次渲染都新建一个对象字面量，而下面自动打印的 useEffect
+  // 把它放进了依赖 —— 打印后 provider 的 queue 变化 → 本页重渲染 → labelData 换了身份
+  // → effect 再跑一次 → 300ms 后又调起打印，**打印弹窗就这样无限弹**。
+  // 依赖里只该放"真的变了"的东西，派生对象要 memo 到它自己的来源（result）。
+  const labelData = useMemo<LabelData | null>(
+    () =>
+      result
+        ? {
+            sn: result.sn,
+            model: result.model,
+            cpu: result.product.cpu,
+            gpu: result.product.gpu,
+            ram: result.product.ram,
+            disk: result.product.disk,
+            inboundAt: result.inboundAt,
+            handler: result.handler,
+            priceYuan: result.costYuan,
+          }
+        : null,
+    [result],
+  );
 
   // 入库成功后自动调起标签打印（可在 label.ts 里关闭 autoPrint）
   useEffect(() => {

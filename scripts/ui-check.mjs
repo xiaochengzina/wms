@@ -203,6 +203,7 @@ await step('return-modal', async () => {
 const inboundNos = [];
 if (!READONLY) await step('inbound-submit', async () => {
   // 一次入一台：粘贴一行 → 选库位 → 确认，重复两次
+  let confirmed = 0;
   for (const [i, sn] of [SN_A, SN_B].entries()) {
     await page.locator('textarea').first().fill(rowOf(sn));
     await page.waitForTimeout(500);
@@ -216,6 +217,7 @@ if (!READONLY) await step('inbound-submit', async () => {
     await page.getByRole('button', { name: '确认入库' }).click();
     await page.getByText(sn, { exact: false }).first().waitFor({ timeout: WAIT });
     await page.waitForTimeout(600);
+    confirmed += 1;
 
     if (i === 0) await shot('07-inbound-success');
 
@@ -224,6 +226,21 @@ if (!READONLY) await step('inbound-submit', async () => {
     if (m) inboundNos.push(m[1]);
   }
   console.log(`     入库单号 ${inboundNos.join('、')}`);
+
+  // 入库自动打印：**入几台就该弹几次打印**。
+  // 这里原来没有断言，而自动打印的 useEffect 依赖了一个每次渲染都新建的对象字面量 ——
+  // 打印 → provider 的 queue 变 → 本页重渲染 → 依赖里的对象换了身份 → effect 再跑 →
+  // 300ms 后又调一次打印，**弹窗就这样一直弹**。计数能直接把这种循环抓住。
+  await page.waitForTimeout(1500);
+  const printedAfterInbound = await page.evaluate(() => window.__printed ?? 0);
+  if (printedAfterInbound !== confirmed) {
+    errors.push(
+      `[inbound-submit] 入库 ${confirmed} 台却调起打印 ${printedAfterInbound} 次 —— ` +
+        `多于台数说明自动打印被重复触发（弹窗会一直弹），少于台数说明自动打印没接上`,
+    );
+  } else {
+    console.log(`     自动打印 ${printedAfterInbound} 次，与入库台数一致`);
+  }
 });
 
 // 只截图模式：用一行真实格式的数据演示解析效果，不提交

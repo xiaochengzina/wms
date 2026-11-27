@@ -72,6 +72,12 @@
   非库存的域才自己 `invalidateQueries({ queryKey: ['<域>'] })`。
 - 反馈只允许 `App.useApp()` 拿到的 `message` / `modal` / `notification`，
   **禁止 import antd 静态 `message.*` / `Modal.confirm`**（v6 不吃全局 context）。
+- **`useEffect` 的依赖里不许放"每次渲染都新建"的派生对象**（对象字面量、`.map()` 的结果、
+  context 里 value 的字段等）。要放就先 `useMemo` 到它真正的来源上。
+  这条不是风格问题：入库后的自动打印曾把 `labelData`（组件体里的对象字面量）写进依赖，
+  打印 → 打印队列状态变 → 本页重渲染 → 依赖换身份 → effect 再跑，**打印弹窗一直弹**。
+  凡是"副作用会改变渲染、渲染又会重跑副作用"的地方，都必须断言次数 ——
+  `test:ui` 里就有这条（入 N 台必须正好调起 N 次 `window.print`）。
 - 错误处理：`catch (err) { message.error((err as ApiError).message) }`，不得吞掉。
 - 权限：写操作按钮用 `useAuth().can('xxx:write')` 隐藏或禁用；页面级守卫已由路由做，不要重复做。
 - 表单统一 `layout="vertical"`；必填规则给出中文 message；回车触发查询的输入框加 `onPressEnter={() => form.submit()}`。
