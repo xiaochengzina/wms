@@ -95,7 +95,8 @@ export async function downloadFile(
   document.body.appendChild(a);
   a.click();
   a.remove();
-  URL.revokeObjectURL(objectUrl);
+  // 不能同步 revoke：click 只是"发起"下载，Safari 上对象 URL 立刻失效会把下载整个取消掉
+  setTimeout(() => URL.revokeObjectURL(objectUrl), 10_000);
   return { rows, truncated };
 }
 

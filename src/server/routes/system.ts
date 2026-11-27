@@ -161,6 +161,9 @@ export default async function systemRoutes(app: FastifyInstance) {
     await writeAudit(req, { action: 'BACKUP_DOWNLOAD', targetType: 'Backup', targetId: name });
     reply.header('Content-Type', 'application/octet-stream');
     reply.header('Content-Disposition', `attachment; filename="${name}"`);
+    // 必须报 Content-Length：不报就是 chunked，浏览器算不出进度，
+    // 几十 MB 的备份传完之前界面像死掉一样（前端 fetch 还要整份吸进内存）
+    reply.header('Content-Length', fs.statSync(full).size);
     return reply.send(fs.createReadStream(full));
   });
 

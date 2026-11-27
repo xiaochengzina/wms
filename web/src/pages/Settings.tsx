@@ -190,6 +190,7 @@ function BackupSection() {
   const qc = useQueryClient();
   const [form] = Form.useForm<{ enabled: boolean; intervalHours: number; keep: number }>();
   const [dirty, setDirty] = useState(false);
+  const [downloading, setDownloading] = useState<string | null>(null);
 
   const backups = useQuery({
     queryKey: ['system', 'backups'],
@@ -268,11 +269,14 @@ function BackupSection() {
   };
 
   const download = async (file: BackupFile) => {
+    setDownloading(file.name);
     try {
       await downloadFile(`/api/system/backups/${encodeURIComponent(file.name)}/download`, file.name);
       message.success(`备份 ${file.name} 已开始下载`);
     } catch (err) {
       message.error((err as ApiError).message);
+    } finally {
+      setDownloading(null);
     }
   };
 
@@ -381,7 +385,13 @@ function BackupSection() {
                 width: 170,
                 render: (_, f) => (
                   <Flex gap={4}>
-                    <Button type="link" size="small" icon={<CloudDownloadOutlined />} onClick={() => download(f)}>
+                    <Button
+                      type="link"
+                      size="small"
+                      icon={<CloudDownloadOutlined />}
+                      loading={downloading === f.name}
+                      onClick={() => download(f)}
+                    >
                       下载
                     </Button>
                     <Button type="link" size="small" danger icon={<DeleteOutlined />} onClick={() => askDelete(f)}>
