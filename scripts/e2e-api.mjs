@@ -1216,6 +1216,35 @@ async function main() {
   const movesXlsx = await fetchFile('/history/moves/export.xlsx');
   check('库位移动也能导出 Excel', movesXlsx.status === 200 && movesXlsx.buf[0] === 0x50, String(movesXlsx.status));
 
+  // ---------------------------------------------------------------- 待还清单导出（新加的服务端端点）
+  {
+    const loansList = await call('/loans?pageSize=500');
+    const loanTotal = loansList.data?.total ?? 0;
+    const lx = await fetchFile('/loans/export.xlsx');
+    check('待还清单可导出 Excel', lx.status === 200 && lx.buf[0] === 0x50 && lx.buf[1] === 0x4b, String(lx.status));
+    check('Excel 导出条数与列表一致', Number(lx.rows) === loanTotal, `导出 ${lx.rows}，列表 ${loanTotal}`);
+
+    const lc = await fetchFile('/loans/export');
+    const text = lc.buf.toString('utf8');
+    check('待还清单可导出 CSV', lc.status === 200 && text.charCodeAt(0) === 0xfeff, String(lc.status));
+    check(
+      'CSV 表头是 15 列（配置列走 specLine，和界面一致）',
+      text.split('\r\n')[0].replace('﻿', '') ===
+        '序列号,类型,库存状态,型号,配置,到期情况,逾期天数,借出日期,应还日期,借给,联系电话,原出库单号,借出仓库,成本(元),备注',
+      text.split('\r\n')[0],
+    );
+    check('CSV 条数与列表一致', Number(lc.rows) === loanTotal, `导出 ${lc.rows}，列表 ${loanTotal}`);
+
+    // 筛选必须一起带过去：导出走的是同一份 buildLoanRows，漏传就是"界面筛了、导出全量"
+    if (loanTotal > 0) {
+      const one = loansList.data.items[0];
+      const fq = await call(`/loans?q=${encodeURIComponent(one.sn)}&pageSize=500`);
+      const fe = await fetchFile(`/loans/export?q=${encodeURIComponent(one.sn)}`);
+      check('按关键词筛选后导出条数同步收窄', Number(fe.rows) === (fq.data?.total ?? -1), `导出 ${fe.rows}，列表 ${fq.data?.total}`);
+      check('筛选导出的内容确实是那台机器', fe.buf.toString('utf8').includes(one.sn), one.sn);
+    }
+  }
+
   // ---- 记账时间 bookedAt（取代原来"间隔超 36 小时算补录"的猜测）
   // 上面那张粘贴入库单业务日期是 2026-11-20、今天是 11-27，所以账必须记在业务日期那天
   const pastOrder = (novOrder.data?.items ?? []).find((i) => i.sns?.includes(quickSn));

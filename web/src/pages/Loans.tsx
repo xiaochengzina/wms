@@ -6,8 +6,7 @@
  *   POST /api/loans/:id/return   { locationId }     归还 / 返库，后端自动生成并确认一张入库单（inbound:write）
  *   POST /api/loans/:id/extend   { dueDate }        续借，改借出单的应还日期（outbound:write）
  *   GET  /api/stock/screen                          归还时选库位用（库位 + 现有台数）
- *
- * 后端没有待还清单的导出端点，导出走前端：按当前筛选条件翻页取全量后生成 CSV。
+ *   GET  /api/loans/export[.xlsx]?q&overdue         按当前筛选导出全部（Excel / CSV，服务端生成）
  */
 import { useEffect, useMemo, useState } from 'react';
 import {
@@ -16,6 +15,7 @@ import {
   Card,
   Col,
   DatePicker,
+  Dropdown,
   Empty,
   Flex,
   Form,
@@ -23,6 +23,7 @@ import {
   Modal,
   Row,
   Select,
+  Space,
   Table,
   Tag,
   theme,
@@ -31,25 +32,29 @@ import {
 } from 'antd';
 import {
   CalendarOutlined,
+  CameraOutlined,
   ClockCircleOutlined,
   DownloadOutlined,
+  DownOutlined,
   ReloadOutlined,
   SearchOutlined,
   UndoOutlined,
 } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import dayjs from 'dayjs';
-import { api, fmtDate } from '../api';
+import { api, downloadFile, fmtDate } from '../api';
+import { parseSn } from '../utils';
 import type { ApiError } from '../api';
 import { specLine } from '@shared/spec';
 import type { Paged, ScreenData } from '../types';
 import { useAuth } from '../auth';
 import { refreshStockViews } from '../refresh';
-import { INBOUND_TYPES, OUTBOUND_TYPES, PAGINATION, RETURN_INBOUND_TYPE, SERIAL_STATUS } from '@shared/constants';
+import { INBOUND_TYPES, LIMITS, OUTBOUND_TYPES, PAGINATION, RETURN_INBOUND_TYPE, SERIAL_STATUS } from '@shared/constants';
 import { useIsMobile } from '../hooks/useIsMobile';
 import PageContainer from '../ui/PageContainer';
 import { EmptyCell, Money, SnText, StatCard } from '../ui/Bits';
 import { stockKey } from '../queryKeys';
+import CameraScanner from '../components/CameraScanner';
 
 type LoanKind = 'LOAN' | 'REPAIR';
 
@@ -111,13 +116,6 @@ const kindLabel = (r: LoanRow) => OUTBOUND_TYPES[r.kind]?.label ?? r.kindLabel;
 /** 归还是叫「归还」还是「返库」，全站只按 kind 判断一次 */
 const backVerb = (kind: LoanKind) => (kind === 'REPAIR' ? '返库' : '归还');
 
-/** 到期情况的一句话描述，表格 Tag 与导出共用 */
-function dueText(r: LoanRow): string {
-  if (r.overdue) return `逾期 ${r.overdueDays} 天`;
-  if (r.dueDate && r.daysLeft !== null) return r.daysLeft === 0 ? '今天到期' : `还剩 ${r.daysLeft} 天`;
-  return '未设应还日';
-}
-
 function DueTag({ row }: { row: LoanRow }) {
   if (row.overdue) {
     return (
@@ -142,29 +140,6 @@ function DueTag({ row }: { row: LoanRow }) {
   return <Tag variant="filled">未设应还日</Tag>;
 }
 
-const csvCell = (v: unknown): string => {
-  const s = v === null || v === undefined ? '' : String(v);
-  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-};
-
-const CSV_HEADER = [
-  '序列号',
-  '类型',
-  '库存状态',
-  '型号',
-  '配置',
-  '到期情况',
-  '逾期天数',
-  '借出日期',
-  '应还日期',
-  '借给',
-  '联系电话',
-  '原出库单号',
-  '借出仓库',
-  '成本(元)',
-  '备注',
-];
-
 export default function Loans() {
   const { message } = AntApp.useApp();
   const { token } = theme.useToken();
@@ -177,6 +152,7 @@ export default function Loans() {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState<number>(PAGINATION.defaultPageSize);
   const [exporting, setExporting] = useState(false);
+  const [scanOpen, setScanOpen] = useState(false);
 
   const [returning, setReturning] = useState<LoanRow | null>(null);
   const [extending, setExtending] = useState<LoanRow | null>(null);
@@ -271,55 +247,29 @@ export default function Loans() {
 
   /* ------------------------------------------------------------ 导出 */
 
-  const doExport = async () => {
+  /**
+   * 走服务端导出接口（Excel / CSV 两份）。
+   *
+   * 原来这里在前端逐页拉 500 条再自己拼 CSV：界面上就只有「导出 CSV」一个选项，
+   * 想要 Excel 得人另存；而且列定义在页面里写了一份，服务端再写一份就会漂移。
+   * 现在取数与列都收在 routes/loans.ts 的 buildLoanRows，和列表同一套口径。
+   */
+  const exportNow = async (kind: 'xlsx' | 'csv') => {
     setExporting(true);
     try {
-      const all: LoanRow[] = [];
-      let total = 0;
-      // 后端单页最多 500 条，按当前筛选条件逐页取全量
-      for (let p = 1; p <= 20; p += 1) {
-        const res = await api.get<LoanResp>('/loans', { ...params, page: p, pageSize: 500 });
-        total = res.total;
-        all.push(...res.items);
-        if (res.items.length === 0 || all.length >= total) break;
+      const search = new URLSearchParams();
+      for (const [k, v] of Object.entries(params)) {
+        if (v === undefined || v === '' || k === 'page' || k === 'pageSize') continue;
+        search.set(k, String(v));
       }
-      if (!all.length) {
-        message.warning('当前条件下没有可导出的外借机器');
-        return;
+      const base = kind === 'xlsx' ? '/api/loans/export.xlsx' : '/api/loans/export';
+      const name = `待还清单_${dayjs().format('YYYYMMDD-HHmm')}.${kind}`;
+      const { rows, truncated } = await downloadFile(`${base}?${search.toString()}`, name);
+      if (truncated) {
+        message.warning(`清单超过 ${LIMITS.exportRows} 条，本次只导出了前 ${LIMITS.exportRows} 条 —— 请用关键词或「只看逾期」缩小范围`, 6);
+      } else {
+        message.success(rows != null ? `已导出 ${rows} 条待还记录` : '已导出');
       }
-      const body = all.map((r) =>
-        [
-          r.sn,
-          kindLabel(r),
-          SERIAL_STATUS[r.status]?.label ?? r.status,
-          r.product?.name ?? '',
-          // 用共用的 specLine：手拼会丢掉「核显」兜底，导出列和界面「配置」列就对不上
-          specLine(r.product),
-          dueText(r),
-          r.overdue ? r.overdueDays : '',
-          r.borrowedAt ? fmtDate(r.borrowedAt) : '',
-          r.dueDate ? fmtDate(r.dueDate) : '',
-          r.customer ?? '',
-          r.customerPhone ?? '',
-          r.orderNo ?? '',
-          r.sourceWarehouse ?? '',
-          r.costCents ? (r.costCents / 100).toFixed(2) : '',
-          r.remark ?? '',
-        ]
-          .map(csvCell)
-          .join(','),
-      );
-      const csv = `\ufeff${[CSV_HEADER.join(','), ...body].join('\r\n')}`;
-      const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `待还清单_${dayjs().format('YYYYMMDD')}.csv`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-      message.success(`已导出 ${all.length} 条待还记录`);
-      if (total > all.length) message.warning(`清单共 ${total} 条，本次仅导出前 ${all.length} 条`);
     } catch (err) {
       message.error((err as ApiError).message);
     } finally {
@@ -340,9 +290,24 @@ export default function Loans() {
       desc="借出和送修的机器都在这儿，归还或返库后自动回到库位"
       extra={
         <>
-          <Button icon={<DownloadOutlined />} loading={exporting} onClick={doExport}>
-            导出 CSV
-          </Button>
+          <Tooltip title="按当前筛选条件导出全部待还记录（不受分页影响）">
+            <Space.Compact>
+              <Button icon={<DownloadOutlined />} loading={exporting} onClick={() => void exportNow('xlsx')}>
+                导出 Excel
+              </Button>
+              <Dropdown
+                menu={{
+                  items: [
+                    { key: 'xlsx', label: '导出 Excel（.xlsx，推荐）' },
+                    { key: 'csv', label: '导出 CSV（给脚本或别的软件用）' },
+                  ],
+                  onClick: ({ key }) => void exportNow(key as 'xlsx' | 'csv'),
+                }}
+              >
+                <Button aria-label="选择导出格式" loading={exporting} icon={<DownOutlined />} style={{ paddingInline: 8 }} />
+              </Dropdown>
+            </Space.Compact>
+          </Tooltip>
           <Button icon={<ReloadOutlined />} loading={isFetching} onClick={() => refetch()}>
             刷新
           </Button>
@@ -397,7 +362,26 @@ export default function Loans() {
           <Row gutter={[16, 0]}>
             <Col xs={24} md={14} lg={10}>
               <Form.Item name="q" label="关键词">
-                <Input allowClear prefix={<SearchOutlined />} placeholder="序列号 / 型号 / 客户，留空查全部" onPressEnter={() => form.submit()} />
+                <Input
+                  // 带 suffix 时 style 落在 affix wrapper 上，会被按钮撑高，锁回 controlHeight
+                  style={{ height: token.controlHeight }}
+                  allowClear
+                  prefix={<SearchOutlined />}
+                  placeholder="序列号 / 型号 / 客户，留空查全部"
+                  onPressEnter={() => form.submit()}
+                  suffix={
+                    <Tooltip title="相机扫码">
+                      <Button
+                        type="text"
+                        size="small"
+                        aria-label="待还清单相机扫码"
+                        icon={<CameraOutlined />}
+                        style={{ width: 28, height: 28, padding: 0 }}
+                        onClick={() => setScanOpen(true)}
+                      />
+                    </Tooltip>
+                  }
+                />
               </Form.Item>
             </Col>
             <Col xs={12} md={6} lg={4}>
@@ -695,6 +679,19 @@ export default function Loans() {
           </Flex>
         )}
       </Modal>
+
+      {/* 扫一下就知道这台有没有还：结果写进关键词并立刻查 */}
+      <CameraScanner
+        open={scanOpen}
+        onClose={() => setScanOpen(false)}
+        title="相机扫码（序列号）"
+        onDetect={(code) => {
+          const hit = parseSn(code)[0];
+          if (!hit) return;
+          form.setFieldsValue({ q: hit } as Filters);
+          form.submit();
+        }}
+      />
     </PageContainer>
   );
 }

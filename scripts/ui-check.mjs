@@ -526,6 +526,57 @@ await step('loans', async () => {
   await page.locator('.ant-menu-item', { hasText: '待还清单' }).first().click();
   await page.getByText('借出和送修的机器都在这儿').waitFor({ timeout: WAIT });
   await page.waitForTimeout(900);
+
+  // 这次新加的两个控件：关键词框里的相机、导出格式选择
+  const cam = page.locator('button[aria-label="待还清单相机扫码"]');
+  if ((await cam.count()) === 0) errors.push('[loans] 关键词框里没有相机扫码按钮');
+  else {
+    const box = await cam.boundingBox();
+    if (!box || box.width < 28 || box.height < 28) {
+      errors.push(`[loans] 相机按钮点击区 ${box ? `${Math.round(box.width)}×${Math.round(box.height)}` : '量不到'}，手机上不够按`);
+    }
+  }
+  if ((await page.getByRole('button', { name: /导出 Excel/ }).count()) === 0) {
+    errors.push('[loans] 没有「导出 Excel」按钮（只有 CSV 就是这次要修的问题）');
+  }
+  if ((await page.locator('button[aria-label="选择导出格式"]').count()) === 0) {
+    errors.push('[loans] 导出没有格式选择，CSV 又变成唯一选项');
+  }
+
+  // 关键词框带 suffix 后不能被撑高（和同排控件对齐）
+  const heights = await page.evaluate(() => {
+    const form = document.querySelector('.ant-card form');
+    const q = form?.querySelector('.ant-input-affix-wrapper');
+    const sel = form?.querySelector('.ant-select-selector');
+    return {
+      q: q ? +q.getBoundingClientRect().height.toFixed(1) : null,
+      sel: sel ? +sel.getBoundingClientRect().height.toFixed(1) : null,
+    };
+  });
+  if (heights.q && heights.sel && Math.abs(heights.q - heights.sel) > 1) {
+    errors.push(`[loans] 关键词框 ${heights.q}px 与旁边下拉 ${heights.sel}px 不齐`);
+  }
+
+  // 扫出来的号要真的能筛：填 SN 再查，列表只剩这台
+  const sn = await page.evaluate(async () => {
+    const d = await (await fetch('/api/loans?pageSize=1', { headers: { Cookie: document.cookie } })).json();
+    return d?.items?.[0]?.sn ?? '';
+  });
+  if (sn) {
+    await page.getByPlaceholder(/序列号 \/ 型号 \/ 客户/).fill(sn);
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(1200);
+    const rows = await page.locator('.ant-table-tbody .ant-table-row').count();
+    const text = await page.locator('.ant-table-tbody').innerText();
+    if (rows !== 1 || !text.includes(sn)) {
+      errors.push(`[loans] 按 SN「${sn}」筛选后应有 1 行且含该号，实际 ${rows} 行`);
+    } else {
+      console.log(`     关键词筛选 OK（${sn} → 1 行）`);
+    }
+  } else {
+    console.log('     （当前没有在借机器，跳过关键词筛选）');
+  }
+
   await shot('17-loans');
 });
 

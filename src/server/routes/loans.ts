@@ -6,7 +6,9 @@ import { currentUser, requirePermission } from '../lib/auth.js';
 import { writeAudit } from '../lib/audit.js';
 import { confirmInboundOrder, TX_OPTIONS } from '../services/stock.js';
 import { originalInboundHandler } from '../services/inboundHandler.js';
-import { OUTBOUND_TYPES, RETURN_INBOUND_TYPE, OUT_ON_LOAN_STATUS, SERIAL_STATUS } from '../../shared/constants.js';
+import { OUTBOUND_TYPES, RETURN_INBOUND_TYPE, OUT_ON_LOAN_STATUS, SERIAL_STATUS, LIMITS } from '../../shared/constants.js';
+import { specLine } from '../../shared/spec.js';
+import { sheetToCsv, sheetToXlsx, sendSheet, type Sheet } from '../lib/sheet.js';
 
 /**
  * 借出 / 送修 —— 都是"外借未还"。
@@ -25,97 +27,195 @@ function kindOf(status: string) {
   return { kind: 'LOAN', kindLabel: '借出' };
 }
 
+/** 到期情况的一句话（列表、Excel、CSV 共用，别再各写一遍） */
+function dueTextOf(i: { overdue: boolean; overdueDays: number; dueDate: Date | null; daysLeft: number | null }): string {
+  if (i.overdue) return `逾期 ${i.overdueDays} 天`;
+  if (i.dueDate && i.daysLeft !== null) return i.daysLeft === 0 ? '今天到期' : `还剩 ${i.daysLeft} 天`;
+  return '未设应还日';
+}
+
+/**
+ * 外借未还的行：取数、算逾期、按关键词与"只看逾期"筛选、排序。
+ *
+ * 列表分页和两个导出端点都走这里 —— 以前导出在前端另算一遍，
+ * 于是"导出里的到期情况"和"界面上看到的"是两套代码，改一处就会不一致。
+ */
+async function buildLoanRows(q: Record<string, string>) {
+  const keyword = (q.q ?? '').trim().toUpperCase();
+
+  // 外借的机器通常只有几十台，全部取回算完逾期天数再分页，比在库里排序简单可靠
+  const serials = await prisma.serialItem.findMany({
+    where: { status: { in: OUT_ON_LOAN_STATUS } },
+    orderBy: { outboundAt: 'desc' },
+    include: {
+      product: { select: { id: true, sku: true, name: true, cpu: true, gpu: true, ram: true, disk: true } },
+    },
+  });
+
+  const orderNos = [...new Set(serials.map((s) => s.outboundOrderNo).filter(Boolean))] as string[];
+  const orders = orderNos.length
+    ? await prisma.outboundOrder.findMany({
+        where: { orderNo: { in: orderNos } },
+        include: {
+          partner: { select: { id: true, name: true, phone: true } },
+          warehouse: { select: { id: true, name: true } },
+        },
+      })
+    : [];
+  const byNo = new Map(orders.map((o) => [o.orderNo, o]));
+
+  const now = Date.now();
+  let items = serials.map((s) => {
+    const o = s.outboundOrderNo ? byNo.get(s.outboundOrderNo) : undefined;
+    const due = o?.dueDate ?? null;
+    const days = due ? Math.floor((now - due.getTime()) / DAY) : null;
+    const overdueDays = days !== null && days > 0 ? days : 0;
+    const daysLeft = due ? Math.ceil((due.getTime() - now) / DAY) : null;
+    const meta = kindOf(s.status);
+    return {
+      id: s.id,
+      sn: s.sn,
+      status: s.status,
+      kind: meta.kind,
+      kindLabel: meta.kindLabel,
+      product: s.product,
+      costCents: s.costCents,
+      orderNo: s.outboundOrderNo ?? null,
+      borrowedAt: s.outboundAt,
+      dueDate: due,
+      overdue: overdueDays > 0,
+      overdueDays,
+      daysLeft,
+      dueSoon: daysLeft !== null && daysLeft >= 0 && daysLeft <= 3,
+      customer: o?.partner?.name ?? null,
+      customerPhone: o?.partner?.phone ?? null,
+      sourceWarehouse: o?.warehouse?.name ?? null,
+      remark: o?.remark ?? '',
+    };
+  });
+
+  const summary = {
+    total: items.length,
+    loaned: items.filter((i) => i.kind === 'LOAN').length,
+    repair: items.filter((i) => i.kind === 'REPAIR').length,
+    overdue: items.filter((i) => i.overdue).length,
+    dueSoon: items.filter((i) => i.dueSoon).length,
+    noDueDate: items.filter((i) => !i.dueDate).length,
+  };
+
+  if (keyword) {
+    items = items.filter(
+      (i) =>
+        i.sn.includes(keyword) ||
+        (i.product?.name ?? '').toUpperCase().includes(keyword) ||
+        (i.customer ?? '').toUpperCase().includes(keyword),
+    );
+  }
+  if (q.overdue === '1') items = items.filter((i) => i.overdue);
+
+  // 逾期久的排前面，没设还期的排最后
+  items.sort((a, b) => {
+    if (a.overdue !== b.overdue) return a.overdue ? -1 : 1;
+    if (a.overdue && b.overdue) return b.overdueDays - a.overdueDays;
+    const at = a.dueDate ? new Date(a.dueDate).getTime() : Infinity;
+    const bt = b.dueDate ? new Date(b.dueDate).getTime() : Infinity;
+    if (at !== bt) return at - bt;
+    const ab = a.borrowedAt ? new Date(a.borrowedAt).getTime() : 0;
+    const bb = b.borrowedAt ? new Date(b.borrowedAt).getTime() : 0;
+    return ab - bb;
+  });
+
+  return { items, summary };
+}
+
+/** 导出的列（Excel 与 CSV 共用同一份，界面表格的列顺序与它一致） */
+function loanSheetRows(items: Awaited<ReturnType<typeof buildLoanRows>>['items']) {
+  return items.map((i) => [
+    i.sn,
+    i.kindLabel,
+    SERIAL_STATUS[i.status]?.label ?? i.status,
+    i.product?.name ?? '',
+    specLine(i.product),
+    dueTextOf(i),
+    i.overdue ? i.overdueDays : '',
+    i.borrowedAt ? fmtDay(i.borrowedAt) : '',
+    i.dueDate ? fmtDay(i.dueDate) : '',
+    i.customer ?? '',
+    i.customerPhone ?? '',
+    i.orderNo ?? '',
+    i.sourceWarehouse ?? '',
+    i.costCents ? Number((i.costCents / 100).toFixed(2)) : '',
+    i.remark ?? '',
+  ]);
+}
+
+const LOAN_SHEET_HEADER = [
+  '序列号',
+  '类型',
+  '库存状态',
+  '型号',
+  '配置',
+  '到期情况',
+  '逾期天数',
+  '借出日期',
+  '应还日期',
+  '借给',
+  '联系电话',
+  '原出库单号',
+  '借出仓库',
+  '成本(元)',
+  '备注',
+];
+
+function fmtDay(v: Date | string): string {
+  const d = new Date(v);
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
 export default async function loanRoutes(app: FastifyInstance) {
   /** 外借未还清单（借出 + 送修） */
   app.get('/', { preHandler: requirePermission('stock:read') }, async (req) => {
     const q = req.query as Record<string, string>;
     const { page, pageSize } = pageParams(q);
-    const keyword = (q.q ?? '').trim().toUpperCase();
-
-    // 外借的机器通常只有几十台，全部取回算完逾期天数再分页，比在库里排序简单可靠
-    const serials = await prisma.serialItem.findMany({
-      where: { status: { in: OUT_ON_LOAN_STATUS } },
-      orderBy: { outboundAt: 'desc' },
-      include: {
-        product: { select: { id: true, sku: true, name: true, cpu: true, gpu: true, ram: true, disk: true } },
-      },
-    });
-
-    const orderNos = [...new Set(serials.map((s) => s.outboundOrderNo).filter(Boolean))] as string[];
-    const orders = orderNos.length
-      ? await prisma.outboundOrder.findMany({
-          where: { orderNo: { in: orderNos } },
-          include: {
-            partner: { select: { id: true, name: true, phone: true } },
-            warehouse: { select: { id: true, name: true } },
-          },
-        })
-      : [];
-    const byNo = new Map(orders.map((o) => [o.orderNo, o]));
-
-    const now = Date.now();
-    let items = serials.map((s) => {
-      const o = s.outboundOrderNo ? byNo.get(s.outboundOrderNo) : undefined;
-      const due = o?.dueDate ?? null;
-      const days = due ? Math.floor((now - due.getTime()) / DAY) : null;
-      const overdueDays = days !== null && days > 0 ? days : 0;
-      const daysLeft = due ? Math.ceil((due.getTime() - now) / DAY) : null;
-      const meta = kindOf(s.status);
-      return {
-        id: s.id,
-        sn: s.sn,
-        status: s.status,
-        kind: meta.kind,
-        kindLabel: meta.kindLabel,
-        product: s.product,
-        costCents: s.costCents,
-        orderNo: s.outboundOrderNo ?? null,
-        borrowedAt: s.outboundAt,
-        dueDate: due,
-        overdue: overdueDays > 0,
-        overdueDays,
-        daysLeft,
-        dueSoon: daysLeft !== null && daysLeft >= 0 && daysLeft <= 3,
-        customer: o?.partner?.name ?? null,
-        customerPhone: o?.partner?.phone ?? null,
-        sourceWarehouse: o?.warehouse?.name ?? null,
-        remark: o?.remark ?? '',
-      };
-    });
-
-    const summary = {
-      total: items.length,
-      loaned: items.filter((i) => i.kind === 'LOAN').length,
-      repair: items.filter((i) => i.kind === 'REPAIR').length,
-      overdue: items.filter((i) => i.overdue).length,
-      dueSoon: items.filter((i) => i.dueSoon).length,
-      noDueDate: items.filter((i) => !i.dueDate).length,
-    };
-
-    if (keyword) {
-      items = items.filter(
-        (i) =>
-          i.sn.includes(keyword) ||
-          (i.product?.name ?? '').toUpperCase().includes(keyword) ||
-          (i.customer ?? '').toUpperCase().includes(keyword),
-      );
-    }
-    if (q.overdue === '1') items = items.filter((i) => i.overdue);
-
-    // 逾期久的排前面，没设还期的排最后
-    items.sort((a, b) => {
-      if (a.overdue !== b.overdue) return a.overdue ? -1 : 1;
-      if (a.overdue && b.overdue) return b.overdueDays - a.overdueDays;
-      const at = a.dueDate ? new Date(a.dueDate).getTime() : Infinity;
-      const bt = b.dueDate ? new Date(b.dueDate).getTime() : Infinity;
-      if (at !== bt) return at - bt;
-      const ab = a.borrowedAt ? new Date(a.borrowedAt).getTime() : 0;
-      const bb = b.borrowedAt ? new Date(b.borrowedAt).getTime() : 0;
-      return ab - bb;
-    });
-
+    const { items, summary } = await buildLoanRows(q);
     const pageItems = items.slice((page - 1) * pageSize, page * pageSize);
     return { ...paged(pageItems, items.length, page, pageSize), summary };
+  });
+
+  /**
+   * 导出待还清单（Excel）。
+   *
+   * 原来只有前端生成的 CSV：界面上就一个「导出 CSV」按钮，想要 Excel 得人自己另存。
+   * 现在和出入库记录、机型统计一样走服务端，列定义也收在这里 ——
+   * 前端不再自己拼一份，导出和界面看到的是同一套列。
+   */
+  app.get('/export.xlsx', { preHandler: requirePermission('stock:read') }, async (req, reply) => {
+    const { items } = await buildLoanRows(req.query as Record<string, string>);
+    const taken = items.slice(0, LIMITS.exportRows);
+    const sheet: Sheet = {
+      name: '待还清单',
+      header: LOAN_SHEET_HEADER,
+      widths: [16, 8, 10, 30, 30, 14, 10, 12, 12, 24, 14, 18, 12, 12, 24],
+      rows: loanSheetRows(taken),
+    };
+    const buffer = await sheetToXlsx(sheet);
+    sendSheet(reply, sheet, 'xlsx', items.length > taken.length);
+    return reply.send(buffer);
+  });
+
+  /** 同一份数据的 CSV（给脚本、或想用别的软件打开的场合） */
+  app.get('/export', { preHandler: requirePermission('stock:read') }, async (req, reply) => {
+    const { items } = await buildLoanRows(req.query as Record<string, string>);
+    const taken = items.slice(0, LIMITS.exportRows);
+    const sheet: Sheet = {
+      name: '待还清单',
+      header: LOAN_SHEET_HEADER,
+      widths: [16, 8, 10, 30, 30, 14, 10, 12, 12, 24, 14, 18, 12, 12, 24],
+      rows: loanSheetRows(taken),
+    };
+    sendSheet(reply, sheet, 'csv', items.length > taken.length);
+    return reply.send(sheetToCsv(sheet));
   });
 
   /** 归还：自动开一张「借出归还」入库单并确认，机器回到指定库位 */
