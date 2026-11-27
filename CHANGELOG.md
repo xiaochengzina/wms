@@ -53,6 +53,28 @@
   断言"端口先死、60 秒内自己回来、PID 落在临时目录没有覆盖正式那份"。
   用 1 毫秒压不出稳定自杀（登录会在定时器开火前跑完），实测前 4 笔写正常返回 200、第 5 笔才死。
 
+### 工程门禁（本轮新增，全部零依赖）
+
+- **新增 `scripts/conventions-check.mjs`（`npm run test:conventions`，已并入 `check`）**，
+  把六条一直只写在注释里的规矩变成会点名到 `文件:行` 的断言：
+  ① 查询串不许 `req.query as Record<...>` 裸转；② **所有写都要排进写队列**
+  （以前 `docs-drift-check` 只 grep `prisma.$transaction(`，于是它一边打印
+  "✓ 写事务都走 writeTx"一边放着 15 处裸写 —— 那就是本轮唯一实锤的假绿）；
+  ③ 代码里不许再引用转译器 tsx；④ **`.mjs` 里不许出现 TS 类型标注**
+  （Node 不在 `.mjs` 里剥类型，写了就是运行时 SyntaxError —— 本轮崩溃自愈链就断在这一句上）；
+  ⑤ 自检里不许有恒真断言；⑥ 相对导入不许写 `.js`。
+- **这条检查一次就抓到三件真事**：`index.ts` 启动探针两条裸写、
+  `e2e-api.mjs:917` 那句 `check('演示借出数据已还原', true)`（上面 reloan/confirm 的返回一个都没判，
+  所以它无论发生什么都会打 ✓ —— 已改成验机器状态真的回到 LOANED 并挂着出库单号）。
+- **`.editorconfig`**：仓库里同时存在 CRLF 与 LF 文件，而两种都"跑得过去"，
+  差别只在两处：shell 脚本混进回车符时 Linux 报 `bash: command not found`（脚本名后面那个
+  回车就是证据）；以及按换行 split 的代码扫描遇到 CRLF 文件会 0 命中还不报错
+  （本轮我自己写补丁脚本时踩了后者）。
+- **`.githooks/pre-commit` + `pre-push`**：提交前跑"快的"（typecheck / test:docs / test:conventions /
+  test:querykey），推送前跑 `npm run check`。**钩子目录需要每台机器自己启用一次**：
+  `git config core.hooksPath .githooks`（我没有替你改 git 配置）。
+  慢的几项刻意不进 pre-commit —— 门禁一旦慢到让人想 `--no-verify`，它就等于不存在。
+
 ### 数据层：把两条"只写在注释里的口径"落到数据库上
 
 - **`Product.specKey` 改成 NOT NULL**（底线 5 以前只是约定）。可空 + `@unique` 在 SQLite 里

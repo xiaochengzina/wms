@@ -7,7 +7,7 @@ import path from 'node:path';
 import dgram from 'node:dgram';
 import { config } from './env.ts';
 import { AppError, localEndpointAllowed } from './lib/http.ts';
-import { initDatabase, prisma } from './db.ts';
+import { initDatabase, prisma, writeTx } from './db.ts';
 
 import authRoutes from './routes/auth.ts';
 import productRoutes from './routes/products.ts';
@@ -314,12 +314,11 @@ async function selfCheck(): Promise<string[]> {
   // 1. 数据库可写（写一条再删掉）
   const probe = `selfcheck.${Date.now()}`;
   try {
-    await prisma.appSetting.upsert({
-      where: { key: probe },
-      create: { key: probe, value: '1' },
-      update: { value: '1' },
+    // 写一条再删掉，整段走队列（同一个事务，不留半途的探针记录）
+    await writeTx(async (tx) => {
+      await tx.appSetting.upsert({ where: { key: probe }, create: { key: probe, value: '1' }, update: { value: '1' } });
+      return tx.appSetting.delete({ where: { key: probe } });
     });
-    await prisma.appSetting.delete({ where: { key: probe } });
   } catch (err: any) {
     throw new Error(`数据库不可写（${config.dbFile}）：${err?.message ?? err}。请检查文件权限，或是否被其它程序占用。`);
   }

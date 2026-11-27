@@ -1,10 +1,21 @@
-# 统一换行符，避免 Windows/Linux 协作时整文件 diff
-* text=auto
+# 行尾规则不是风格问题，是"这文件在目标平台上跑不跑得起来"的问题。
+# 这个仓库同时有 CRLF 和 LF 的文件，而且两种都能"提交成功"，
+# 差别要到**另一台机器**上才暴露（本轮实测：自愈链的 bat/sh、以及 git 钩子）。
 
-# Windows 批处理和 PowerShell 脚本保持 CRLF，否则可能执行异常
+# 会被 sh / git 执行的文件必须是 LF：带回车时 shebang 变成 `#!/bin/sh\r`，
+# 报错是 "bad interpreter"，而 Windows 上的编辑器默认就会写 CRLF。
+.githooks/* text eol=lf
+*.sh text eol=lf
+scripts/lib/*.mjs text eol=lf
+
+# .bat / .ps1 反过来必须 CRLF（cmd.exe 对 LF 的 for/if 块行为不可靠）
 *.bat text eol=crlf
 *.ps1 text eol=crlf
 
-# 图片按二进制处理
+# 数据与产物
+*.db binary
+*.exe binary
+*.zip binary
+*.tar.gz binary
 *.png binary
 *.jpg binary

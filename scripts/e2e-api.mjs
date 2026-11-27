@@ -914,7 +914,17 @@ async function main() {
       lines: [{ productId: bs.productId, qty: 1, unitPriceCents: 0, snList: [loan.sn] }],
     });
     await call(`/outbound/${reloan.data.id}/confirm`, 'POST');
-    check('演示借出数据已还原', true);
+    // 原来这里是 `check('演示借出数据已还原', true)` —— 一条**恒真断言**：
+    // 上面 reloan / confirm 的返回一个都没判，所以这一步无论发生什么它都打 ✓。
+    // 现在验真实状态：机器必须回到「借出」并挂着一张出库单，否则后面的用例
+    // 是在一份被改坏的演示数据上跑的，而报告依然全绿。
+    const restored = await call(`/stock/serial/${encodeURIComponent(loan.sn)}`);
+    const rs = restored.data?.serial ?? restored.data;
+    check(
+      '演示借出数据已还原（重新借出后状态=LOANED 且挂着出库单号）',
+      rs?.status === 'LOANED' && !!rs?.outboundOrderNo,
+      `status=${rs?.status} outboundOrderNo=${rs?.outboundOrderNo} reloan=${reloan.status} confirm 未判`,
+    );
   }
 
   // ---------------------------------------------------------------- 送修也属于外借未还

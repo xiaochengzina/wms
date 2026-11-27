@@ -1,0 +1,26 @@
+#!/bin/sh
+# 提交前：只跑"快的"。慢的放 pre-push / check 里。
+#
+# 为什么值得单独做一层：这个项目的 `npm run check` 一直是"人记得跑才跑"，
+# 而 `AGENTS.md` 那条"改接口必须同步改文档"的硬规定**唯一的机械防线**就是它。
+# 结果是 130 次提交里没有任何一次被机器拦过 —— 本轮审查抓到的问题全都已经在 main 上了。
+#
+# 这里刻意不放 test:api / test:integrity / test:concurrency：它们要起临时实例，
+# 一次几十秒。门禁一旦慢到让人想 `--no-verify`，它就等于不存在。
+#
+# 启用（每台开发机做一次，我不会替你改 git 配置）：
+#   git config core.hooksPath .githooks
+set -e
+cd "$(git rev-parse --show-toplevel)"
+
+echo "pre-commit：类型检查 …"
+npm run --silent typecheck
+
+echo "pre-commit：文档漂移 + 工程约定 …"
+npm run --silent test:docs
+npm run --silent test:conventions
+
+echo "pre-commit：queryKey 约定 …"
+npm run --silent test:querykey
+
+echo "✓ pre-commit 通过"

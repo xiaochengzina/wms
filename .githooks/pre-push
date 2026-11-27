@@ -1,0 +1,10 @@
+#!/bin/sh
+# 推送前跑完整门禁（约 75 秒）。
+#
+# 用 `git push --no-verify` 绕过它是你的自由，但请知道绕过的正是
+# "接口改了文档没改""写没排队""恒真断言"这几道唯一的机械防线。
+set -e
+cd "$(git rev-parse --show-toplevel)"
+echo "pre-push：npm run check …"
+npm run --silent check
+echo "✓ pre-push 通过"

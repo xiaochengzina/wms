@@ -1,0 +1,25 @@
+# 编辑器统一约定。这个仓库里同时存在 CRLF 和 LF 的文件，而且两种都被"跑得过"——
+# 于是差别只在两个地方暴露：
+#   1) `scripts/*.sh` 带 \r 时，Linux 上是 `bash\r: command not found`
+#      （package.mjs 的 writeSh() 已经在防这一类，但只在打包时防，编辑器还是会写进来）
+#   2) 自检断言里按 \n split 的代码扫描会静默漏检（本轮就有人用 \n 拼多行匹配串，
+#      遇到 CRLF 文件 0 命中还不报错）
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 2
+
+[*.{bat,cmd,ps1}]
+# cmd.exe 与 PowerShell 的传统：这两类文件保持 CRLF，且 .ps1 必须带单个 UTF-8 BOM
+# （install-autostart.ps1 之前就混了两个 BOM，PowerShell 把第二个当正文，第 1 行就解析失败）
+end_of_line = crlf
+
+[*.{ts,tsx,mjs}]
+# 服务端靠 Node 原生类型剥离直接跑 .ts；.mjs 里不能出现任何 TS 标注
+# （Node 不在 .mjs 里剥类型 —— 由 scripts/conventions-check.mjs 拦）
+max_line_length = 140
