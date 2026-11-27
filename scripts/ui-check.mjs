@@ -7,6 +7,8 @@
  */
 import { launchBrowser, WAIT } from './lib/browser.mjs';
 import { checkTarget } from './lib/instance.mjs';
+import { specLine } from '../src/shared/spec.ts';
+import { LIMITS } from '../src/shared/constants.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import { cleanupDbUrl } from './lib/db-url.mjs';
@@ -44,8 +46,15 @@ await context.addInitScript(() => {
 });
 const page = await context.newPage();
 
+/** 当前被打断的那条接口（正则匹配 URL）；null 表示没有计划内的失败。声明在监听器之前，避免 TDZ */
+let plannedFail = null;
+
 page.on('console', (msg) => {
-  if (msg.type() === 'error') errors.push(`[console] ${msg.text()}`);
+  if (msg.type() === 'error') {
+    // 计划内的 500 会让浏览器自己吐一句 "Failed to load resource"，和上面同源，一起放过
+    if (plannedFail && /Failed to load resource/.test(msg.text())) return;
+    errors.push(`[console] ${msg.text()}`);
+  }
 });
 page.on('pageerror', (err) => errors.push(`[pageerror] ${err.message}`));
 page.on('requestfailed', (req) => {
@@ -56,9 +65,52 @@ page.on('requestfailed', (req) => {
 page.on('response', (res) => {
   const u = res.url();
   if (res.status() >= 400 && u.includes('/api/')) {
+    // 下面 screen-detail-truth / locations-loaderror 两步会**故意**把某个接口打成 500，
+    // 用来验"取数失败 ≠ 库位是空的"。没有这个开关的话自检会红在我自己造的故障上，
+    // 真正要看的那条断言反而被淹掉。
+    if (plannedFail && plannedFail.test(u)) return;
     errors.push(`[http ${res.status()}] ${res.request().method()} ${u}`);
   }
 });
+
+/** 真值一律从接口拿，不从界面拿（否则"界面显示 X"和"接口给 X"就成了互相印证的两句话） */
+async function apiGet(p) {
+  const r = await context.request.get(`${BASE}/api${p}`);
+  if (!r.ok()) throw new Error(`接口 GET ${p} 返回 ${r.status()}`);
+  return r.json();
+}
+async function apiSend(method, p, data) {
+  const r = await context.request.fetch(`${BASE}/api${p}`, { method, data });
+  if (!r.ok()) throw new Error(`接口 ${method} ${p} 返回 ${r.status()}：${(await r.text()).slice(0, 160)}`);
+  return r.json().catch(() => ({}));
+}
+const apiPost = (p, data) => apiSend('POST', p, data);
+const apiDel = (p) => apiSend('DELETE', p);
+
+/** 轮询到条件成立（最多 ms）；用来等 react-query 的 retry 跑完，而不是猜一个固定 sleep */
+async function until(fn, ms = 9000) {
+  const t0 = Date.now();
+  for (;;) {
+    const v = await fn();
+    if (v) return v;
+    if (Date.now() - t0 > ms) return v;
+    await page.waitForTimeout(300);
+  }
+}
+
+/**
+ * 只看**当前打开着**的弹窗正文。
+ * Screen.tsx 的两个 Modal 都没有 destroyOnHidden，关掉后 DOM 还在（只是 wrap 被 display:none），
+ * 用全局 getByText 会把上一个弹窗的文案算进来 —— 于是"这条文案不该出现"的断言必然假失败。
+ */
+function openModalText() {
+  return page.evaluate(() =>
+    [...document.querySelectorAll('.ant-modal-wrap')]
+      .filter((w) => getComputedStyle(w).display !== 'none')
+      .map((w) => (w.innerText || '').replace(/\s+/g, ' '))
+      .join('\n'),
+  );
+}
 
 async function shot(name) {
   await page.screenshot({ path: path.join(OUT, `${name}.png`), fullPage: false });
@@ -142,8 +194,219 @@ await step('screen-location', async () => {
   await page.waitForTimeout(400);
 });
 
+// ---------------------------------------------------------------- 大屏：每一块数字都跟接口逐个对
+// 拆 Screen.tsx（把 TrendSpark / TrendCard / 热力块 / 机型列表 / 明细弹窗提出去）之前先把内容钉住。
+// 上面 screen-locate / screen-location 只断言"弹窗出现了"，属于流程级：
+// 拆分时把某个组件的 props 接错，表现是"那一块数不对 / 那一块空白"，流程断言照样全绿。
+const checkScreenTruth = async () => {
+  // 前面的入库/出库帮界面自己会重取，但还没等到落地；先按一次刷新让 DOM 跑到最新，
+  // 再取接口真值，否则对不上是时序问题而不是渲染问题。
+  await page.getByRole('button', { name: '刷新' }).click();
+  await page.waitForTimeout(1500);
+  const sc = await apiGet('/stock/screen');
+  const ledger = await apiGet('/stock/ledger?pageSize=8');
+  const t = sc.totals;
+
+  const dom = await page.evaluate(() => {
+    const cards = [...document.querySelectorAll('.ant-card')];
+    const byText = (kw) => cards.find((c) => (c.textContent || '').includes(kw));
+    const digits = (el) => parseInt((el?.textContent || '').replace(/[^\d]/g, ''), 10);
+    const kpi = {};
+    for (const kw of ['在库机器', '在库货值', '在库机型', '外借未还']) {
+      kpi[kw] = digits(byText(kw)?.querySelector('div.wms-num'));
+    }
+    const tiles = [...document.querySelectorAll('[role="button"][aria-label^="库位 "]')].map((el) => {
+      const m = (el.getAttribute('aria-label') || '').match(/^库位 (\S+) .*?(\d+)\s*台$/);
+      return { code: m?.[1], qty: Number(m?.[2]) };
+    });
+    const modelCard = byText('在库机型 TOP');
+    const models = [...(modelCard?.querySelectorAll('[role="button"]') ?? [])].map((el) => ({
+      name: (el.querySelector('.ant-typography')?.textContent || '').trim(),
+      qty: digits(el.querySelector('.wms-num')),
+    }));
+    const trend7 = [...cards]
+      .filter((c) => /^近 7 日(入|出)库$/.test((c.querySelector('.ant-card-head-title')?.textContent || '').trim()))
+      .map((c) => parseInt((c.querySelector('.ant-card-extra')?.textContent || '').match(/日合计\s*([\d,]+)\s*台/)?.[1]?.replace(/,/g, '') ?? -1, 10));
+    const today = [...(byText('今日出入库')?.querySelectorAll('div.wms-num') ?? [])].map((el) => digits(el));
+    const unassignedTag = [...document.querySelectorAll('.ant-tag')].some((x) => (x.textContent || '').includes('未归位'));
+    const locCountText = (byText('库位分布')?.querySelector('.ant-card-head')?.textContent || '').match(/(\d+)\s*个库位/)?.[1];
+    const recent = [...(byText('最近出入库')?.querySelectorAll('.ant-table-tbody .ant-table-row') ?? [])].map(
+      (r) => (r.querySelectorAll('.wms-sn')[0]?.textContent || '').trim(),
+    );
+    return { kpi, tiles, models, trend7, today, unassignedTag, locCountText, recent };
+  });
+
+  const bad = [];
+  // 四张 KPI 卡：标题里就有"在库机器/在库机型"，值必须是接口 totals 的那个数
+  if (dom.kpi['在库机器'] !== t.qty) bad.push(`在库机器 界面 ${dom.kpi['在库机器']} / 接口 ${t.qty}`);
+  if (Math.abs((dom.kpi['在库货值'] ?? -1) - Math.round(t.valueCents / 100)) > 1) {
+    bad.push(`在库货值 界面 ${dom.kpi['在库货值']} / 接口 ${Math.round(t.valueCents / 100)}`);
+  }
+  if (dom.kpi['在库机型'] !== t.productKinds) bad.push(`在库机型 界面 ${dom.kpi['在库机型']} / 接口 ${t.productKinds}`);
+  if (dom.kpi['外借未还'] !== t.loaned) bad.push(`外借未还 界面 ${dom.kpi['外借未还']} / 接口 ${t.loaned}`);
+  if (dom.locCountText !== String(t.locationCount)) {
+    bad.push(`库位分布标题的库位数 界面 ${dom.locCountText} / 接口 ${t.locationCount}`);
+  }
+
+  // 热力块：数量与每一块的台数都要等于接口（拆分最容易掉的就是"少渲染一个分组"）
+  const truthTiles = Object.fromEntries(sc.locations.map((l) => [l.code, l.qty]));
+  if (dom.tiles.length !== sc.locations.length) {
+    bad.push(`热力块数量 界面 ${dom.tiles.length} / 接口 ${sc.locations.length}`);
+  }
+  for (const x of dom.tiles) {
+    if (!x.code || Number.isNaN(x.qty)) bad.push(`热力块 aria-label 读不出台数：${JSON.stringify(x)}`);
+    else if (truthTiles[x.code] === undefined) bad.push(`界面有热力块 ${x.code}，接口里没有`);
+    else if (truthTiles[x.code] !== x.qty) bad.push(`${x.code} 热力块 ${x.qty} 台 / 接口 ${truthTiles[x.code]} 台`);
+  }
+
+  // 机型 TOP：条数 + 每一条的名字和台数
+  if (dom.models.length !== sc.models.length) {
+    bad.push(`机型 TOP 条数 界面 ${dom.models.length} / 接口 ${sc.models.length}`);
+  }
+  sc.models.forEach((m, i) => {
+    const d = dom.models[i];
+    if (!d) return;
+    if (d.name !== m.name || d.qty !== m.qty) {
+      bad.push(`机型 TOP 第 ${i + 1} 条 界面「${d.name} ${d.qty}」/ 接口「${m.name} ${m.qty}」`);
+    }
+  });
+
+  // 近 7 日两张卡的合计 + 今日卡（今日卡最容易错成 7 日合计）
+  const sumIn = sc.trend.reduce((s, d) => s + d.inQty, 0);
+  const sumOut = sc.trend.reduce((s, d) => s + d.outQty, 0);
+  if (dom.trend7[0] !== sumIn || dom.trend7[1] !== sumOut) {
+    bad.push(`7 日合计 界面 ${dom.trend7.join('/')} / 接口 ${sumIn}/${sumOut}`);
+  }
+  const todayPoint = sc.trend[sc.trend.length - 1];
+  if (dom.today.length !== 2) bad.push(`今日出入库卡没读到两个数字：${JSON.stringify(dom.today)}`);
+  else if (dom.today[0] !== todayPoint.inQty || dom.today[1] !== todayPoint.outQty) {
+    bad.push(`今日出入库 界面 ${dom.today.join('/')} / 接口 ${todayPoint.inQty}/${todayPoint.outQty}`);
+  }
+  // 两个数恰好等于 7 日合计时这条断言区分不出"今日"和"合计"，说出来别假装验过了
+  const todayDistinguishable = todayPoint.inQty !== sumIn || todayPoint.outQty !== sumOut;
+
+  // 未归位标记只在真有未归位机器时出现（条件写反 / 写死都会在这里红）
+  if (dom.unassignedTag !== (t.unassigned > 0)) {
+    bad.push(`未归位 Tag 显示=${dom.unassignedTag}，接口 unassigned=${t.unassigned}`);
+  }
+
+  // 最近出入库表格：行数与每一行的序列号都要等于 /stock/ledger 的前 8 条
+  const wantRecent = (ledger.items ?? []).map((r) => r.serial?.sn ?? '—');
+  if (dom.recent.join(',') !== wantRecent.join(',')) {
+    bad.push(
+      `最近出入库列表不一致：界面 ${dom.recent.length} 行 / 接口 ${wantRecent.length} 行；` +
+        `首个不同处 #${wantRecent.findIndex((x, i) => x !== dom.recent[i])} ` +
+        `界面 ${JSON.stringify(dom.recent.slice(0, 9))} / 接口 ${JSON.stringify(wantRecent.slice(0, 9))}`,
+    );
+  }
+
+  if (bad.length) errors.push(`[screen-truth] ${bad.slice(0, 12).join(' ; ')}`);
+  else {
+    console.log(
+      `     大屏对接口 OK：${dom.tiles.length} 个热力块 + ${dom.models.length} 条机型 + KPI/趋势/流水` +
+        (todayDistinguishable ? '' : '（注意：今日数恰好等于 7 日合计，这一项本次区分度为 0）'),
+    );
+  }
+  await shot('04b-screen-truth');
+};
+
+// ---------------------------------------------------------------- 大屏库位明细：空态 / 有货 / 取数失败三分支
+const checkScreenDetail = async () => {
+  const sc = await apiGet('/stock/screen');
+  const wh0 = sc.warehouses[0];
+  if (!wh0) throw new Error('接口没有仓库，这一条等于没测');
+  const EMPTY_CODE = `ZE${stamp.slice(-4)}`;
+  const tile = (code) => page.locator(`[role="button"][aria-label^="库位 ${code} "]`).first();
+  const modalSns = () =>
+    page.evaluate(() => {
+      const w = [...document.querySelectorAll('.ant-modal-wrap')].find((x) => getComputedStyle(x).display !== 'none');
+      return [...(w?.querySelectorAll('.ant-table-tbody .ant-table-row') ?? [])].map((r) =>
+        (r.querySelector('.wms-sn')?.textContent || '').trim(),
+      );
+    });
+
+  try {
+    // 现建一个没有机器的库位：让"这个库位目前是空的"这句话**只**在真空时出现
+    await apiPost(`/warehouses/${wh0.id}/locations`, { code: EMPTY_CODE, name: '自检空库位', capacity: null });
+    await page.getByRole('button', { name: '刷新' }).click();
+    await until(async () => (await tile(EMPTY_CODE).count()) > 0);
+    if (!(await tile(EMPTY_CODE).count())) throw new Error(`新建的空库位 ${EMPTY_CODE} 没出现在热力块里`);
+    await tile(EMPTY_CODE).click();
+    await page.waitForTimeout(900);
+    let txt = await openModalText();
+    if (!txt.includes('这个库位目前是空的')) {
+      errors.push(`[screen-detail] 空库位 ${EMPTY_CODE} 的明细里没有空态文案：${txt.slice(0, 90)}`);
+    }
+    if (txt.includes('没取到')) errors.push(`[screen-detail] 接口正常却报了"没取到"：${txt.slice(0, 90)}`);
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(400);
+
+    // A-01-01 在上面 screen-location 那步已经点开过（缓存里有数据），这里换两个没点过的
+    const full = sc.locations.filter((l) => l.qty > 0 && l.code !== 'A-01-01');
+    if (full.length < 2) throw new Error(`有机器的库位只有 ${full.length} 个，无法同时验"有货"和"取数失败"两条分支`);
+
+    const A = full[0];
+    const apiA = await apiGet(`/stock/serials?locationId=${A.id}&pageSize=${Math.min(200, LIMITS.pageSizeMax)}`);
+    if (apiA.total > apiA.items.length) {
+      console.log(`     （${A.code} 有 ${apiA.total} 台，超过一屏 ${apiA.items.length} 台，这条只核对前一部分）`);
+    }
+    await tile(A.code).click();
+    await until(async () => (await modalSns()).length > 0);
+    txt = await openModalText();
+    const shownA = (await modalSns()).sort();
+    const wantA = apiA.items.map((i) => i.sn).sort();
+    if (shownA.join(',') !== wantA.join(',')) {
+      errors.push(
+        `[screen-detail] ${A.code} 弹窗序列号集合 ≠ 接口：界面 ${shownA.length} 个 ${shownA.slice(0, 3).join('/')}；` +
+          `接口 ${wantA.length} 个 ${wantA.slice(0, 3).join('/')}`,
+      );
+    }
+    if (txt.includes('这个库位目前是空的')) {
+      errors.push(`[screen-detail] ${A.code} 明明有 ${apiA.total} 台却显示"这个库位目前是空的"`);
+    }
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(400);
+
+    // 把 B 的明细接口打成 500：这一支必须走 LoadError，不能退回空态
+    const B = full[1];
+    plannedFail = new RegExp(`/api/stock/serials\\?locationId=${B.id}`);
+    await page.route('**/api/stock/serials*', async (route) => {
+      if (route.request().url().includes(`locationId=${B.id}`)) {
+        return route.fulfill({
+          status: 500,
+          contentType: 'application/json',
+          body: JSON.stringify({ message: '自检故意注入的 500' }),
+        });
+      }
+      return route.continue();
+    });
+    await tile(B.code).click();
+    const gotErr = await until(async () => (await openModalText()).includes('没取到'), 14000);
+    txt = await openModalText();
+    if (!gotErr) {
+      errors.push(`[screen-detail] ${B.code} 明细接口 500 之后没有出现"没取到"（失败被伪装成空态了？）：${txt.slice(0, 90)}`);
+    }
+    if (txt.includes('这个库位目前是空的')) {
+      errors.push(`[screen-detail] ${B.code} 取数失败却宣称"这个库位目前是空的" —— 这正是本轮修掉的假空态`);
+    }
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(400);
+    if (!errors.some((e) => e.startsWith('[screen-detail]'))) console.log(`     三分支 OK：空态 / ${A.code} 台数集合 / ${B.code} 失败可见`);
+  } finally {
+    await page.unroute('**/api/stock/serials*').catch(() => {});
+    plannedFail = null;
+    const locs = await apiGet(`/warehouses/${wh0.id}/locations`).catch(() => []);
+    const hit = locs.find((l) => l.code === EMPTY_CODE);
+    if (hit) await apiDel(`/warehouses/${wh0.id}/locations/${hit.id}`).catch(() => undefined);
+    await page.getByRole('button', { name: '刷新' }).click().catch(() => {});
+    await page.waitForTimeout(800);
+  }
+};
+
 // ---------------------------------------------------------------- 入库
 await step('inbound-form', async () => {
+
+
   await page.locator('.ant-menu-item', { hasText: '入库' }).first().click();
   await page.getByText('粘贴 Excel 里的一整行').first().waitFor({ timeout: WAIT });
   await page.waitForTimeout(600);
@@ -331,6 +594,12 @@ await step('screen-after', async () => {
   await shot('10-screen-after');
 });
 
+// 内容逐块对接口 + 空态/失败分支两步放在这里而不是大屏刚打开时：
+// 入库贴的行日期是 2026-11-22（不是今天）、出库是今天，于是「今日」和「7 日合计」
+// 终于是两个不同的数 —— 在空大屏上跑，两者都是 0，"今日卡被错显成 7 日合计"这种错根本测不出来。
+await step('screen-truth', checkScreenTruth);
+await step('screen-detail-truth', checkScreenDetail);
+
 // ---------------------------------------------------------------- 库位管理
 await step('locations', async () => {
   await page.locator('.ant-menu-item', { hasText: '库位管理' }).first().click();
@@ -442,6 +711,307 @@ if (!READONLY) await step('location-crud', async () => {
   await page.waitForTimeout(600);
   await shot('11b-location-crud');
   console.log(`     库位 ${LOC_CODE} 已新建并删除`);
+});
+
+// ---------------------------------------------------------------- 库位页：台数 / 明细集合 / 失败可见
+// 拆 Locations.tsx（两个 Tab + 4 个 Modal 提到 web/src/pages/locations/）之前的回归网。
+// 上面 location-move 已经逐个核对过一次台数，但那是**移位之后**；这里补的是
+// 卡片台数、明细表格的序列号集合、超容标记、以及取数失败时不许伪装成空态。
+if (!READONLY) await step('locations-truth', async () => {
+  const sc = await apiGet('/stock/screen');
+  const wh0 = sc.warehouses[0];
+  const expect = sc.locations.filter((l) => l.warehouseId === wh0.id);
+  const tiles = await page.evaluate(() =>
+    [...document.querySelectorAll('[role="button"][aria-label^="库位 "]')].map((el) => {
+      const m = (el.getAttribute('aria-label') || '').match(/^库位 (\S+) .*?(\d+)\s*台$/);
+      return { code: m?.[1], qty: Number(m?.[2]) };
+    }),
+  );
+  const bad = [];
+  if (tiles.length !== expect.length) {
+    bad.push(`库位分布卡片只列当前仓库，界面 ${tiles.length} 块 / 接口 ${expect.length} 个（仓库 ${wh0.name}）`);
+  }
+  const truth = Object.fromEntries(expect.map((l) => [l.code, l.qty]));
+  for (const x of tiles) {
+    if (truth[x.code] === undefined) bad.push(`界面上有 ${x.code}，接口这个仓库里没有`);
+    else if (truth[x.code] !== x.qty) bad.push(`${x.code} 卡片 ${x.qty} 台 / 接口 ${truth[x.code]} 台`);
+  }
+  const sumQty = expect.reduce((s, l) => s + l.qty, 0);
+  const head = await page.evaluate(() => document.body.innerText.replace(/\s+/g, ' '));
+  if (!new RegExp(`${sumQty} 台在库`).test(head)) bad.push(`页头「共 N 个库位 · M 台在库」的 M 对不上接口合计 ${sumQty}`);
+
+  // 明细表：选中一个有货库位，表里的序列号集合必须等于 /stock/serials?locationId= 的那一批
+  const target = expect.find((l) => l.qty > 0);
+  if (!target) throw new Error('当前仓库没有在库机器的库位，明细集合这一条等于没测');
+  await page.locator(`[role="button"][aria-label^="库位 ${target.code} "]`).first().click();
+  await until(
+    async () =>
+      (await page.evaluate(
+        (c) =>
+          [...document.querySelectorAll('.ant-card-head-title')].some((x) => (x.textContent || '').trim() === `库位 ${c}`),
+        target.code,
+      )),
+  );
+  await page.waitForTimeout(700);
+  const apiT = await apiGet(`/stock/serials?locationId=${target.id}&pageSize=${Math.min(300, LIMITS.pageSizeMax)}`);
+  const shownT = await page.evaluate(() => {
+    const card = [...document.querySelectorAll('.ant-card')].find(
+      (c) => (c.querySelector('.ant-card-head-title')?.textContent || '').trim().startsWith('库位 '),
+    );
+    return [...(card?.querySelectorAll('.ant-table-tbody .ant-table-row') ?? [])].map((r) =>
+      (r.querySelector('.wms-sn')?.textContent || '').trim(),
+    );
+  });
+  // 明细表逐列核对：型号 = product.name、配置 = specLine(product)、入库价 = costCents、备注 = remark。
+  // 拆分时"两个 render 互换"或"配置列忘了把 product 传下去"不会改变行数，
+  // 只让某一列说错话 —— 上一版这条断言就漏在这里（变异 E1 当时没被抓到）。
+  const grid = await page.evaluate(() => {
+    const card = [...document.querySelectorAll('.ant-card')].find(
+      (c) => (c.querySelector('.ant-card-head-title')?.textContent || '').trim().startsWith('库位 '),
+    );
+    return [...(card?.querySelectorAll('.ant-table-tbody .ant-table-row') ?? [])].map((r) =>
+      [...r.querySelectorAll('td')].map((td) => (td.innerText || '').replace(/\s+/g, ' ').trim()),
+    );
+  });
+  const bySn = Object.fromEntries(apiT.items.map((i) => [i.sn, i]));
+  for (const cols of grid) {
+    const api = bySn[cols[1]];
+    if (!api) continue;
+    if (cols[2] !== (api.product?.name ?? '')) {
+      bad.push(`${cols[1]} 型号列「${cols[2]}」≠ 接口「${api.product?.name}」`);
+    }
+    const spec = specLine(api.product);
+    if (spec && cols[3] !== spec) bad.push(`${cols[1]} 配置列「${cols[3]}」≠ specLine「${spec}」`);
+    if (Math.round(Number((cols[5] || '0').replace(/[^\d.]/g, '') || 0) * 100) !== api.costCents) {
+      bad.push(`${cols[1]} 入库价列「${cols[5]}」≠ 接口 ${api.costCents} 分`);
+    }
+    if (api.remark && !cols[cols.length - 1].includes(api.remark)) {
+      bad.push(`${cols[1]} 备注列「${cols[cols.length - 1]}」里没有接口的「${api.remark}」`);
+    }
+  }
+  if (shownT.sort().join(',') !== apiT.items.map((i) => i.sn).sort().join(',')) {
+    bad.push(
+      `${target.code} 明细表序列号 ≠ 接口：界面 ${shownT.length} 行 ${shownT.slice(0, 3).join('/')}；` +
+        `接口 ${apiT.items.length} 行 ${apiT.items.map((i) => i.sn).sort().slice(0, 3).join('/')}`,
+    );
+  }
+  if (apiT.total > apiT.items.length) console.log(`     （${target.code} 共 ${apiT.total} 台，超过一屏，只核对前 ${apiT.items.length} 行）`);
+  if (shownT.length && shownT.length !== target.qty) {
+    bad.push(`${target.code} 卡片写 ${target.qty} 台，明细表却列了 ${shownT.length} 行`);
+  }
+  if (bad.length) errors.push(`[locations-truth] ${bad.slice(0, 10).join(' ; ')}`);
+  else console.log(`     库位页对接口 OK（${tiles.length} 块 / ${target.code} 明细 ${shownT.length} 行逐号核对）`);
+});
+
+// 库位明细取数失败时必须走 LoadError，不能显示"这个库位是空的"
+if (!READONLY) await step('locations-loaderror', async () => {
+  const sc = await apiGet('/stock/screen');
+  const wh0 = sc.warehouses[0];
+  const full = sc.locations.filter((l) => l.warehouseId === wh0.id && l.qty > 0);
+  const B = full[1] ?? full[0];
+  if (!B) throw new Error('当前仓库没有在库机器的库位');
+  const cardText = () =>
+    page.evaluate(() => {
+      const card = [...document.querySelectorAll('.ant-card')].find(
+        (c) => (c.querySelector('.ant-card-head-title')?.textContent || '').trim().startsWith('库位 '),
+      );
+      return (card?.innerText || '').replace(/\s+/g, ' ');
+    });
+  try {
+    plannedFail = new RegExp(`/api/stock/serials\\?locationId=${B.id}`);
+    await page.route('**/api/stock/serials*', async (route) => {
+      if (route.request().url().includes(`locationId=${B.id}`)) {
+        return route.fulfill({
+          status: 500,
+          contentType: 'application/json',
+          body: JSON.stringify({ message: '自检故意注入的 500' }),
+        });
+      }
+      return route.continue();
+    });
+    await page.locator(`[role="button"][aria-label^="库位 ${B.code} "]`).first().click();
+    // 再点一次刷新：万一这个库位此前被点过、结果还在 staleTime 里缓存着，
+    // 不打的话这条断言就会因为"根本没发请求"而假通过。
+    await page.getByRole('button', { name: '刷新' }).click();
+    const ok = await until(async () => (await cardText()).includes('没取到'), 14000);
+    const txt = await cardText();
+    if (!ok) errors.push(`[locations-loaderror] ${B.code} 明细接口 500 后没有出现"没取到"：${txt.slice(0, 90)}`);
+    if (txt.includes('这个库位是空的')) {
+      errors.push(`[locations-loaderror] ${B.code} 取数失败却显示"这个库位是空的"（失败被伪装成空）`);
+    }
+    if (!errors.some((e) => e.startsWith('[locations-loaderror]'))) console.log(`     ${B.code} 取数失败可见（LoadError 分支在）`);
+  } finally {
+    await page.unroute('**/api/stock/serials*').catch(() => {});
+    plannedFail = null;
+    await page.waitForTimeout(400);
+  }
+});
+
+// 按序列号移位弹窗：这一块的 props 最多（型号/配置/当前库位/状态四列 + 问题清单 + ok 按钮台数），
+// 拆成 MoveBySnTab/Modal 时最容易接错，而它错了不会让任何流程断言变红。
+if (!READONLY) await step('locations-snmove', async () => {
+  const sc = await apiGet('/stock/screen');
+  const wh0 = sc.warehouses[0];
+  const one = (await apiGet(`/stock/serials?warehouseId=${wh0.id}&status=IN_STOCK&pageSize=1`)).items[0];
+  if (!one) throw new Error('没有在库机器，按序列号移位这一条等于没测');
+  const BOGUS = `NOPE${stamp.slice(-5)}`;
+  await page.getByRole('button', { name: '按序列号移位' }).click();
+  await page.waitForTimeout(500);
+  await page.locator('.ant-modal textarea').first().fill(`${one.sn}\n${BOGUS}`);
+  await until(async () => (await page.locator('.ant-modal .ant-table-tbody .ant-table-row').count()) >= 2, 12000);
+  await page.waitForTimeout(500);
+
+  const rows = await page.evaluate(() =>
+    [...document.querySelectorAll('.ant-modal .ant-table-tbody .ant-table-row')].map((r) =>
+      [...r.querySelectorAll('td')].map((td) => (td.innerText || '').trim()),
+    ),
+  );
+  const bad = [];
+  const real = rows.find((c) => c[0] === one.sn);
+  if (!real) bad.push(`弹窗表格里没有 ${one.sn} 这一行`);
+  else {
+    if (real[1] !== (one.product?.name ?? '')) bad.push(`型号列「${real[1]}」≠ 接口「${one.product?.name}」`);
+    const spec = specLine(one.product);
+    if (spec && !real[2].includes(spec)) bad.push(`配置列「${real[2]}」不含接口 specLine「${spec}」`);
+    if (one.location?.code && !real[3].includes(one.location.code)) bad.push(`当前库位列「${real[3]}」≠ 接口「${one.location.code}」`);
+    if (!real[4].includes('在库')) bad.push(`状态列「${real[4]}」没写「在库」`);
+  }
+  const bogus = rows.find((c) => c[0] === BOGUS);
+  if (!bogus) bad.push('查不到的序列号没有列成一行');
+  else if (!bogus[4].includes('不存在')) bad.push(`查不到的那一行状态列是「${bogus[4]}」，应为「不存在」`);
+
+  const alerts = await page.evaluate(() => {
+    const m = [...document.querySelectorAll('.ant-modal')].find((x) =>
+      (x.querySelector('.ant-modal-title')?.textContent || '').includes('按序列号移位'),
+    );
+    return [...(m?.querySelectorAll('.ant-alert') ?? [])].map((a) => (a.innerText || '').replace(/\s+/g, ' '));
+  });
+  const prob = alerts.find((t) => t.includes('不会被移动'));
+  if (!prob) bad.push('没有出现「N 台不会被移动」的问题清单');
+  else {
+    if (!prob.includes('1 台')) bad.push(`问题清单标题应为「1 台不会被移动」：${prob.slice(0, 40)}`);
+    if (!prob.includes(`${BOGUS}：系统里没有这台机器`)) bad.push(`问题清单没点名 ${BOGUS}：${prob.slice(0, 70)}`);
+    if (prob.includes(one.sn)) bad.push(`在库的 ${one.sn} 被错列进「不会被移动」`);
+  }
+  if (!alerts.some((t) => t.includes(`一次最多 ${LIMITS.serialResolve} 个`) || t.includes(`一次最多 ${LIMITS.serialResolve} 个序列号`))) {
+    const bodyTxt = await page.evaluate(() => {
+      const m = [...document.querySelectorAll('.ant-modal')].find((x) =>
+        (x.querySelector('.ant-modal-title')?.textContent || '').includes('按序列号移位'),
+      );
+      return (m?.innerText || '').replace(/\s+/g, ' ');
+    });
+    if (!bodyTxt.includes(`一次最多 ${LIMITS.serialResolve} 个`)) {
+      bad.push(`弹窗里没有引用 LIMITS.serialResolve（${LIMITS.serialResolve}）的上限文案`);
+    }
+  }
+  const okText = await page.evaluate(() => {
+    const m = [...document.querySelectorAll('.ant-modal')].find((x) =>
+      (x.querySelector('.ant-modal-title')?.textContent || '').includes('按序列号移位'),
+    );
+    return (m?.querySelector('.ant-modal-footer .ant-btn-primary')?.textContent || '').trim();
+  });
+  if (okText.replace(/\s/g, '') !== '移动1台') bad.push(`确定按钮文案是「${okText}」，应为「移动 1 台」`);
+
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(500);
+  if (bad.length) errors.push(`[locations-snmove] ${bad.slice(0, 5).join(' ; ')}`);
+  else console.log(`     按序列号移位弹窗逐列核对 OK（${one.sn} 在库 / ${BOGUS} 不存在）`);
+});
+
+// 超容标记：造一个"限 1 台却放了 2 台"的库位，档案 Tab 的容量列必须标红说破
+if (!READONLY) await step('locations-overcap', async () => {
+  const sc = await apiGet('/stock/screen');
+  const wh0 = sc.warehouses[0];
+  const OVER = `ZC${stamp.slice(-4)}`;
+  const FIT = `ZK${stamp.slice(-4)}`;
+  const a = await apiPost(`/warehouses/${wh0.id}/locations`, { code: OVER, name: '自检超容库位', capacity: 5 });
+  let b = null;
+  const pool = await apiGet(`/stock/serials?warehouseId=${wh0.id}&status=IN_STOCK&pageSize=10`);
+  const pick = pool.items ?? [];
+  if (pick.length < 3) {
+    await apiDel(`/warehouses/${wh0.id}/locations/${a.id}`).catch(() => undefined);
+    throw new Error(`在库机器只有 ${pick.length} 台，凑不出超容场景`);
+  }
+  const origin = Object.fromEntries(pick.slice(0, 3).map((s) => [s.id, s.location?.id ?? null]));
+  try {
+    b = await apiPost(`/warehouses/${wh0.id}/locations`, { code: FIT, name: '自检限容未超', capacity: 5 });
+    await apiPost('/stock/move-location', { serialIds: pick.slice(0, 2).map((s) => s.id), locationId: a.id });
+    await apiPost('/stock/move-location', { serialIds: [pick[2].id], locationId: b.id });
+    // 移库进去时后端按上限拦（限 5 装 2 台过得去），所以超容要**先塞满再改小上限**来造 ——
+    // 这正是 capacity.ts 注释里的语义："已经在架上的不会被赶走，但再也塞不进新的"。
+    await apiSend('PUT', `/warehouses/${wh0.id}/locations/${a.id}`, { capacity: 1 });
+    // 移位是脚本直接调接口做的，react-query 不知情 —— 必须点界面自己的刷新按钮把缓存打掉，
+    // 否则档案 Tab 的 qtyMap 还是旧台数，这条断言测的就是缓存而不是渲染条件。
+    await page.getByRole('button', { name: '刷新' }).click();
+    await until(async () => (await page.locator(`[aria-label^="库位 ${OVER} "]`).count()) > 0, 12000);
+
+    await page.locator('.ant-tabs-tab', { hasText: '仓库与库位档案' }).click();
+    await page.waitForTimeout(700);
+    await page.locator('.ant-table-row-expand-icon').first().click();
+    await until(async () => (await page.locator('.ant-table-expanded-row .ant-table-row', { hasText: OVER }).count()) > 0, 12000);
+
+    const cells = await page.evaluate((codes) => {
+      const out = {};
+      for (const code of codes) {
+        const row = [...document.querySelectorAll('.ant-table-expanded-row .ant-table-row')].find((r) =>
+          (r.textContent || '').includes(code),
+        );
+        if (!row) {
+          out[code] = null;
+          continue;
+        }
+        // 按表头文字定位「容量」列的下标：上一版用 /台/ 去挑 td，结果先命中左边的
+        // 「在库机器 = 2 台」，于是断言读的根本不是容量列（ZC 显示 2 台被判成没标红）。
+        const table = row.closest('table');
+        const idx = [...(table?.querySelectorAll('thead th') ?? [])].findIndex((th) =>
+          (th.textContent || '').includes('容量'),
+        );
+        const cap = idx >= 0 ? row.querySelectorAll('td')[idx] : null;
+        const el = cap?.querySelector('.wms-num');
+        out[code] = {
+          idx,
+          text: (cap?.textContent || '').replace(/\s+/g, ' ').trim(),
+          color: el ? getComputedStyle(el).color : null,
+          danger: !!el && /danger/.test(el.className),
+          delDisabled: [...row.querySelectorAll('button')].some((x) => (x.textContent || '').includes('删') && x.disabled),
+        };
+      }
+      return out;
+    }, [OVER, FIT]);
+
+    const bad = [];
+    const c1 = cells[OVER];
+    if (!c1) bad.push(`档案表里找不到超容库位 ${OVER}`);
+    else {
+      if (c1.idx < 0) bad.push('档案表里找不到「容量」表头，这一条没测到东西');
+      if (!/2\s*\/\s*1\s*台/.test(c1.text)) bad.push(`${OVER} 容量列是「${c1.text}」，应显示 2 / 1 台`);
+      // 超员必须"看得见"：标红（danger class 或颜色与普通档不同）
+      if (!c1.danger && c1.color === cells[FIT]?.color) {
+        bad.push(`${OVER} 超容却没有标红（「${c1.text}」颜色 ${c1.color} 与未超容的 ${FIT} 相同）`);
+      }
+      if (c1.delDisabled !== true) bad.push(`${OVER} 上还有 2 台，删除按钮却可点（应先移走才让删）`);
+    }
+    const c2 = cells[FIT];
+    if (!c2) bad.push(`档案表里找不到限容库位 ${FIT}`);
+    else {
+      if (!/1\s*\/\s*5\s*台/.test(c2.text)) bad.push(`${FIT} 容量列是「${c2.text}」，应显示 1 / 5 台`);
+      if (c2.danger) bad.push(`${FIT} 没有超容却被标红`);
+    }
+    if (bad.length) errors.push(`[locations-overcap] ${bad.slice(0, 5).join(' ; ')}`);
+    else console.log(`     超容标记 OK（${OVER} 2/1 标红且禁删，${FIT} 1/5 不标红）`);
+    await shot('11c-locations-overcap');
+  } finally {
+    // 机器送回原库位、临时库位删掉：别把超容状态留给后面的步骤
+    for (const [sid, lid] of Object.entries(origin)) {
+      if (lid) await apiPost('/stock/move-location', { serialIds: [sid], locationId: lid }).catch(() => undefined);
+    }
+    for (const loc of [a, b]) {
+      if (loc?.id) await apiDel(`/warehouses/${wh0.id}/locations/${loc.id}`).catch(() => undefined);
+    }
+    await page.locator('.ant-tabs-tab', { hasText: '库位总览' }).click().catch(() => {});
+    await page.getByRole('button', { name: '刷新' }).click().catch(() => {});
+    await page.waitForTimeout(800);
+  }
 });
 
 // ---------------------------------------------------------------- 库位查询

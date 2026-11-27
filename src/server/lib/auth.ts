@@ -1,6 +1,7 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import crypto from 'node:crypto';
 import { prisma } from '../db.ts';
+import { config } from '../env.ts';
 import { queuedWrite } from '../services/writeQueue.ts';
 import { forbidden, unauthorized } from './http.ts';
 import { hasPermission, type Permission } from '../../shared/constants.ts';
@@ -67,7 +68,11 @@ export function newToken(): string {
 
 export async function createSession(userId: string, userAgent?: string) {
   const token = newToken();
-  const days = Number(process.env.SESSION_DAYS ?? 7);
+  // 必须用 config.sessionDays，不要再自己 Number(process.env.SESSION_DAYS)：
+  // env.ts 里的 numEnv() 已经做了"填错→警告→回落默认值"，而这里绕过它的话，
+  // `SESSION_DAYS=abc` 会得到 NaN，`new Date(Date.now() + NaN)` 是 Invalid Date，
+  // 于是**所有人登录即失败**，而且错误出现在写 session 的那一刻，看不出和配置有关。
+  const days = config.sessionDays;
   const expiresAt = new Date(Date.now() + days * 24 * 3600 * 1000);
   // 排队：登录看起来是"读一下口令再写一行"，其实它是最频繁的一条写。
   // 不排队的话，写路径卡死时它连看门狗都数不到（实测：登录 20 秒不返回、NRestarts 一直是 0）

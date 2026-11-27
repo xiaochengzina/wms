@@ -99,6 +99,5 @@ export const config = {
   httpsPort: numEnv('HTTPS_PORT', 443, 1, 65535),
   sessionDays: numEnv('SESSION_DAYS', 7, 1, 365),
   dbFile,
-  isProd: process.env.NODE_ENV === 'production',
   webDist: path.join(ROOT_DIR, 'dist', 'web'),
 };
