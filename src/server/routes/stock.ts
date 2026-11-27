@@ -195,6 +195,9 @@ export default async function stockRoutes(app: FastifyInstance) {
           orderBy: { occurredAt: 'asc' },
           include: {
             warehouse: { select: { name: true } },
+            // 型号：机器中途可能被改挂到别的型号（撤销重录、VOIDED 复活），
+            // 履历里按"当时挂的型号"记，才能和现在对照出差异
+            product: { select: { name: true, sku: true } },
             operator: { select: { displayName: true } },
           },
         },
@@ -206,7 +209,11 @@ export default async function stockRoutes(app: FastifyInstance) {
     //   - 入库人：口径必须和库位查询/补打一致，所以复用 attachHandler，不在这里再拼一遍
     //   - 库位移动：不在流水里（它是独立业务表 LocationMove），漏掉就等于"搬过架子"查不出来
     //   - 现在在谁手上：已售/借出/送修时，出库单上的客户才是答案，光看状态标签没用
-    const [moves, outOrder] = await Promise.all([
+    // 库位：流水上只有 locationId（StockLedger 没有到库位的关系，只有这个标量列），
+    // 所以按 id 批量查一次再映射。查不到 = 那个库位后来被删了，
+    // 这和"当时没归位"是两回事，必须分开显示，不然历史会被读成"机器乱放"。
+    const locIds = [...new Set(serial.ledgers.map((l: any) => l.locationId).filter(Boolean))] as string[];
+    const [moves, outOrder, locRows] = await Promise.all([
       prisma.locationMove.findMany({
         where: { sn },
         orderBy: { at: 'asc' },
@@ -218,7 +225,33 @@ export default async function stockRoutes(app: FastifyInstance) {
             select: { orderNo: true, type: true, dueDate: true, partner: { select: { name: true } } },
           })
         : Promise.resolve(null),
+      locIds.length
+        ? prisma.location.findMany({ where: { id: { in: locIds } }, select: { id: true, code: true, name: true } })
+        : Promise.resolve([]),
     ]);
+    const locById = new Map(locRows.map((l: any) => [l.id, l]));
+
+    // 每一笔事件"关联的是哪个客户/供应商"：流水上只有单号，往来单位在单据那边。
+    // 原来只有当前那张出库单显示得出客户，历史上借给过谁、从哪家供应商进的货都查不到。
+    const bizNos = [...new Set(serial.ledgers.map((l) => l.bizNo).filter(Boolean))] as string[];
+    const [inOrders, outOrders] = bizNos.length
+      ? await Promise.all([
+          prisma.inboundOrder.findMany({
+            where: { orderNo: { in: bizNos } },
+            select: { orderNo: true, refNo: true, partner: { select: { name: true } } },
+          }),
+          prisma.outboundOrder.findMany({
+            where: { orderNo: { in: bizNos } },
+            select: { orderNo: true, dueDate: true, partner: { select: { name: true } } },
+          }),
+        ])
+      : [[], []];
+    const byNo = new Map<string, { partner: string | null; refNo: string | null; dueDate: Date | null }>();
+    for (const o of inOrders) byNo.set(o.orderNo, { partner: o.partner?.name ?? null, refNo: o.refNo, dueDate: null });
+    for (const o of outOrders) {
+      const prev = byNo.get(o.orderNo);
+      byNo.set(o.orderNo, { partner: o.partner?.name ?? prev?.partner ?? null, refNo: prev?.refNo ?? null, dueDate: o.dueDate });
+    }
 
     const [withHandler] = await attachHandler([serial]);
     return {
@@ -240,6 +273,16 @@ export default async function stockRoutes(app: FastifyInstance) {
         bizType: l.bizType,
         bizNo: l.bizNo,
         warehouse: l.warehouse?.name ?? '-',
+        locationId: l.locationId,
+        // 有 locationId 却查不到 = 库位已被删除；没有 locationId = 当时就没归位
+        location: l.locationId ? (locById.get(l.locationId)?.code ?? null) : null,
+        locationName: l.locationId ? (locById.get(l.locationId)?.name ?? null) : null,
+        locationGone: !!l.locationId && !locById.has(l.locationId),
+        product: l.product?.name ?? null,
+        productSku: l.product?.sku ?? null,
+        partner: byNo.get(l.bizNo)?.partner ?? null,
+        refNo: byNo.get(l.bizNo)?.refNo ?? null,
+        dueDate: byNo.get(l.bizNo)?.dueDate ?? null,
         operator: l.operator?.displayName ?? '-',
         remark: l.remark,
       })),

@@ -486,6 +486,21 @@ await step('machine', async () => {
   if (!/履历（共 \d+ 条）/.test(body)) errors.push('[machine] 没有渲染出履历时间轴');
   const evtCount = await page.locator('.ant-timeline-item').count();
   if (evtCount === 0) errors.push('[machine] 履历一条都没有（这台机器至少该有一条入库流水）');
+
+  // 这次报的是"履历太粗"：入库那一条必须写清当时放进哪一格，
+  // 光有仓库名等于没答 —— 一个仓库几十上百个库位。
+  const firstIn = await page.evaluate(async (target) => {
+    const d = await (await fetch('/api/stock/serial/' + encodeURIComponent(target), { headers: { Cookie: document.cookie } })).json();
+    const row = (d.timeline ?? []).find((t) => t.direction === 'IN');
+    return { bizNo: row?.bizNo, location: row?.location ?? null, partner: row?.partner ?? null };
+  }, sn);
+  if (firstIn.location) {
+    const items = await page.locator('.ant-timeline-item').allInnerTexts();
+    const line = items.find((t) => firstIn.bizNo && t.includes(firstIn.bizNo)) ?? '';
+    if (!line.includes(firstIn.location)) {
+      errors.push(`[machine] 接口给了库位 ${firstIn.location}，时间轴那行却没显示：${line.split('\n').join(' | ').slice(0, 90)}`);
+    }
+  }
   // 库位移动不在流水里，必须靠 moves 单独并进来；少了它"经历了什么"就缺一块
   const moved = await page.evaluate(async (target) => {
     const r = await fetch('/api/stock/serial/' + encodeURIComponent(target));

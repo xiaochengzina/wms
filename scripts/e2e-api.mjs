@@ -974,10 +974,12 @@ async function main() {
     }
 
     // 借出去：holder 要说清"现在在谁手上"
+    const due = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
     const mLoan = await call('/outbound', 'POST', {
       type: 'LOAN',
       warehouseId,
       partnerId: customerId,
+      dueDate: due,
       lines: [{ productId: mRow.productId, qty: 1, unitPriceCents: 0, snList: [MSN] }],
     });
     await call(`/outbound/${mLoan.data?.id}/confirm`, 'POST');
@@ -986,6 +988,40 @@ async function main() {
     check('机器在外面时给出 holder', !!holder, JSON.stringify(holder));
     check('holder 说清类型、客户与经手单', holder?.typeLabel === '借出' && !!holder?.partner && !!holder?.orderNo, JSON.stringify(holder));
     check('机器在外面时状态是 LOANED', outNow.data?.status === 'LOANED', String(outNow.data?.status));
+
+    // ---- 明细补全：这次报的是"入库那一条看不到当初的库位"
+    const inRow = (outNow.data?.timeline ?? []).find((t) => t.bizType === 'PURCHASE_IN');
+    check('入库那条流水带得出当时的库位', !!inRow?.location, JSON.stringify(inRow && { loc: inRow.location, name: inRow.locationName, gone: inRow.locationGone }));
+    check('入库那条带得出当时的型号', !!inRow?.product, JSON.stringify(inRow?.product));
+    const loanRow = (outNow.data?.timeline ?? []).find((t) => t.bizType === 'LOAN_OUT');
+    check('借出那条带得出经手客户（往来单位在单据上，不在流水里）', !!loanRow?.partner, JSON.stringify(loanRow && { partner: loanRow.partner, bizNo: loanRow.bizNo }));
+    check('借出那条带得出应还日期', !!loanRow?.dueDate, JSON.stringify({ got: loanRow?.dueDate, bizNo: loanRow?.bizNo }));
+
+    // 库位被删过之后，历史必须还能说清"当时是在一格，只是格子没了"，
+    // 而不是显示成"未归位" —— 那会把历史读成机器乱放
+    {
+      const tmpCode = `Z${Date.now().toString(36).slice(-4).toUpperCase()}`;
+      const tmpLoc = await call(`/warehouses/${warehouseId}/locations`, 'POST', { code: tmpCode, name: '履历删除测试库位' });
+      const goneSn = `E2EGONE${Date.now().toString(36).toUpperCase().slice(-6)}`;
+      const goneIn = await call('/inbound/quick', 'POST', {
+        raw: `2026-11-25\tThinkPad X1 Carbon Gen 12\ti7-1365U\t核显\t16+512\t3999\t${goneSn}\t王仓管\t\t\t\t`,
+        warehouseId,
+        locationId: tmpLoc.data?.id,
+      });
+      check('入库到临时库位（供删除库位用）', goneIn.status === 200, JSON.stringify(goneIn.data?.message ?? goneIn.status));
+      // 挪走之后临时库位空了才能删（机器 id 从档案查，别依赖入库接口回包的形状）
+      const goneRow = (await call(`/stock/serials?q=${goneSn}&status=ALL`)).data?.items?.[0];
+      await call('/stock/move-location', 'POST', { serialIds: [goneRow?.id], locationId });
+      const del = await call(`/warehouses/${warehouseId}/locations/${tmpLoc.data?.id}`, 'DELETE');
+      check('删掉那个库位', del.status === 200, JSON.stringify(del.data?.message ?? del.status));
+      const goneHist = await call(`/stock/serial/${goneSn}`);
+      const first = (goneHist.data?.timeline ?? []).find((t) => t.bizType === 'PURCHASE_IN');
+      check(
+        '库位已删除时明确标注（不是谎报"未归位"）',
+        !!first?.locationId && !first?.location && first?.locationGone === true,
+        JSON.stringify(first && { id: !!first.locationId, loc: first.location, gone: first.locationGone }),
+      );
+    }
 
     const miss = await call('/stock/serial/NOT-A-REAL-SN-999');
     check('查不存在的号返回 404 而不是 500', miss.status === 404, JSON.stringify(miss.data?.message ?? miss.status));

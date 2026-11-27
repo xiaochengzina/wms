@@ -268,6 +268,20 @@ export interface MachineRecord extends SerialItem {
     bizType: string;
     bizNo: string | null;
     warehouse: string;
+    /** 这笔变动发生时的库位编码；当时没归位是 null */
+    location?: string | null;
+    locationName?: string | null;
+    /** 有库位 ID 但库位已不存在 —— 和"当时没归位"是两件事，不能混着显示 */
+    locationGone?: boolean;
+    /** 这笔变动当时挂的型号：和现在不同就说明机器中途被改挂过，值得单独显示 */
+    product?: string | null;
+    productSku?: string | null;
+    /** 这笔经手的客户/供应商（来自单据，不在流水上） */
+    partner?: string | null;
+    /** 供应商原始单号（采购入库） */
+    refNo?: string | null;
+    /** 借出类单据的应还日期 */
+    dueDate?: string | null;
     operator: string;
     remark: string | null;
   }[];

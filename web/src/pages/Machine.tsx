@@ -45,9 +45,24 @@ import LabelReprintButton from '../components/LabelReprintButton';
 const MONO: React.CSSProperties = { fontFamily: "'JetBrains Mono', Consolas, 'Courier New', monospace" };
 
 /** 履历里的一条：流水和库位移动是两种东西，合成一条时间线看，但类型要分得清 */
-type Event =
-  | { kind: 'ledger'; at: string; label: string; bizNo: string | null; where: string; who: string; remark: string | null }
-  | { kind: 'move'; at: string; label: string; bizNo: null; where: string; who: string; remark: null };
+interface EventBase {
+  at: string;
+  label: string;
+  /** 仓库（库位移动用批次里的仓库快照编码，不给仓库名） */
+  where: string;
+  /** 库位编码 + 名称，入库/出库/搬架时的那一格 */
+  place?: string | null;
+  who: string;
+  bizNo: string | null;
+  partner?: string | null;
+  refNo?: string | null;
+  dueDate?: string | null;
+  /** 当时挂的型号与现在不同才显示 */
+  product?: string | null;
+  remark: string | null;
+}
+
+type Event = EventBase & { kind: 'ledger' | 'move' };
 
 export default function Machine() {
   const { message } = AntApp.useApp();
@@ -78,7 +93,18 @@ export default function Machine() {
       label: BIZ_TYPE_LABELS[l.bizType as keyof typeof BIZ_TYPE_LABELS] ?? `未登记的流水类型 ${l.bizType}`,
       bizNo: l.bizNo,
       where: l.warehouse,
+      // 三种情况要分得开：有库位、库位后来被删了、当时就没归位 —— 混显示会把历史读成"机器乱放"
+      place: l.location
+        ? `${l.location}${l.locationName ? ` ${l.locationName}` : ''}`
+        : l.locationGone
+          ? '库位已删除'
+          : null,
       who: l.operator,
+      partner: l.partner,
+      refNo: l.refNo,
+      dueDate: l.dueDate,
+      // 型号只在和现在不一样时才显示 —— 一样就是重复档案卡的信息，不一样才是"这台机器被改挂过"
+      product: l.product && l.product !== r.product?.name ? `当时型号：${l.product}` : null,
       // 流水的 remark 常常就是事件名本身（"送修"、"采购入库"），重复一遍只是噪音
       remark: l.remark && l.remark !== BIZ_TYPE_LABELS[l.bizType as keyof typeof BIZ_TYPE_LABELS] ? l.remark : null,
     }));
@@ -87,7 +113,8 @@ export default function Machine() {
       at: m.at,
       label: '库位移动',
       bizNo: null,
-      where: `${m.fromCode || '未归位'} → ${m.toCode}`,
+      where: '',
+      place: `${m.fromCode || '未归位'} → ${m.toCode}`,
       who: m.operatorName,
       remark: null,
     }));
@@ -258,19 +285,44 @@ export default function Machine() {
                           {fmtDateTime(e.at)}
                         </Typography.Text>
                       </Space>
+                      {/* 位置单独一行：这一页问得最多的就是"当时放在哪一格" */}
+                      <Typography.Text style={{ fontSize: 12 }}>
+                        {e.kind === 'move' ? (
+                          <span className="wms-num">{e.place}</span>
+                        ) : (
+                          <>
+                            {e.where}
+                            {e.place ? (
+                              <>
+                                {' · '}
+                                <span className="wms-num">{e.place}</span>
+                              </>
+                            ) : e.kind === 'ledger' ? (
+                              <> · <Typography.Text type="secondary">未归位</Typography.Text></>
+                            ) : null}
+                          </>
+                        )}
+                      </Typography.Text>
+                      {(e.partner || e.dueDate || e.refNo || e.product) && (
+                        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                          {e.partner ? <>经 <b style={{ fontWeight: 500 }}>{e.partner}</b></> : null}
+                          {e.dueDate ? `${e.partner ? ' · ' : ''}应还 ${fmtDateTime(e.dueDate).slice(0, 10)}` : ''}
+                          {e.refNo ? `${e.partner || e.dueDate ? ' · ' : ''}原始单号 ${e.refNo}` : ''}
+                          {e.product ? `${e.partner || e.dueDate || e.refNo ? ' · ' : ''}${e.product}` : ''}
+                        </Typography.Text>
+                      )}
                       <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                        {e.where}
-                        {e.who && e.who !== '-' ? ` · ${e.who}` : ''}
+                        {e.who && e.who !== '-' ? `${e.who} 操作` : ''}
                         {e.bizNo ? (
                           <>
-                            {' · '}
+                            {' · 单据 '}
                             <Typography.Text copyable={{ text: e.bizNo }} style={{ fontSize: 12 }}>
                               {e.bizNo}
                             </Typography.Text>
                           </>
                         ) : null}
                       </Typography.Text>
-                      {e.remark ? <Typography.Text style={{ fontSize: 12 }}>{e.remark}</Typography.Text> : null}
+                      {e.remark ? <Typography.Text style={{ fontSize: 12 }}>备注：{e.remark}</Typography.Text> : null}
                     </Flex>
                   ),
                 }))}
