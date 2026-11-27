@@ -71,13 +71,33 @@ function dbUrlParams(): string {
   return `connection_limit=${safeLimit}&socket_timeout=${safeSocket}`;
 }
 
+/**
+ * 数字型配置：填错必须当场说出来，而不是留一个 NaN 到别处炸。
+ *
+ * 以前是裸 `Number(process.env.PORT ?? 80)`：`PORT=8080 ` 带个全角空格、或者手滑写成 `8O80`，
+ * 得到 NaN，然后 `app.listen({ port: NaN })` 报的是 `uv_addr_info_error` ——
+ * 和"端口被占用"长得一模一样，人会去查是谁占着 80，而真正的原因在 .env 的第一行。
+ * 同文件对 `DB_CONNECTION_LIMIT` 本来就有这套兜底（见 dbUrlParams），
+ * 说明这个模式是知道的，只是没铺到其余几个数字上。
+ */
+function numEnv(name: string, def: number, min: number, max: number): number {
+  const raw = process.env[name];
+  if (raw === undefined || raw.trim() === '') return def;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < min || n > max) {
+    console.warn(`[env] ${name}=${JSON.stringify(raw)} 不是 ${min}-${max} 之间的数字，本项按默认值 ${def} 处理。`);
+    return def;
+  }
+  return Math.floor(n);
+}
+
 export const config = {
-  port: Number(process.env.PORT ?? 80),
+  port: numEnv('PORT', 80, 1, 65535),
   host: process.env.HOST ?? '0.0.0.0',
   /** 同时开 HTTPS：手机相机扫码必须走 https */
   httpsEnabled: (process.env.HTTPS ?? '1') !== '0',
-  httpsPort: Number(process.env.HTTPS_PORT ?? 443),
-  sessionDays: Number(process.env.SESSION_DAYS ?? 7),
+  httpsPort: numEnv('HTTPS_PORT', 443, 1, 65535),
+  sessionDays: numEnv('SESSION_DAYS', 7, 1, 365),
   dbFile,
   isProd: process.env.NODE_ENV === 'production',
   webDist: path.join(ROOT_DIR, 'dist', 'web'),

@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { prisma } from '../db.ts';
+import { prisma, writeTx } from '../db.ts';
+import { queuedWrite } from '../services/writeQueue.ts';
 import { conflict, notFound, parse } from '../lib/http.ts';
 import { requirePermission } from '../lib/auth.ts';
 import { writeAudit } from '../lib/audit.ts';
@@ -46,7 +47,9 @@ export default async function warehouseRoutes(app: FastifyInstance) {
     const body = parse(warehouseSchema, req.body);
     const dup = await prisma.warehouse.findUnique({ where: { code: body.code } });
     if (dup) throw conflict(`仓库编码 ${body.code} 已存在`);
-    const wh = await prisma.warehouse.create({ data: body });
+    // 单条写也要排队：SQLite 只有一个写者，不排队的写既等不到看门狗计时、
+    // 也会在被长事务占住时撞 5 秒 busy_timeout 变成裸 500（见 services/writeQueue.ts）
+    const wh = await queuedWrite(() => prisma.warehouse.create({ data: body }));
     await writeAudit(req, { action: 'WAREHOUSE_CREATE', targetType: 'Warehouse', targetId: wh.id, detail: body });
     return wh;
   });
@@ -60,7 +63,7 @@ export default async function warehouseRoutes(app: FastifyInstance) {
       const dup = await prisma.warehouse.findUnique({ where: { code: body.code } });
       if (dup) throw conflict(`仓库编码 ${body.code} 已被占用`);
     }
-    const wh = await prisma.warehouse.update({ where: { id }, data: body });
+    const wh = await queuedWrite(() => prisma.warehouse.update({ where: { id }, data: body }));
     await writeAudit(req, { action: 'WAREHOUSE_UPDATE', targetType: 'Warehouse', targetId: id, detail: body });
     return wh;
   });
@@ -80,7 +83,7 @@ export default async function warehouseRoutes(app: FastifyInstance) {
     const dup = await prisma.location.findUnique({ where: { warehouseId_code: { warehouseId: id, code: body.code } } });
     if (dup) throw conflict(`库位编码 ${body.code} 在该仓库中已存在`);
 
-    const loc = await prisma.location.create({ data: { ...body, warehouseId: id } });
+    const loc = await queuedWrite(() => prisma.location.create({ data: { ...body, warehouseId: id } }));
     await writeAudit(req, { action: 'LOCATION_CREATE', targetType: 'Location', targetId: loc.id, detail: body });
     return loc;
   });
@@ -93,7 +96,7 @@ export default async function warehouseRoutes(app: FastifyInstance) {
     const before = await prisma.location.findUnique({ where: { id: locationId } });
     if (!before) throw notFound('库位不存在');
     if (before.warehouseId !== id) throw notFound('库位不属于该仓库');
-    const loc = await prisma.location.update({ where: { id: locationId }, data: body });
+    const loc = await queuedWrite(() => prisma.location.update({ where: { id: locationId }, data: body }));
     await writeAudit(req, { action: 'LOCATION_UPDATE', targetType: 'Location', targetId: locationId, detail: body });
     return loc;
   });
@@ -105,13 +108,17 @@ export default async function warehouseRoutes(app: FastifyInstance) {
     if (!loc) throw notFound('库位不存在');
     if (loc.warehouseId !== id) throw notFound('库位不属于该仓库');
 
-    // 有机器就不许删：删掉会让这些机器失去库位（变成"未归位"），是静默的数据损坏
-    const used = await prisma.serialItem.count({ where: { locationId } });
-    if (used > 0) {
-      throw conflict(`库位 ${loc.code} 上还有 ${used} 台机器，请先移到别的库位再删除`);
-    }
-
-    await prisma.location.delete({ where: { id: locationId } });
+    // 「先数一遍再删」中间有窗口：并发的移库可以在这两条语句之间把机器搬进来，
+    // 而 `SerialItem.locationId` 的外键是 `ON DELETE SET NULL`（见 init 迁移）——
+    // 于是删除照样成功，那几台机器**静默变成未归位**，正是下面这句话想防的事。
+    // 写队列同一时刻只放一个写进引擎，所以把"数"和"删"收进同一个 writeTx 就消除了窗口。
+    await writeTx(async (tx) => {
+      const used = await tx.serialItem.count({ where: { locationId } });
+      if (used > 0) {
+        throw conflict(`库位 ${loc.code} 上还有 ${used} 台机器，请先移到别的库位再删除`);
+      }
+      return tx.location.delete({ where: { id: locationId } });
+    });
     await writeAudit(req, {
       action: 'LOCATION_DELETE',
       targetType: 'Location',

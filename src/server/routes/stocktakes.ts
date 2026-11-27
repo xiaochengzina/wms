@@ -1,7 +1,8 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { prisma, writeTx } from '../db.ts';
-import { badRequest, nextOrderNo, notFound, pageParams, paged, parse } from '../lib/http.ts';
+import { queuedWrite } from '../services/writeQueue.ts';
+import { badRequest, listQuery, nextOrderNo, notFound, pageParams, paged, parse } from '../lib/http.ts';
 import { currentUser, requirePermission } from '../lib/auth.ts';
 import { writeAudit } from '../lib/audit.ts';
 import { parseSnList } from '../services/stock.ts';
@@ -30,7 +31,7 @@ function summarize(items: ItemLike[]) {
 export default async function stocktakeRoutes(app: FastifyInstance) {
   /** 盘点单列表 */
   app.get('/', { preHandler: requirePermission('stock:read') }, async (req) => {
-    const q = req.query as Record<string, string>;
+    const q = listQuery(req);
     const { page, pageSize, skip, take } = pageParams(q);
 
     const where: any = {};
@@ -292,7 +293,7 @@ export default async function stocktakeRoutes(app: FastifyInstance) {
 
     const stat = summarize(st.items);
     // 条件更新：并发双击"结束"时只有一次真正改到状态（与单据确认/撤销同一套防线）
-    const claimed = await prisma.stocktake.updateMany({
+    const claimed = await queuedWrite(() => prisma.stocktake.updateMany({
       where: { id, status: 'DRAFT' },
       data: {
         status: 'DONE',
@@ -300,7 +301,7 @@ export default async function stocktakeRoutes(app: FastifyInstance) {
         expectedCount: stat.expected,
         scannedCount: stat.scanned,
       },
-    });
+    }));
     if (claimed.count !== 1) throw badRequest('这单已经结束了');
     const updated = await prisma.stocktake.findUniqueOrThrow({ where: { id } });
 
@@ -321,10 +322,10 @@ export default async function stocktakeRoutes(app: FastifyInstance) {
     if (!st) throw notFound('盘点单不存在');
     if (st.status === 'CANCELLED') throw badRequest('这单已经作废了');
 
-    const claimed = await prisma.stocktake.updateMany({
+    const claimed = await queuedWrite(() => prisma.stocktake.updateMany({
       where: { id, status: { not: 'CANCELLED' } },
       data: { status: 'CANCELLED', finishedAt: new Date() },
-    });
+    }));
     if (claimed.count !== 1) throw badRequest('这单已经作废了');
     const updated = await prisma.stocktake.findUniqueOrThrow({ where: { id } });
     await writeAudit(req, { action: 'STOCKTAKE_CANCEL', targetType: 'Stocktake', targetId: id, detail: { code: st.code } });

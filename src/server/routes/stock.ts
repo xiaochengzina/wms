@@ -5,7 +5,7 @@ import { computeModelStats } from '../services/stats.ts';
 import { assertLocationCapacity } from '../services/capacity.ts';
 import { sheetToCsv, sheetToXlsx, sendSheet, type Sheet } from '../lib/sheet.ts';
 import { prisma, writeTx } from '../db.ts';
-import { badRequest, conflict, notFound, pageParams, paged, parse, toDate } from '../lib/http.ts';
+import { badRequest, conflict, listQuery, notFound, pageParams, paged, parse, toDate } from '../lib/http.ts';
 import { requirePermission } from '../lib/auth.ts';
 import { writeAudit } from '../lib/audit.ts';
 import { verifyBalances } from '../services/stock.ts';
@@ -84,7 +84,7 @@ function buildTrend(rows: TrendRow[]): TrendRow[] {
 export default async function stockRoutes(app: FastifyInstance) {
   /** 按 商品 × 仓库 汇总的库存 */
   app.get('/summary', { preHandler: requirePermission('stock:read') }, async (req) => {
-    const q = req.query as Record<string, string>;
+    const q = listQuery(req);
     const { page, pageSize, skip, take } = pageParams(q);
 
     const productWhere: any = { active: true };
@@ -125,7 +125,7 @@ export default async function stockRoutes(app: FastifyInstance) {
 
   /** 序列号级库存明细 —— 回答"这一台现在在哪" */
   app.get('/serials', { preHandler: requirePermission('stock:read') }, async (req) => {
-    const q = req.query as Record<string, string>;
+    const q = listQuery(req);
     const { page, pageSize, skip, take } = pageParams(q);
 
     const where: any = {};
@@ -293,7 +293,7 @@ export default async function stockRoutes(app: FastifyInstance) {
 
   /** 库存流水 */
   app.get('/ledger', { preHandler: requirePermission('stock:read') }, async (req) => {
-    const q = req.query as Record<string, string>;
+    const q = listQuery(req);
     const { page, pageSize, skip, take } = pageParams(q);
 
     const where: any = {};
@@ -307,10 +307,14 @@ export default async function stockRoutes(app: FastifyInstance) {
       if (q.to) where.occurredAt.lte = toDate(`${q.to} 23:59:59`, '截止日期');
     }
     if (q.q) {
+      // 以前这里是 `{ serialId: { contains: q.q } }` —— `serialId` 是 cuid，操作员输入的是机身上
+      // 那个序列号，所以**按 SN 搜流水永远搜不到**（实测：真 SN 返回 0 条，改用内部 id 才出得来），
+      // 还顺手对最大的那张表做了一次全表扫。要按 SN 查就得走关系。
       where.OR = [
-        { serialId: { contains: q.q } },
+        { serial: { sn: { contains: q.q.toUpperCase() } } },
+        { bizNo: { contains: q.q } },
         { product: { name: { contains: q.q } } },
-        { product: { sku: { contains: q.q } } },
+        { product: { sku: { contains: q.q.toUpperCase() } } },
       ];
     }
 
@@ -340,7 +344,7 @@ export default async function stockRoutes(app: FastifyInstance) {
 
   /** 出入库统计（首页图表） */
   app.get('/stats', { preHandler: requirePermission('stock:read') }, async (req) => {
-    const q = req.query as Record<string, string>;
+    const q = listQuery(req);
     const days = Math.min(90, Math.max(7, Number(q.days ?? 14)));
 
     const since = new Date();
@@ -520,7 +524,7 @@ export default async function stockRoutes(app: FastifyInstance) {
    * 一次请求拿全：总量、各仓库、各库位、各机型，避免大屏轮询时打一堆接口。
    */
   app.get('/screen', { preHandler: requirePermission('stock:read') }, async (req) => {
-    const q = req.query as Record<string, string>;
+    const q = listQuery(req);
     const scope = q.warehouseId ? { warehouseId: q.warehouseId } : {};
 
     // 近 7 个自然日的出入库趋势。
@@ -650,7 +654,7 @@ export default async function stockRoutes(app: FastifyInstance) {
    * 返回按数量从多到少排好的分组，前端可以自己再切换正序/倒序。
    */
   app.get('/model-stats', { preHandler: requirePermission('stock:read') }, async (req) => {
-    const q = req.query as Record<string, string>;
+    const q = listQuery(req);
     const byRam = q.byRam === '1' || q.byRam === 'true';
     const byDisk = q.byDisk === '1' || q.byDisk === 'true';
 
@@ -680,7 +684,7 @@ export default async function stockRoutes(app: FastifyInstance) {
     ['/model-stats/export', 'csv'],
   ] as const) {
     app.get(pathname, { preHandler: requirePermission('stock:read') }, async (req, reply) => {
-      const q = req.query as Record<string, string>;
+      const q = listQuery(req);
       const byRam = q.byRam === '1' || q.byRam === 'true';
       const byDisk = q.byDisk === '1' || q.byDisk === 'true';
       const sheet = await buildModelSheet({ warehouseId: q.warehouseId, byRam, byDisk, sort: q.sort });

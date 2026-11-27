@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { prisma, writeTx } from '../db.ts';
-import { badRequest, conflict, notFound, nextOrderNo, pageParams, paged, parse, toDate } from '../lib/http.ts';
+import { badRequest, conflict, listQuery, nextOrderNo, notFound, pageParams, paged, parse, toDate } from '../lib/http.ts';
 import { currentUser, requirePermission } from '../lib/auth.ts';
 import { writeAudit } from '../lib/audit.ts';
 import { cancelInboundOrder, confirmInboundOrder, parseSnList, TX_OPTIONS } from '../services/stock.ts';
@@ -9,7 +9,7 @@ import { findOrCreateProduct } from '../lib/sku.ts';
 import { parsePastedRow } from '../../shared/pastedRow.ts';
 import { INBOUND_TYPE_KEYS, INBOUND_TYPES, SERIAL_STATUS } from '../../shared/constants.ts';
 import { handlerFromRemark, orderHandler } from '../../shared/remark.ts';
-import { findDraftHold, lineSns, serialCreates } from '../services/orderSerials.ts';
+import { claimDraft, findDraftHold, lineSns, serialCreates } from '../services/orderSerials.ts';
 import { writeExtra } from '../lib/extra.ts';
 import { originalInboundHandler } from '../services/inboundHandler.ts';
 
@@ -115,7 +115,7 @@ const quickSchema = z.object({
 
 export default async function inboundRoutes(app: FastifyInstance) {
   app.get('/', { preHandler: requirePermission('inbound:read') }, async (req) => {
-    const q = req.query as Record<string, string>;
+    const q = listQuery(req);
     const { page, pageSize, skip, take } = pageParams(q);
 
     const where: any = {};
@@ -438,6 +438,13 @@ export default async function inboundRoutes(app: FastifyInstance) {
     const { rows, totalQty, totalAmount } = normalizeLines(body.lines, body.type);
 
     const order = await writeTx(async (tx) => {
+      // 上面那句 `existing.status !== 'DRAFT'` 读在事务外，挡不住"我编辑的同时别人确认了"：
+      // 真到这一步，删建行会把**已记账**单据的机器集合换掉，而流水还是原来那批 ——
+      // 余额和 SN 都没动，A/G 两条对账查不出来，撤销时还会按新明细去冲错机器。
+      // 所以事务内再用条件 UPDATE 抢一次状态（和"双击确认只成一次"是同一套防线）。
+      if (!(await claimDraft(tx, 'inbound', id))) {
+        throw conflict('这张入库单在这期间已被确认或作废，不能修改。请刷新后再试');
+      }
       await tx.inboundLine.deleteMany({ where: { orderId: id } });
       return tx.inboundOrder.update({
         where: { id },

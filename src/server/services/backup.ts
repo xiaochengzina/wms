@@ -3,6 +3,7 @@ import path from 'node:path';
 import { PrismaClient } from '@prisma/client';
 import { prisma } from '../db.ts';
 import { ROOT_DIR } from '../env.ts';
+import { withWriteQueue } from './writeQueue.ts';
 
 /**
  * 数据库自动备份。
@@ -85,7 +86,7 @@ async function readSetting(key: string): Promise<string | null> {
 }
 
 async function writeSetting(key: string, value: string): Promise<void> {
-  await prisma.appSetting.upsert({ where: { key }, create: { key, value }, update: { value } });
+  await withWriteQueue(() => prisma.appSetting.upsert({ where: { key }, create: { key, value }, update: { value } }));
 }
 
 export async function getBackupSettings(): Promise<BackupSettings> {

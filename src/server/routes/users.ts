@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { prisma } from '../db.ts';
+import { prisma, writeTx } from '../db.ts';
+import { queuedWrite } from '../services/writeQueue.ts';
 import { badRequest, conflict, notFound, parse } from '../lib/http.ts';
 import { currentUser, hashPassword, requirePermission } from '../lib/auth.ts';
 import { writeAudit } from '../lib/audit.ts';
@@ -36,15 +37,17 @@ export default async function userRoutes(app: FastifyInstance) {
     const dup = await prisma.user.findUnique({ where: { username: body.username } });
     if (dup) throw conflict(`用户名 ${body.username} 已存在`);
 
-    const user = await prisma.user.create({
-      data: {
-        username: body.username,
-        passwordHash: hashPassword(body.password),
-        displayName: body.displayName,
-        role: body.role,
-      },
-      select: { id: true, username: true, displayName: true, role: true, active: true, createdAt: true },
-    });
+    const user = await queuedWrite(() =>
+      prisma.user.create({
+        data: {
+          username: body.username,
+          passwordHash: hashPassword(body.password),
+          displayName: body.displayName,
+          role: body.role,
+        },
+        select: { id: true, username: true, displayName: true, role: true, active: true, createdAt: true },
+      }),
+    );
     await writeAudit(req, { action: 'USER_CREATE', targetType: 'User', targetId: user.id, detail: { username: user.username, role: user.role } });
     return user;
   });
@@ -54,33 +57,40 @@ export default async function userRoutes(app: FastifyInstance) {
     const body = parse(updateSchema, req.body);
     const me = currentUser(req);
 
-    const target = await prisma.user.findUnique({ where: { id } });
-    if (!target) throw notFound('用户不存在');
+    // 整段读-校验-写放进同一个事务。两个理由：
+    //   · "至少保留一个启用的管理员"是**数出来的**，读在事务外的话两个人同时降号，
+    //     两边都看到 adminCount=2，双双通过 → 系统一个管理员都不剩（谁都登不进管理页）。
+    //   · 停用与踢会话是两件事，但必须同生同死：原来分两条裸写，
+    //     第二条失败就是"人已停用、旧会话照样能用"，而界面会报"失败"让人以为没停用。
+    const user = await writeTx(async (tx) => {
+      const target = await tx.user.findUnique({ where: { id } });
+      if (!target) throw notFound('用户不存在');
 
-    // 不允许把自己降级或停用，避免把自己锁在门外
-    if (id === me.id) {
-      if (body.role && body.role !== me.role) throw badRequest('不能修改自己的角色');
-      if (body.active === false) throw badRequest('不能停用自己的账号');
-    }
-
-    // 系统必须至少保留一个启用的管理员
-    if ((body.role && body.role !== 'ADMIN') || body.active === false) {
-      if (target.role === 'ADMIN') {
-        const adminCount = await prisma.user.count({ where: { role: 'ADMIN', active: true } });
-        if (adminCount <= 1) throw badRequest('系统必须保留至少一个启用的管理员');
+      // 不允许把自己降级或停用，避免把自己锁在门外
+      if (id === me.id) {
+        if (body.role && body.role !== me.role) throw badRequest('不能修改自己的角色');
+        if (body.active === false) throw badRequest('不能停用自己的账号');
       }
-    }
 
-    const user = await prisma.user.update({
-      where: { id },
-      data: body,
-      select: { id: true, username: true, displayName: true, role: true, active: true },
+      if ((body.role && body.role !== 'ADMIN') || body.active === false) {
+        if (target.role === 'ADMIN') {
+          const adminCount = await tx.user.count({ where: { role: 'ADMIN', active: true } });
+          if (adminCount <= 1) throw badRequest('系统必须保留至少一个启用的管理员');
+        }
+      }
+
+      const updated = await tx.user.update({
+        where: { id },
+        data: body,
+        select: { id: true, username: true, displayName: true, role: true, active: true },
+      });
+
+      // 停用后立即踢掉该用户所有会话
+      if (body.active === false) {
+        await tx.session.deleteMany({ where: { userId: id } });
+      }
+      return updated;
     });
-
-    // 停用后立即踢掉该用户所有会话
-    if (body.active === false) {
-      await prisma.session.deleteMany({ where: { userId: id } });
-    }
 
     await writeAudit(req, { action: 'USER_UPDATE', targetType: 'User', targetId: id, detail: body });
     return user;
@@ -93,8 +103,13 @@ export default async function userRoutes(app: FastifyInstance) {
     const target = await prisma.user.findUnique({ where: { id } });
     if (!target) throw notFound('用户不存在');
 
-    await prisma.user.update({ where: { id }, data: { passwordHash: hashPassword(body.password) } });
-    await prisma.session.deleteMany({ where: { userId: id } });
+    // 改密和踢会话必须原子。原来两条裸写：第二条失败就是"密码已经改了，
+    // 但那个人在别的设备上的会话还能继续用"，而界面回的是"失败"——
+    // 管理员会以为没改成、再点一次，实际状态已经变了两次。
+    await writeTx(async (tx) => {
+      await tx.user.update({ where: { id }, data: { passwordHash: hashPassword(body.password) } });
+      return tx.session.deleteMany({ where: { userId: id } });
+    });
     await writeAudit(req, { action: 'USER_RESET_PASSWORD', targetType: 'User', targetId: id });
     return { ok: true };
   });

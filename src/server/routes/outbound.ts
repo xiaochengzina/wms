@@ -1,13 +1,13 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { prisma, writeTx } from '../db.ts';
-import { badRequest, conflict, notFound, nextOrderNo, pageParams, paged, parse, toDate } from '../lib/http.ts';
+import { badRequest, conflict, listQuery, nextOrderNo, notFound, pageParams, paged, parse, toDate } from '../lib/http.ts';
 import { readExtra } from '../lib/extra.ts';
 import { currentUser, requirePermission } from '../lib/auth.ts';
 import { writeAudit } from '../lib/audit.ts';
 import { cancelOutboundOrder, confirmOutboundOrder, parseSnList } from '../services/stock.ts';
 import { OUTBOUND_TYPE_KEYS, OUTBOUND_TYPES, outboundRequiresPartner, outboundRequiresTargetWarehouse } from '../../shared/constants.ts';
-import { findDraftHold, lineSns, serialCreates } from '../services/orderSerials.ts';
+import { claimDraft, findDraftHold, lineSns, serialCreates } from '../services/orderSerials.ts';
 
 const lineSchema = z.object({
   productId: z.string().min(1, '请选择商品'),
@@ -115,7 +115,7 @@ async function validateRefs(body: z.infer<typeof orderSchema>, excludeOrderId?: 
 
 export default async function outboundRoutes(app: FastifyInstance) {
   app.get('/', { preHandler: requirePermission('outbound:read') }, async (req) => {
-    const q = req.query as Record<string, string>;
+    const q = listQuery(req);
     const { page, pageSize, skip, take } = pageParams(q);
 
     const where: any = {};
@@ -233,6 +233,11 @@ export default async function outboundRoutes(app: FastifyInstance) {
     const { rows, totalQty, totalAmount } = normalizeLines(body.lines, body.type);
 
     const order = await writeTx(async (tx) => {
+      // 与入库同一处防线：状态读在事务外挡不住"我编辑的同时别人确认了"，
+      // 那样会把已记账的出库单换成另一批机器，而流水还是原来那批（A/G 都查不出来）
+      if (!(await claimDraft(tx, 'outbound', id))) {
+        throw conflict('这张出库单在这期间已被确认或作废，不能修改。请刷新后再试');
+      }
       await tx.outboundLine.deleteMany({ where: { orderId: id } });
       return tx.outboundOrder.update({
         where: { id },

@@ -1,7 +1,8 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { prisma, writeTx } from '../db.ts';
-import { badRequest, nextOrderNo, notFound, pageParams, paged, parse } from '../lib/http.ts';
+import { queuedWrite } from '../services/writeQueue.ts';
+import { badRequest, listQuery, nextOrderNo, notFound, pageParams, paged, parse } from '../lib/http.ts';
 import { currentUser, requirePermission } from '../lib/auth.ts';
 import { writeAudit } from '../lib/audit.ts';
 import { confirmInboundOrder, TX_OPTIONS } from '../services/stock.ts';
@@ -176,7 +177,7 @@ function fmtDay(v: Date | string): string {
 export default async function loanRoutes(app: FastifyInstance) {
   /** 外借未还清单（借出 + 送修） */
   app.get('/', { preHandler: requirePermission('stock:read') }, async (req) => {
-    const q = req.query as Record<string, string>;
+    const q = listQuery(req);
     const { page, pageSize } = pageParams(q);
     const { items, summary } = await buildLoanRows(q);
     const pageItems = items.slice((page - 1) * pageSize, page * pageSize);
@@ -191,7 +192,7 @@ export default async function loanRoutes(app: FastifyInstance) {
    * 前端不再自己拼一份，导出和界面看到的是同一套列。
    */
   app.get('/export.xlsx', { preHandler: requirePermission('stock:read') }, async (req, reply) => {
-    const { items } = await buildLoanRows(req.query as Record<string, string>);
+    const { items } = await buildLoanRows(listQuery(req));
     const taken = items.slice(0, LIMITS.exportRows);
     const sheet: Sheet = {
       name: '待还清单',
@@ -206,7 +207,7 @@ export default async function loanRoutes(app: FastifyInstance) {
 
   /** 同一份数据的 CSV（给脚本、或想用别的软件打开的场合） */
   app.get('/export', { preHandler: requirePermission('stock:read') }, async (req, reply) => {
-    const { items } = await buildLoanRows(req.query as Record<string, string>);
+    const { items } = await buildLoanRows(listQuery(req));
     const taken = items.slice(0, LIMITS.exportRows);
     const sheet: Sheet = {
       name: '待还清单',
@@ -312,7 +313,7 @@ export default async function loanRoutes(app: FastifyInstance) {
     const order = await prisma.outboundOrder.findUnique({ where: { orderNo: serial.outboundOrderNo } });
     if (!order) throw notFound('借出单不存在');
 
-    await prisma.outboundOrder.update({ where: { id: order.id }, data: { dueDate: due } });
+    await queuedWrite(() => prisma.outboundOrder.update({ where: { id: order.id }, data: { dueDate: due } }));
     await writeAudit(req, {
       action: 'LOAN_EXTEND',
       targetType: 'OutboundOrder',

@@ -256,7 +256,12 @@ model StockLedger {
   qty       Int
   /// IN | OUT
   direction String
-  /// PURCHASE_IN | RETURN_IN | SALE_OUT | LOAN_OUT | RETURN_IN_LOAN | SCRAP_OUT | REPAIR_OUT | TRANSFER_IN | TRANSFER_OUT | ADJUST
+  /// 取值见 src/shared/constants.ts 的 INBOUND_BIZ_TYPE / OUTBOUND_BIZ_TYPE（那边是唯一出处）：
+  /// PURCHASE_IN | RETURN_IN_LOAN | RETURN_IN_SALE | RETURN_IN_REPAIR | RETURN_IN_SCRAP | TRANSFER_IN
+  /// | SALE_OUT | LOAN_OUT | REPAIR_OUT | SCRAP_OUT | TRANSFER_OUT | ADJUST_IN | ADJUST_OUT
+  /// | REVERSE_IN | REVERSE_OUT
+  /// （注释里以前少了一多半、还留着一个不存在的 `ADJUST`；这行注释是这套口径的出处，写错会误导后来人。
+  ///  SQLite 没有 CHECK 约束，所以合法性靠 shared 的清单 + 接口回归断言兜，不靠这里）
   bizType   String
   /// 关联单据号
   bizNo     String

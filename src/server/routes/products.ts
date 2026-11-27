@@ -1,10 +1,11 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { prisma } from '../db.ts';
-import { badRequest, conflict, notFound, pageParams, paged, parse } from '../lib/http.ts';
+import { badRequest, conflict, listQuery, notFound, pageParams, paged, parse } from '../lib/http.ts';
 import { requirePermission } from '../lib/auth.ts';
 import { writeAudit } from '../lib/audit.ts';
-import { nextProductSku, specKeyOf } from '../lib/sku.ts';
+import { bumpProductSkuPast, nextProductSku, specKeyOf } from '../lib/sku.ts';
+import { queuedWrite } from '../services/writeQueue.ts';
 
 const productSchema = z.object({
   sku: z.string().trim().max(40).optional(),
@@ -27,7 +28,7 @@ const productSchema = z.object({
 
 export default async function productRoutes(app: FastifyInstance) {
   app.get('/', { preHandler: requirePermission('product:read') }, async (req) => {
-    const q = req.query as Record<string, string>;
+    const q = listQuery(req);
     const { page, pageSize, skip, take } = pageParams(q);
 
     const where: any = {};
@@ -107,6 +108,11 @@ export default async function productRoutes(app: FastifyInstance) {
     let sku = body.sku?.trim().toUpperCase() || '';
     if (!sku) {
       sku = await nextProductSku();
+    } else {
+      // 手工填号也要把发号器顶上去。不这么做的话：有人手工建了 LN0007，
+      // 而 Sequence 还停在 5，之后每次自动发号都算出 LN0007 并撞唯一约束 ——
+      // 表面看是"自动编码坏了"，实际是这个手工号永久堵住了后面的号段。
+      await bumpProductSkuPast(sku);
     }
 
     const exists = await prisma.product.findUnique({ where: { sku } });
@@ -117,14 +123,20 @@ export default async function productRoutes(app: FastifyInstance) {
     const dup = await prisma.product.findUnique({ where: { specKey } });
     if (dup) throw conflict(`已存在相同配置的型号「${dup.name}」（${dup.sku}），请直接使用它，不要重复建档`);
 
-    const product = await prisma.product.create({ data: { ...body, sku, specKey } });
+    const product = await queuedWrite(() => prisma.product.create({ data: { ...body, sku, specKey } }));
     await writeAudit(req, { action: 'PRODUCT_CREATE', targetType: 'Product', targetId: product.id, detail: { sku, name: product.name } });
     return product;
   });
 
   app.put('/:id', { preHandler: requirePermission('product:write') }, async (req) => {
     const { id } = req.params as { id: string };
-    const body = parse(productSchema.partial(), req.body);
+    // `active` 必须走 /toggle，不能在 PUT 里顺手改：
+    // toggle 带"还有在库机器就不许停用"这道守卫，而 PUT 用 .partial() 时它是可写字段 ——
+    // 实测 `PUT /products/:id {active:false}` 直接 200 绕过守卫，
+    // 结果商品从下拉里消失、在库机器还挂在它身上，界面再也开不出这个型号的单。
+    const raw = (req.body ?? {}) as Record<string, unknown>;
+    if ('active' in raw) throw badRequest('停用/启用请用列表里的「停用」按钮，它会先检查是否还有在库机器');
+    const body = parse(productSchema.partial().omit({ active: true }), req.body);
 
     const existing = await prisma.product.findUnique({ where: { id } });
     if (!existing) throw notFound('商品不存在');
@@ -165,7 +177,7 @@ export default async function productRoutes(app: FastifyInstance) {
       if (inStock > 0) throw conflict(`该商品还有 ${inStock} 台在库，不能停用`);
     }
 
-    const updated = await prisma.product.update({ where: { id }, data: { active: !product.active } });
+    const updated = await queuedWrite(() => prisma.product.update({ where: { id }, data: { active: !product.active } }));
     await writeAudit(req, { action: product.active ? 'PRODUCT_DISABLE' : 'PRODUCT_ENABLE', targetType: 'Product', targetId: id });
     return updated;
   });

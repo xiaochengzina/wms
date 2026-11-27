@@ -360,7 +360,25 @@ async function main() {
 
   try {
     await app.listen({ port: config.port, host: config.host });
-  } catch (err) {
+  } catch (err: any) {
+    // 启动失败要按原因说人话。最常见的是端口被占（80 被 IIS / 另一个 node 实例占着），
+    // 而 Prisma/Fastify 那句原文对"双击启动"的使用者毫无意义。
+    // 这一条在 Windows 上尤其重要：绿色包是双击启动的，控制台一闪就没了。
+    const code = err?.code ?? '';
+    if (code === 'EACCES' && (config.port < 1024 || config.httpsPort < 1024)) {
+      console.error(
+        `  启动失败：端口 ${config.port} 需要管理员权限（1024 以下是特权端口）。\n` +
+          `  要么以管理员身份运行，要么在 .env 里改成 PORT=8080 这类高位端口。`,
+      );
+    } else if (code === 'EADDRINUSE') {
+      console.error(
+        `  启动失败：端口 ${config.port} 已经被占用。\n` +
+          `  多半是已经有一个实例在跑 —— 先看托盘图标，或跑 npm run stop 停掉它；\n` +
+          `  也可能是 IIS / 别的程序占着 80。要换端口在 .env 里写 PORT=8080。`,
+      );
+    } else {
+      console.error(`  启动失败（${code || err?.name || 'Error'}）：${err?.message ?? err}`);
+    }
     app.log.error(err, '启动失败');
     process.exit(1);
   }

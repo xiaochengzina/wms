@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { prisma } from '../db.ts';
-import { pageParams, paged, parse, toDate } from '../lib/http.ts';
+import { listQuery, pageParams, paged, parse, toDate } from '../lib/http.ts';
 import { requirePermission } from '../lib/auth.ts';
 import { lineSns } from '../services/orderSerials.ts';
 import { INBOUND_TYPES, LIMITS, OUTBOUND_TYPES, ORDER_STATUS, SERIAL_STATUS } from '../../shared/constants.ts';
@@ -249,7 +249,7 @@ function buildMoveSheet(items: MoveBatch[]): Sheet {
 
 export default async function historyRoutes(app: FastifyInstance) {
   app.get('/', { preHandler: requirePermission('stock:read') }, async (req) => {
-    const q = req.query as Record<string, string>;
+    const q = listQuery(req);
     const { page, pageSize, skip, take } = pageParams(q);
     const f = parse(historySchema, q);
 
@@ -264,7 +264,7 @@ export default async function historyRoutes(app: FastifyInstance) {
    * 生成的表格：表头加粗带底色的、首行冻结、列宽预设好，数字列仍是数字（可求和/排序）。
    */
   app.get('/export.xlsx', { preHandler: requirePermission('stock:read') }, async (req, reply) => {
-    const q = req.query as Record<string, string>;
+    const q = listQuery(req);
     const f = parse(historySchema, q);
     const { merged, total } = await fetchHistory(f, { take: EXPORT_LIMIT });
 
@@ -276,7 +276,7 @@ export default async function historyRoutes(app: FastifyInstance) {
 
   /** 同一份数据导出 CSV（给脚本、或想用别的软件打开的场合） */
   app.get('/export', { preHandler: requirePermission('stock:read') }, async (req, reply) => {
-    const q = req.query as Record<string, string>;
+    const q = listQuery(req);
     const f = parse(historySchema, q);
     const { merged, total } = await fetchHistory(f, { take: EXPORT_LIMIT });
 
@@ -287,7 +287,7 @@ export default async function historyRoutes(app: FastifyInstance) {
 
   /** 库位移动记录（来自审计日志） */
   app.get('/moves', { preHandler: requirePermission('stock:read') }, async (req) => {
-    const q = req.query as Record<string, string>;
+    const q = listQuery(req);
     const { page, pageSize, skip, take } = pageParams(q);
     const { items, total } = await queryMoveBatches(q, { skip, take });
     return paged(items, total, page, pageSize);
@@ -295,7 +295,7 @@ export default async function historyRoutes(app: FastifyInstance) {
 
   /** 库位移动记录导出（Excel） */
   app.get('/moves/export.xlsx', { preHandler: requirePermission('stock:read') }, async (req, reply) => {
-    const { items, total } = await queryMoveBatches(req.query as Record<string, string>);
+    const { items, total } = await queryMoveBatches(listQuery(req));
     const sheet = buildMoveSheet(items);
     const buffer = await sheetToXlsx(sheet);
     sendSheet(reply, sheet, 'xlsx', total >= EXPORT_LIMIT);
@@ -304,7 +304,7 @@ export default async function historyRoutes(app: FastifyInstance) {
 
   /** 库位移动记录导出（CSV） */
   app.get('/moves/export', { preHandler: requirePermission('stock:read') }, async (req, reply) => {
-    const { items, total } = await queryMoveBatches(req.query as Record<string, string>);
+    const { items, total } = await queryMoveBatches(listQuery(req));
     const sheet = buildMoveSheet(items);
     sendSheet(reply, sheet, 'csv', total >= EXPORT_LIMIT);
     return reply.send(sheetToCsv(sheet));

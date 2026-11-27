@@ -49,6 +49,25 @@ export async function findDraftHold(
   return hit ? { sn: hit.sn, orderNo: hit.line.order.orderNo } : null;
 }
 
+/**
+ * 在事务内把一张草稿"抢"到自己手里；状态不是预期的那个就返回 false。
+ *
+ * 为什么需要：改草稿（`PUT /:id`）与作废/确认都会先读一次状态再写。**读在事务外、写在事务内**
+ * 就有一个窗口：中间别人把这张单确认了，我这边的 `deleteMany(明细) + create(新明细)` 照样执行，
+ * 于是**已记账**的单据被换了机器集合，而流水还是确认时那一批 ——
+ * 余额和 SN 都没动，所以 A（流水重算==余额）与 G（余额==在库 SN 数）两条对账都查不出来，
+ * 等到撤销时按新明细去冲销，动的是一批从未出库的机器。
+ * 这和"双击确认"是同一类竞态，解法也一样：把条件写进 UPDATE，让数据库去判。
+ *
+ * `data: { status: from }` 赋同值不是笔误 —— SQLite 的 UPDATE 按**匹配行数**计 changes，
+ * 不需要真改到数据；这样也不留下"顺手刷一个 updatedAt"的假副作用。
+ */
+export async function claimDraft(tx: any, kind: 'inbound' | 'outbound' | 'stocktake', id: string, from = 'DRAFT'): Promise<boolean> {
+  const model = kind === 'inbound' ? tx.inboundOrder : kind === 'outbound' ? tx.outboundOrder : tx.stocktake;
+  const res = await model.updateMany({ where: { id, status: from }, data: { status: from } });
+  return res.count === 1;
+}
+
 /** 确认或作废之后释放占位（账已落到流水上，或者单子已经不作数了） */
 export async function releaseHolds(tx: any, direction: 'IN' | 'OUT', orderId: string) {
   if (direction === 'IN') {

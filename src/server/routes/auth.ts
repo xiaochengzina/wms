@@ -1,7 +1,8 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { prisma } from '../db.ts';
+import { prisma, writeTx } from '../db.ts';
 import { badRequest, parse, unauthorized } from '../lib/http.ts';
+import { queuedWrite } from '../services/writeQueue.ts';
 import {
   clearSessionCookie,
   createSession,
@@ -76,7 +77,10 @@ export default async function authRoutes(app: FastifyInstance) {
 
     const { token, expiresAt } = await createSession(user!.id, req.headers['user-agent']);
     setSessionCookie(reply, token, expiresAt);
-    await prisma.user.update({ where: { id: user!.id }, data: { lastLoginAt: new Date() } });
+    // 排队走：这是一条真写，而 SQLite 只有一个写者。不排队的写既躲过看门狗计时
+    // （写路径卡死时它数不到，"连续卡死就自愈"那条链就永远不触发），
+    // 也会在长事务占锁时撞成 5 秒后的裸 500。见 services/writeQueue.ts
+    await queuedWrite(() => prisma.user.update({ where: { id: user!.id }, data: { lastLoginAt: new Date() } }));
 
     req.user = {
       id: user!.id,
@@ -95,7 +99,7 @@ export default async function authRoutes(app: FastifyInstance) {
   app.post('/logout', async (req, reply) => {
     const user = await resolveUser(req);
     if (user && req.sessionToken) {
-      await prisma.session.deleteMany({ where: { token: req.sessionToken } });
+      await queuedWrite(() => prisma.session.deleteMany({ where: { token: req.sessionToken } }));
       req.user = user;
       await writeAudit(req, { action: 'LOGOUT', targetType: 'User', targetId: user.id });
     }
@@ -128,13 +132,16 @@ export default async function authRoutes(app: FastifyInstance) {
     if (!verifyPassword(body.oldPassword, dbUser.passwordHash)) {
       throw badRequest('原密码不正确');
     }
-    await prisma.user.update({
-      where: { id: user.id },
-      data: { passwordHash: hashPassword(body.newPassword) },
-    });
-    // 修改密码后，其它设备上的会话全部失效（保留当前）
-    await prisma.session.deleteMany({
-      where: { userId: user.id, token: { not: req.sessionToken ?? '' } },
+    // 改密 + 踢掉其它设备的会话，必须同生同死。
+    // 原来分两条裸写：第二条失败 = 密码已经换了、旧会话还在别处活着，
+    // 而界面回的是"失败"，用户以为没改成会再点一次。
+    await writeTx(async (tx) => {
+      await tx.user.update({
+        where: { id: user.id },
+        data: { passwordHash: hashPassword(body.newPassword) },
+      });
+      // 修改密码后，其它设备上的会话全部失效（保留当前这一个）
+      return tx.session.deleteMany({ where: { userId: user.id, token: { not: req.sessionToken ?? '' } } });
     });
     await writeAudit(req, { action: 'CHANGE_PASSWORD', targetType: 'User', targetId: user.id });
     return { ok: true };

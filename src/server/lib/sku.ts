@@ -18,6 +18,29 @@ export async function nextProductSku(executor?: any): Promise<string> {
 }
 
 /**
+ * 手工填的商品编码也要把发号器顶上去，否则那个号会**永久堵住自动发号**。
+ *
+ * 场景：发号器停在 5，有人手工建了 `LN0007`。此后每次自动发号都算出 LN0007 并撞唯一约束，
+ * 界面看到的是"商品编码 LN0007 已存在"，而用户根本没填编码 —— 表现像"自动编码坏了"，
+ * 只能永远手工填号。这里把 Sequence 抬到不小于手工号，两条路径就不再互相踩。
+ *
+ * 只认 `LN<数字>` 这个形状：其它写法（比如客户自带的资产编号）不属于这段号段，
+ * 拿它去推发号器反而会把后面的自动号甩到很远之外。
+ */
+export async function bumpProductSkuPast(sku?: string | null): Promise<void> {
+  const m = /^LN(\d+)$/.exec(String(sku ?? '').trim().toUpperCase());
+  if (!m) return;
+  const n = Number(m[1]);
+  if (!Number.isFinite(n) || n <= 0) return;
+  await writeTx(async (tx: any) => {
+    const cur = await tx.sequence.findUnique({ where: { key: 'SKU' } });
+    if (!cur) return tx.sequence.create({ data: { key: 'SKU', value: n } });
+    if (cur.value < n) return tx.sequence.update({ where: { key: 'SKU' }, data: { value: n } });
+    return cur;
+  });
+}
+
+/**
  * 规范化单个配置片段：去首尾空白、压缩连续空白、统一小写。
  * 「i7-1365U」和「I7-1365U 」、尾随空格，必须算成同一个机型。
  */

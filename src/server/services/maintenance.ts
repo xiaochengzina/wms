@@ -160,11 +160,11 @@ export async function runMaintenance(reason: 'startup' | 'daily'): Promise<Healt
 
   try {
     const value = JSON.stringify(report);
-    await prisma.appSetting.upsert({
+    await withWriteQueue(() => prisma.appSetting.upsert({
       where: { key: HEALTH_KEY },
       create: { key: HEALTH_KEY, value },
       update: { value },
-    });
+    }));
   } catch {
     // 存档失败不影响主流程
   }

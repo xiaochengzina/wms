@@ -1809,6 +1809,27 @@ async function main() {
     JSON.stringify(badJsonBody),
   );
 
+  // 查询串里同一个键出现两次：Fastify 默认解析会给出**数组**，
+  // 而 12 个列表端点以前一律 `req.query as Record<string, string>` 裸用 —— 实测直接 500，
+  // 用户看到的还是那句谁也看不懂的"服务器内部错误"。现在必须变成说得出原因的 400。
+  for (const [label, p] of [
+    ['库存列表', '/stock/serials?q=a&q=b'],
+    ['往来单位', '/partners?q=x&q=y'],
+    ['商品', '/products?q=a&q=b'],
+    ['单据', '/inbound?refNo=1&refNo=2'],
+    ['流水', '/stock/ledger?q=a&q=b'],
+  ]) {
+    const r = await call(p, 'GET');
+    check(
+      `${label}：重复的查询参数报 400 并点名是哪个键（以前是 500）`,
+      r.status === 400 && String(r.data?.message ?? '').includes('重复'),
+      `${r.status} ${JSON.stringify(r.data?.message ?? '')}`,
+    );
+  }
+  // 反过来也要成立：正常单次查询不能被误伤
+  const single = await call('/stock/serials?q=C02&pageSize=5', 'GET');
+  check('单次查询参数照常工作（新校验没有误伤）', single.status === 200, `${single.status} ${JSON.stringify(single.data?.message ?? '')}`);
+
   // 配置组合查重：同「型号+CPU+显卡+内存+硬盘」不允许再建一个型号（库存会裂成两条）
   const dupCfg = await call('/products', 'POST', { name: 'E2E 自动化测试机', brand: 'TEST2', costCents: 1 });
   check('相同配置组合不能重复建档', expectFail(dupCfg, '相同配置'), JSON.stringify(dupCfg.data?.message ?? dupCfg.status));

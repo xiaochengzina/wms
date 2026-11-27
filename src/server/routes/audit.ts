@@ -1,11 +1,11 @@
 import type { FastifyInstance } from 'fastify';
 import { prisma } from '../db.ts';
-import { pageParams, paged, toDate } from '../lib/http.ts';
+import { listQuery, pageParams, paged, toDate } from '../lib/http.ts';
 import { requirePermission } from '../lib/auth.ts';
 
 export default async function auditRoutes(app: FastifyInstance) {
   app.get('/', { preHandler: requirePermission('audit:read') }, async (req) => {
-    const q = req.query as Record<string, string>;
+    const q = listQuery(req);
     const { page, pageSize, skip, take } = pageParams(q);
 
     const where: any = {};
