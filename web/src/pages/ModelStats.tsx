@@ -337,9 +337,11 @@ export default function ModelStats() {
                   setPage(1);
                 }}
                 options={[
-                  // 正序 = 数量由少到多，倒序 = 数量由多到少（默认仍是倒序，和以前一致）
-                  { value: 'asc', label: '正序' },
-                  { value: 'desc', label: '倒序' },
+                  // 这里的「正序/倒序」按仓库的使用习惯定：**正序 = 数量由多到少**（默认，
+                  // 也就是统计报表的正常看法），倒序 = 由少到多。
+                  // 值本身是服务端排序方向：desc / asc，别把标签和值搞反。
+                  { value: 'desc', label: '正序' },
+                  { value: 'asc', label: '倒序' },
                 ]}
               />
             </Flex>
