@@ -269,7 +269,7 @@ for (const s of serials) {
   pushLedger(s, {
     qty: 1,
     direction: 'IN',
-    bizType: 'PURCHASE',
+    bizType: 'PURCHASE_IN',
     bizNo: s.inboundOrderNo,
     serialId: s.id,
     locationId: s.locationId,
@@ -279,7 +279,7 @@ for (const s of serials) {
 }
 
 // 不在库的机器补上对应的出库流水 —— 状态、流水、余额必须说同一件事
-const OUT_OF = { LOANED: 'LOAN', SOLD: 'SALE', REPAIR: 'REPAIR', SCRAP: 'SCRAP' };
+const OUT_OF = { LOANED: 'LOAN_OUT', SOLD: 'SALE_OUT', REPAIR: 'REPAIR_OUT', SCRAP: 'SCRAP_OUT' };
 for (const [i, s] of serials.entries()) {
   const bizType = OUT_OF[s.status];
   if (!bizType) continue;
@@ -307,8 +307,8 @@ for (let i = 0; i < pairs; i++) {
   const s = inStock[rnd(inStock.length)];
   const t0 = new Date(Date.now() - rnd(220) * 86400000);
   const t1 = new Date(t0.getTime() + (1 + rnd(30)) * 86400000);
-  pushLedger(s, { qty: -1, direction: 'OUT', bizType: 'LOAN', bizNo: `CKLX${i}`, serialId: s.id, locationId: null, occurredAt: t0, createdAt: t0 });
-  pushLedger(s, { qty: 1, direction: 'IN', bizType: 'LOAN_BACK', bizNo: `RKLX${i}`, serialId: s.id, locationId: s.locationId, occurredAt: t1, createdAt: t1 });
+  pushLedger(s, { qty: -1, direction: 'OUT', bizType: 'LOAN_OUT', bizNo: `CKLX${i}`, serialId: s.id, locationId: null, occurredAt: t0, createdAt: t0 });
+  pushLedger(s, { qty: 1, direction: 'IN', bizType: 'RETURN_IN_LOAN', bizNo: `RKLX${i}`, serialId: s.id, locationId: s.locationId, occurredAt: t1, createdAt: t1 });
 }
 for (let i = 0; i < ledgers.length; i += 5000) {
   await prisma.stockLedger.createMany({ data: ledgers.slice(i, i + 5000) });

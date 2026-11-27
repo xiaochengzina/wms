@@ -1428,6 +1428,22 @@ WMS_LT_MACHINES=1000 node scripts/make-loadtest.mjs   # 默认 10000，下限 50
 末尾自检 `余额 == 在库序列号数` 仍然通过 —— 取整到 0、空数组这些是参数化最容易漏的地方，
 而它们坏掉的症状是生成器自己不报错、生成的库对账不平。
 
+### 修生成器写流水的 `bizType`：写了枚举里不存在的值
+
+灌完 10000 台去「单据中心」查一台机器的履历，时间轴上两行赫然是
+`未登记的流水类型 PURCHASE` / `未登记的流水类型 LOAN` —— 不是界面缺中文名，
+是生成器写的是**流水枚举里根本没有的值**。合法值是带方向的
+`PURCHASE_IN` / `LOAN_OUT` / `SALE_OUT` / `REPAIR_OUT` / `SCRAP_OUT` / `RETURN_IN_LOAN`
+（见 `src/shared/constants.ts` 的 `INBOUND_BIZ_TYPE` / `OUTBOUND_BIZ_TYPE`）。
+
+**为什么没被任何一道闸拦住**：`bizType` 在 SQLite 里是裸文本列，没有 CHECK，
+`createMany` 照单全收；而 `BIZ_TYPE_LABELS` 的类型是 `Record<BizTypeValue, string>`，
+只有**代码里**新增类型没配中文名才会编译报错——从数据侧写进一个野值，编译器和数据库都不吭声。
+界面那句 `?? 未登记的流水类型 ${l.bizType}` 是唯一的诚实出口（比静默显示空白好）。
+
+改的是生成器，不是界面：演示数据必须用真枚举值，否则拿这份库去验履历，
+看到的永远是生成器自己的拼写错误。
+
 ---
 
 ## v0.1.1（2026-11-26）—— 设计评审修复版
