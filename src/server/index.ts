@@ -411,7 +411,9 @@ async function main() {
     `  前端资源   ${hasWeb ? config.webDist : '未构建（开发模式请访问 http://localhost:5173）'}`,
     '',
     '  初始账号   admin / 123456（登录后请立即修改密码）',
-    '  关闭服务   托盘右键「停止服务」（会优雅停止，数据落盘）',
+    // 怎么关服务，得按这台机器实际用什么常驻来说 —— Linux 上没有托盘，
+    // 这句写成"托盘右键"会让人在任务栏里找半天
+    `  关闭服务   ${process.platform === 'win32' ? '托盘右键「停止服务」（会优雅停止，数据落盘）' : 'sudo systemctl stop wms（或 Ctrl+C；会优雅停止，数据落盘）'}`,
     ...(warnings.length ? ['', ...warnings.map((w) => `  ⚠️  ${w}`)] : []),
     '',
   ];

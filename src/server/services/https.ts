@@ -52,10 +52,19 @@ export async function ensureCertificate(): Promise<CertBundle> {
     // 这里每次启动核对一次：当前局域网 IP 不在 SAN 里就重签。
     // 自签证书本来就没有被任何设备信任过，重签的代价只是手机多点一次"继续访问"。
     try {
-      const san = new nodeCrypto.X509Certificate(bundle.cert).subjectAltName ?? '';
+      const x509 = new nodeCrypto.X509Certificate(bundle.cert);
+      const san = x509.subjectAltName ?? '';
       const missing = lanAddresses().filter((ip) => !san.includes(ip));
-      if (missing.length) {
-        console.log(`  局域网 IP 变化（${missing.join('、')} 不在证书 SAN 里），重新生成自签证书…`);
+      // SHA-1 是 selfsigned 的默认签名算法，而各家浏览器从 2016 年起就在收紧它 ——
+      // 手机相机扫码那条路本来就靠"点一次继续访问"，别再叠一个"签名算法太弱"的坎。
+      // 自签证书从没被任何设备信任过，现签一张 SHA-256 的代价只是多点一次继续访问。
+      // 判断只能认 DER 里的 OID：Node 的 X509Certificate 要到 23 才有 signatureAlgorithm 属性，
+      // 而 engines 只要求 >= 20.12，用那个字段在这台服务器上会是 undefined、判断静默失效。
+      // 06 09 2A 86 48 86 F7 0D 01 01 05 = sha1WithRSAEncryption
+      const weak = x509.raw.includes(Buffer.from([0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x05]));
+      if (missing.length || weak) {
+        const why = [missing.length ? `局域网 IP 变化（${missing.join('、')} 不在 SAN 里）` : '', weak ? '旧证书是 SHA-1 签名' : ''].filter(Boolean).join('、');
+        console.log(`  重新生成自签证书：${why}`);
         fs.rmSync(KEY_FILE, { force: true });
         fs.rmSync(CERT_FILE, { force: true });
       } else {
@@ -77,6 +86,8 @@ export async function ensureCertificate(): Promise<CertBundle> {
 
   // selfsigned v5 的 generate 是异步的，有效期用 notAfterDate 指定（10 年）
   const pems = await selfsigned.generate([{ name: 'commonName', value: 'wms.local' }], {
+    // 不写这行就是 selfsigned 的默认值 sha1
+    algorithm: 'sha256',
     keySize: 2048,
     notAfterDate: new Date(Date.now() + 3650 * 86_400_000),
     extensions: [

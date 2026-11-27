@@ -1109,6 +1109,48 @@ CSV 那层防护是必需的（纯文本无单元格类型），xlsx 不是。
   没做到，只做到"按部署目标核对包"。第一次在服务器上跑，要看的是 `sh start.sh` 起得来、
   启动横幅里有局域网地址、`admin / 123456` 能登录、`systemctl enable --now wms` 后重启仍在。
 
+### Linux 包在真机上跑通了，顺带查出一个所有人都装到的错误证书
+
+放到一台测试机验证：Debian 13（glibc 2.41 / OpenSSL 3.5.7 / systemd 257）。
+那台机器其实**没装 Node**（"有 Node 环境"是记错了），`apt install nodejs` 给的是 20.19.2，
+正好是 engines 要求的下限之上。
+
+跑通的部分：
+
+- `ldd libquery_engine-debian-openssl-3.0.x.so.node` 全部解析到系统库（libssl.so.3、libcrypto.so.3），
+  没有 "not found"；`@esbuild/linux-x64/bin/esbuild` 是静态链接 ELF；`start.sh` 是 LF 换行 ——
+  这三个就是"Windows 上打的 Linux 包"最容易翻车的地方。
+- `sh start.sh` 起服务：横幅、`/api/health`、首页 `dist/web`、`admin` 登录、`/api/stock/verify` 全通。
+- 装 `wms.service` 后 `systemctl enable --now wms` 生效；`kill -9` 主进程，14 秒内 systemd 自己带回来，
+  `:80` 始终只有一个持有者。
+- 网页「从备份恢复」在 systemd 下走的就是上一轮新加的那条分支：恢复返回 ok → 服务退出 →
+  systemd 重启，没有出现两个进程抢端口。
+
+查出来的问题（**两个平台都有，不止 Linux**）：
+
+- **每台装出来的 HTTPS 证书都是 SHA-1 签名的。** `selfsigned.generate` 不写 `algorithm` 时默认就是
+  `sha1` —— 而手机相机扫码整条路的成立条件就是"https 能点继续访问"。现在显式 `algorithm: 'sha256'`，
+  并让每次启动时认出旧证书是 SHA-1 就重签（自签证书从没被任何设备信任过，重签的代价只是多点一次继续访问）。
+  这里有个自己踩的坑值得记下来：第一版判断写的是 `x509.sigAlgName`，**Node 的 `X509Certificate`
+  根本没有这个属性**（`signatureAlgorithm` 要到 Node 23 才有，而 engines 只要求 ≥20.12），
+  判断会静默不生效。改成在 DER 里认 `sha1WithRSAEncryption` 的 OID，并拿开发机现存那张证书
+  做了 A/B：新生成 → 不是 SHA-1；放回旧的 SHA-1 → 日志说"旧证书是 SHA-1 签名"并换成 SHA-256。
+- 启动横幅写死"关闭服务 托盘右键「停止服务」"，Linux 上没有托盘，这句让人对着任务栏找半天。
+  现在按平台显示 `sudo systemctl stop wms（或 Ctrl+C）`。
+
+两条**没动手的观察**：
+
+1. 这台是公网 IP，journal 里已经能看到外部地址在批量试 `/api/stocktakes`、`/api/options`、
+   `/api/stock/screen`（全部 401，没登录态）。测试期间我把 admin 口令从 `123456` 换成了强口令。
+   AGENTS 里"默认口令不强制修改"的前提是**纯局域网内部服务**，公网这台已经越过那个前提 ——
+   测完关机就好，别让它长期挂在公网上。
+2. NAT 后的云主机上，「系统状态」里两行地址的口径不一样：**「当前访问地址」是对的**
+   （`http://146.56.193.95` —— 它显示的是 `window.location.origin`，就是用户实际用的那个），而
+   **「局域网 HTTPS 地址」给的是内网地址**（`https://10.206.0.6`）—— 服务没法知道自己被映射成哪个
+   公网地址，手机在局域网外照着这行抄会打不开。内网部署没这个问题（两个是同一个地址）。
+   要不要让 https 那行也按 origin 显示，你定。
+
+
 
 
 ---

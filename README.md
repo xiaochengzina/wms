@@ -205,6 +205,25 @@
 - **日志**：服务的输出由托盘直接重定向到 `logs\server.log`，出问题时右键「查看运行日志」。
 - 如果当前已经有服务在跑（比如开发时 `npm start` 起的），托盘不会重复启动，只接管状态显示。
 
+### 部署在 Linux 服务器上
+
+Linux 包不带托盘（也没有 exe），常驻交给 systemd：
+
+```bash
+sudo mkdir -p /opt/wms && sudo tar -xzf wms-<版本>-linux.tar.gz -C /opt/wms --strip-components=1
+cd /opt/wms && sh start.sh                    # 先跑一次，确认界面能打开
+sudo cp wms.service /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl enable --now wms
+journalctl -u wms -f                          # 日志走 journald，这里没有 logs/server.log
+```
+
+- 需要 Node ≥ 20.12（Debian 13 `apt install nodejs` 就是 20.19）；包内已带 Linux 版 Prisma 查询引擎与
+  esbuild 二进制，**跑起来不需要联网**。
+- **没有托盘那套右键菜单**：启停、备份、恢复都在网页「系统设置」里做，`systemctl stop wms` 同样走优雅关闭落盘。
+  「开机自动启动」那个开关只在 Windows 有意义，Linux 上网页会显示"不适用"，用 `systemctl enable`。
+- 80/443 是特权端口：要么 `.env` 里改成 8080/8443，要么 `sudo setcap cap_net_bind_service=+ep $(readlink -f $(command -v node))`。
+- 实测通过的环境：Debian 13 / glibc 2.41 / OpenSSL 3.5.7 / systemd 257 / Node 20.19.2（细节见 CHANGELOG）。
+- 完整步骤（防火墙、升级顺序、重置数据）在包内《安装说明.txt》。
+
 ### 开发者 / 应急（日常用不到）
 
 源码仓库里仍保留命令行方式，供开发调试或极端情况兜底（**绿色包内不含这些脚本**，托盘就是唯一入口）：
