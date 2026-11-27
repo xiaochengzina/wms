@@ -7,13 +7,13 @@
  * npm run db:push 却报 P1012 Environment variable not found"。
  * 这个坑对绿色包用户尤其致命 —— 他们唯一需要的就是 db push。
  *
- * 用法：node --import tsx scripts/prisma-cli.mjs <prisma 子命令…>
+ * 用法：node scripts/prisma-cli.mjs <prisma 子命令…>
  */
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 // 只为副作用：算出 DATABASE_URL 并写进 process.env（必须 await，否则下面 spawn 时还没设上）
-await import('../src/server/env.js');
+await import('../src/server/env.ts');
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const prismaCli = path.join(ROOT, 'node_modules', 'prisma', 'build', 'index.js');

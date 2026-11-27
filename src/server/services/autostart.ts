@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { ROOT_DIR } from '../env.js';
-import { badRequest } from '../lib/http.js';
+import { ROOT_DIR } from '../env.ts';
+import { badRequest } from '../lib/http.ts';
 
 /**
  * 开机自动启动（仅 Windows）。

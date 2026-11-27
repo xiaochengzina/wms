@@ -13,7 +13,7 @@
  *      退到**以流水为准**：按时间顺序翻这台机器的入库流水，取第一个有入库人的那张单。
  *      流水是唯一真相，单据可能被改被撤，所以不靠 `SerialItem` 上的快照字段。
  */
-import { orderHandler } from '../../shared/remark.js';
+import { orderHandler } from '../../shared/remark.ts';
 
 interface SerialLike {
   id: string;

@@ -15,8 +15,8 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { prisma } from '../src/server/db.js';
-import { ROOT_DIR } from '../src/server/env.js';
+import { prisma } from '../src/server/db.ts';
+import { ROOT_DIR } from '../src/server/env.ts';
 
 const MIGRATIONS_DIR = path.join(ROOT_DIR, 'prisma', 'migrations');
 

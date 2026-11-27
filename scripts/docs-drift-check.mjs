@@ -25,11 +25,14 @@ const METHODS = ['get', 'post', 'put', 'delete'];
 function codeEndpoints() {
   const index = read('src/server/index.ts');
 
-  // 先认 import：`import stockRoutes, { optionRoutes } from './routes/stock.js'`
+  // 先认 import：`import stockRoutes, { optionRoutes } from './routes/stock.ts'`
   // 一个文件可能导出两个路由函数、挂在不同前缀下（stock.ts 的 /api/stock 与 /api/options），
   // 只按文件认前缀会把 /options 错标成 /stock/options —— 那正是文档失真的同类成因。
+  // 后缀两种都认：服务端改用 Node 原生类型剥离后写的是 `.ts`，
+  // 这里若只认 `.js`，扫描器会一个端点都找不到 —— 然后报"文档有、代码无"54 个，
+  // 看着像文档烂了，其实是扫描器自己的假设过期了。
   const fnToFile = new Map();
-  for (const m of index.matchAll(/import\s+(\w+)?\s*(?:,\s*\{([^}]+)\})?\s*from\s*'\.\/routes\/([\w-]+)\.js'/g)) {
+  for (const m of index.matchAll(/import\s+(\w+)?\s*(?:,\s*\{([^}]+)\})?\s*from\s*'\.\/routes\/([\w-]+)\.(?:js|ts)'/g)) {
     const [, defaultName, named, file] = m;
     if (defaultName) fnToFile.set(defaultName, file);
     for (const n of (named ?? '').split(',').map((s) => s.trim()).filter(Boolean)) {
@@ -224,6 +227,36 @@ if (changed) {
     console.log('  多语句写事务请走 db.ts 的 writeTx(...)，否则并发下会占着连接等写锁（见 services/writeQueue.ts）。');
   } else {
     console.log('  ✓ 写事务都走 writeTx（并发下不会占着连接等写锁）');
+  }
+}
+
+// ---------------------------------------------------------------- 相对导入必须写 .ts
+// 服务端靠 Node 自带的类型剥离直接跑 .ts，而 Node **不会**把 `./env.js` 猜成 `./env.ts`。
+// 坑在于 `tsc --noEmit` 两种写法都接受（Bundler 解析会做 .js→.ts 映射），
+// 所以类型检查全绿、生产一启动就 ERR_MODULE_NOT_FOUND —— 必须机械拦一道。
+{
+  const offenders = [];
+  const scan = (absDir) => {
+    for (const e of fs.readdirSync(absDir, { withFileTypes: true })) {
+      const p = path.join(absDir, e.name);
+      if (e.isDirectory()) scan(p);
+      else if (/\.(ts|mjs)$/.test(e.name)) {
+        fs.readFileSync(p, 'utf8').split('\n').forEach((line, i) => {
+          if (/(?:from\s+|import\s*\(\s*|^\s*import\s+)['"]\.[^'"]*\.js['"]/.test(line)) {
+            offenders.push(`${path.relative(ROOT, p).replace(/\\/g, '/')}:${i + 1}：${line.trim().slice(0, 90)}`);
+          }
+        });
+      }
+    }
+  };
+  for (const d of ['src', 'prisma']) scan(path.join(ROOT, d));
+  if (offenders.length) {
+    failed = true;
+    console.log(`\n✗ 有 ${offenders.length} 处相对导入写成 .js（Node 原生类型剥离不会把它映射到 .ts）：`);
+    for (const o of offenders) console.log(`    - ${o}`);
+    console.log('  相对导入请写实际文件名 `.ts`；tsc 两种都放过，运行时只认 `.ts`。');
+  } else {
+    console.log('  ✓ 相对导入都写 .ts（与 Node 原生类型剥离的解析规则一致）');
   }
 }
 

@@ -1,4 +1,4 @@
-import { prisma } from '../db.js';
+import { prisma } from '../db.ts';
 
 /**
  * 在库机型统计。

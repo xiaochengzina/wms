@@ -1,8 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { PrismaClient } from '@prisma/client';
-import { prisma } from '../db.js';
-import { ROOT_DIR } from '../env.js';
+import { prisma } from '../db.ts';
+import { ROOT_DIR } from '../env.ts';
 
 /**
  * 数据库自动备份。

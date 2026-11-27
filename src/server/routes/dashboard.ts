@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
-import { prisma } from '../db.js';
-import { requireLogin } from '../lib/auth.js';
-import { SERIAL_STATUS } from '../../shared/constants.js';
+import { prisma } from '../db.ts';
+import { requireLogin } from '../lib/auth.ts';
+import { SERIAL_STATUS } from '../../shared/constants.ts';
 
 export default async function dashboardRoutes(app: FastifyInstance) {
   app.get('/', { preHandler: requireLogin }, async () => {

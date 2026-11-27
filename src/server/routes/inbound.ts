@@ -1,17 +1,17 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { prisma, writeTx } from '../db.js';
-import { badRequest, conflict, notFound, nextOrderNo, pageParams, paged, parse, toDate } from '../lib/http.js';
-import { currentUser, requirePermission } from '../lib/auth.js';
-import { writeAudit } from '../lib/audit.js';
-import { cancelInboundOrder, confirmInboundOrder, parseSnList, TX_OPTIONS } from '../services/stock.js';
-import { findOrCreateProduct } from '../lib/sku.js';
-import { parsePastedRow } from '../../shared/pastedRow.js';
-import { INBOUND_TYPE_KEYS, INBOUND_TYPES, SERIAL_STATUS } from '../../shared/constants.js';
-import { handlerFromRemark, orderHandler } from '../../shared/remark.js';
-import { findDraftHold, lineSns, serialCreates } from '../services/orderSerials.js';
-import { writeExtra } from '../lib/extra.js';
-import { originalInboundHandler } from '../services/inboundHandler.js';
+import { prisma, writeTx } from '../db.ts';
+import { badRequest, conflict, notFound, nextOrderNo, pageParams, paged, parse, toDate } from '../lib/http.ts';
+import { currentUser, requirePermission } from '../lib/auth.ts';
+import { writeAudit } from '../lib/audit.ts';
+import { cancelInboundOrder, confirmInboundOrder, parseSnList, TX_OPTIONS } from '../services/stock.ts';
+import { findOrCreateProduct } from '../lib/sku.ts';
+import { parsePastedRow } from '../../shared/pastedRow.ts';
+import { INBOUND_TYPE_KEYS, INBOUND_TYPES, SERIAL_STATUS } from '../../shared/constants.ts';
+import { handlerFromRemark, orderHandler } from '../../shared/remark.ts';
+import { findDraftHold, lineSns, serialCreates } from '../services/orderSerials.ts';
+import { writeExtra } from '../lib/extra.ts';
+import { originalInboundHandler } from '../services/inboundHandler.ts';
 
 const lineSchema = z.object({
   productId: z.string().min(1, '请选择商品'),

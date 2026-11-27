@@ -1,8 +1,8 @@
-import '../src/server/env.js';
-import { prisma } from '../src/server/db.js';
-import { hashPassword } from '../src/server/lib/auth.js';
-import { specKeyOf } from '../src/server/lib/sku.js';
-import { confirmInboundOrder, confirmOutboundOrder } from '../src/server/services/stock.js';
+import '../src/server/env.ts';
+import { prisma } from '../src/server/db.ts';
+import { hashPassword } from '../src/server/lib/auth.ts';
+import { specKeyOf } from '../src/server/lib/sku.ts';
+import { confirmInboundOrder, confirmOutboundOrder } from '../src/server/services/stock.ts';
 
 const withDemo = process.argv.includes('--demo');
 

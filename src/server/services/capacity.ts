@@ -12,7 +12,7 @@
  * 前一张确认成功后，后一张必须确认失败 —— 校验点只有落在"真正记账的那一刻"才不会说谎。
  * 界面上仍会显示剩余容量，所以正常操作不会撞上去。
  */
-import { conflict } from '../lib/http.js';
+import { conflict } from '../lib/http.ts';
 
 export interface CapacityCheck {
   /** 目标库位；null（未归位）永远不受限 */

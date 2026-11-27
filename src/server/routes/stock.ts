@@ -1,17 +1,17 @@
 import type { FastifyInstance } from 'fastify';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { computeModelStats } from '../services/stats.js';
-import { assertLocationCapacity } from '../services/capacity.js';
-import { sheetToCsv, sheetToXlsx, sendSheet, type Sheet } from '../lib/sheet.js';
-import { prisma, writeTx } from '../db.js';
-import { badRequest, conflict, notFound, pageParams, paged, parse, toDate } from '../lib/http.js';
-import { requirePermission } from '../lib/auth.js';
-import { writeAudit } from '../lib/audit.js';
-import { verifyBalances } from '../services/stock.js';
-import { parseSnList, TX_OPTIONS } from '../services/stock.js';
-import { SERIAL_STATUS, LIMITS, OUT_ON_LOAN_STATUS, OUTBOUND_TYPES } from '../../shared/constants.js';
-import { handlerFromRemark, orderHandler } from '../../shared/remark.js';
+import { computeModelStats } from '../services/stats.ts';
+import { assertLocationCapacity } from '../services/capacity.ts';
+import { sheetToCsv, sheetToXlsx, sendSheet, type Sheet } from '../lib/sheet.ts';
+import { prisma, writeTx } from '../db.ts';
+import { badRequest, conflict, notFound, pageParams, paged, parse, toDate } from '../lib/http.ts';
+import { requirePermission } from '../lib/auth.ts';
+import { writeAudit } from '../lib/audit.ts';
+import { verifyBalances } from '../services/stock.ts';
+import { parseSnList, TX_OPTIONS } from '../services/stock.ts';
+import { SERIAL_STATUS, LIMITS, OUT_ON_LOAN_STATUS, OUTBOUND_TYPES } from '../../shared/constants.ts';
+import { handlerFromRemark, orderHandler } from '../../shared/remark.ts';
 
 /** 下拉选项一次最多带多少个商品；超过就标记 productsTruncated，让前端提示改用搜索 */
 const PRODUCTS_OPTIONS_LIMIT = LIMITS.optionsProducts;

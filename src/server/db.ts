@@ -1,5 +1,5 @@
 import { PrismaClient, Prisma } from '@prisma/client';
-import { withWriteQueue } from './services/writeQueue.js';
+import { withWriteQueue } from './services/writeQueue.ts';
 
 export const prisma = new PrismaClient({
   log: process.env.PRISMA_LOG === '1' ? ['query', 'warn', 'error'] : ['warn', 'error'],

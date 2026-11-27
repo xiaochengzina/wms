@@ -69,61 +69,12 @@ const PRUNE = [
   '@tanstack', '@zxing', 'jsbarcode',
   'typescript', 'playwright-core', 'vite', '@vitejs', '@types', 'concurrently',
   'prisma', '@prisma/engines', '.cache',
+  // 服务端不再需要转译器：Node 22.18+ 自己会把 .ts 里的类型剥掉。esbuild（连同那个按平台分目录
+  // 的原生二进制）只是 vite 的开发期依赖，绝不该进发布包 —— 它原本是 Linux 包里最容易静默
+  // 出问题的一块：要额外从 registry 取一份、要处理可执行位、要断言它在不在。现在由
+  // package-check 直接断言"包里不许有 esbuild"。
+  'esbuild', '@esbuild',
 ];
-
-/**
- * tsx 靠 esbuild 的**平台原生二进制**转译 TS：它按当前系统去 `@esbuild/<os>-<arch>` 里找。
- * 打包机是 Windows，node_modules 里就只有 `win32-x64` 那一个 —— 原样搬到 Linux 上，
- * 服务在 import 阶段就崩（"The package @esbuild/linux-x64 could not be found"）。
- *
- * 直接从 registry 取那个包的 tarball 塞进发布目录，不装进本机的 node_modules：
- * `npm install @esbuild/linux-x64` 会被 npm 的平台检查挡掉（EBADPLATFORM/notsup），
- * 而 `--force` 装进开发用的依赖树里又是另一回事 —— 发布产物不该改动仓库环境。
- */
-function addLinuxEsbuild(stage) {
-  const version = JSON.parse(
-    fs.readFileSync(path.join(ROOT, 'node_modules', 'esbuild', 'package.json'), 'utf8'),
-  ).version;
-  const dest = path.join(stage, 'node_modules', '@esbuild', 'linux-x64');
-  if (fs.existsSync(path.join(dest, 'bin', 'esbuild'))) return;
-
-  const tmp = path.join(RELEASE_DIR, '.tmp-esbuild');
-  fs.rmSync(tmp, { recursive: true, force: true });
-  fs.mkdirSync(tmp, { recursive: true });
-  console.log(`  取 Linux 版 esbuild 二进制：@esbuild/linux-x64@${version}…`);
-  let tgz = '';
-  try {
-    tgz = execSync(`npm pack --silent --pack-destination "${tmp}" @esbuild/linux-x64@${version}`, {
-      cwd: ROOT,
-      encoding: 'utf8',
-    })
-      .trim()
-      .split('\n')
-      .pop();
-  } catch (err) {
-    console.error(`✗ 取不到 @esbuild/linux-x64@${version}（打包机需要能访问 npm registry）`);
-    console.error(String(err?.stderr ?? err?.message ?? '').split('\n').slice(0, 4).join('\n'));
-    process.exit(1);
-  }
-  // 一律 cwd + 相对路径：GNU tar 在 Git Bash 下拿到 `D:\...` 这种绝对路径会失败
-  // （表现为 `Child returned status 128` / `Broken pipe`，看着像磁盘或 gzip 的问题）
-  execFileSync(gnuTar(), ['-xzf', path.basename(tgz), '-C', '.', '--strip-components=1'], {
-    cwd: tmp,
-    stdio: 'inherit',
-  });
-
-  // 下载到的可能是一个 404 网页 —— 按 ELF 魔数确认这真是 Linux 可执行文件
-  const bin = path.join(tmp, 'bin', 'esbuild');
-  const head = fs.readFileSync(bin).subarray(0, 4);
-  if (!(head[0] === 0x7f && head[1] === 0x45 && head[2] === 0x4c && head[3] === 0x46)) {
-    console.error('✗ 取到的 @esbuild/linux-x64/bin/esbuild 不是 ELF 可执行文件，不能进包');
-    process.exit(1);
-  }
-  fs.mkdirSync(path.join(dest, 'bin'), { recursive: true });
-  fs.copyFileSync(bin, path.join(dest, 'bin', 'esbuild'));
-  fs.copyFileSync(path.join(tmp, 'package.json'), path.join(dest, 'package.json'));
-  fs.rmSync(tmp, { recursive: true, force: true });
-}
 
 /** `tar` 必须是 GNU tar：Windows 自带的同名程序是 bsdtar，在这套依赖上会段错误并静默少文件。 */
 function gnuTar() {
@@ -199,7 +150,7 @@ function buildDatabase(targetFile) {
 }
 
 // ---------------------------------------------------------------- 依赖
-function copyNodeModules(dest, keepEsbuildPlatform) {
+function copyNodeModules(dest, linux) {
   console.log('  复制依赖（约 1 分钟）…');
   try {
     // robocopy 比 fs 递归快一个数量级（打包机是 Windows；Linux 包也是在这台机器上产的）
@@ -228,17 +179,11 @@ function copyNodeModules(dest, keepEsbuildPlatform) {
   for (const entry of fs.readdirSync(dest)) {
     if (entry.startsWith('rc-')) fs.rmSync(path.join(dest, entry), { recursive: true, force: true });
   }
-  // 另一个平台的原生文件在这个包里是死重量（esbuild 按平台目录分，Prisma 引擎按文件名后缀分）。
-  // Prisma 那份是 `binaryTargets` 加了 Linux 目标之后才出现的：不删，Windows 包就白胖 17MB。
-  const esbuildDir = path.join(dest, '@esbuild');
-  if (fs.existsSync(esbuildDir)) {
-    for (const name of fs.readdirSync(esbuildDir)) {
-      if (name !== keepEsbuildPlatform) fs.rmSync(path.join(esbuildDir, name), { recursive: true, force: true });
-    }
-  }
+  // Prisma 的原生引擎按平台分文件名，另一个平台那份是死重量
+  // （`binaryTargets` 加了 Linux 目标之后才会出现，不删 Windows 包白胖 17MB）。
   const clientDir = path.join(dest, '.prisma', 'client');
   if (fs.existsSync(clientDir)) {
-    const foreign = keepEsbuildPlatform === 'linux-x64' ? /query_engine-.*\.dll\.node$/ : /^libquery_engine-.*\.so\.node$/;
+    const foreign = linux ? /query_engine-.*\.dll\.node$/ : /^libquery_engine-.*\.so\.node$/;
     for (const f of fs.readdirSync(clientDir)) {
       // `*.dll.node.tmp12345` 是 generate 时目标被运行中的服务占住、改名失败留下的半成品。
       // 它不影响运行，但实测在仓库里堆了 6 个 = 126MB，会跟着 robocopy 原样进每一个发布包。
@@ -324,7 +269,6 @@ function buildWindows(stage) {
 
 // ---------------------------------------------------------------- Linux 服务器包
 function buildLinux(stage) {
-  addLinuxEsbuild(stage);
   // Prisma 默认只带"打包这台机器"的查询引擎。少了 Linux 那一个，包解到服务器上
   // 是 PrismaClient 连不上库，而且错只在现场出 —— 所以在这里当场拦住。
   const engines = fs.readdirSync(path.join(stage, 'node_modules', '.prisma', 'client')).filter((f) => /libquery_engine-.*\.so\.node$/.test(f));
@@ -334,28 +278,25 @@ function buildLinux(stage) {
     console.error('   再跑 npm run prisma -- generate（跑之前先停服务，否则替换引擎会 EPERM）。');
     process.exit(1);
   }
-  if (!fs.existsSync(path.join(stage, 'node_modules', '@esbuild', 'linux-x64', 'bin', 'esbuild'))) {
-    console.error('✗ 包里没有 Linux 版 esbuild 二进制，tsx 在 Linux 上会在 import 阶段就崩。');
-    process.exit(1);
-  }
-  console.log(`  Linux 查询引擎：${engines.join('、')}；esbuild：@esbuild/linux-x64`);
-
-  // tar 是从 Windows 打的，条目不带可执行位；esbuild 是被 execFile 起来的，必须要 +x。
-  // （Prisma 引擎是 dlopen 进来的，只要求可读，所以不用管。）
-  const chmodEsbuild = 'chmod +x node_modules/@esbuild/*/bin/esbuild 2>/dev/null || true';
+  console.log(`  Linux 查询引擎：${engines.join('、')}`);
 
   writeSh(path.join(stage, 'start.sh'), [
     '#!/bin/sh',
     '# 笔记本仓库管理系统 —— 前台启动（Ctrl+C 停止）。常驻后台请装 wms.service，见 安装说明.txt',
     'cd "$(dirname "$0")" || exit 1',
-    chmodEsbuild,
-    'exec node --import tsx src/server/index.ts',
+    '# Node 22.18+ 自带类型剥离，直接跑 .ts，不需要任何转译器',
+    'exec node src/server/boot.mjs',
   ]);
 
   writeSh(path.join(stage, 'wms.service'), [
     '[Unit]',
     'Description=WMS laptop warehouse management system',
     'After=network-online.target',
+    '# 起不来就别无限重试：实测 Node 版本不够时每 3 秒崩一次，NRestarts 很快上到几十，',
+    '# 机器被一个永远不可能成功的循环占着。连续 5 次失败后 systemd 会放弃并置为 failed，',
+    '# 这时 journalctl -u wms 里能看到 boot.mjs 那句"需要 Node 22.18 或更高"。',
+    'StartLimitIntervalSec=600',
+    'StartLimitBurst=5',
     '',
     '[Service]',
     'Type=simple',
@@ -385,8 +326,7 @@ function buildLinux(stage) {
     'echo "正在停止服务…"',
     'curl -s -m 3 -X POST http://127.0.0.1/api/system/shutdown >/dev/null 2>&1 || true',
     'sleep 5',
-    chmodEsbuild,
-    'node --import tsx scripts/sync-schema.mjs --yes',
+    'node scripts/sync-schema.mjs --yes',
     'echo "完成后重新 systemctl start wms（或 sh start.sh）。"',
   ]);
 
@@ -491,11 +431,20 @@ ${'='.repeat(46)}
 数据库、依赖、构建好的网页都在包里，解包即可跑，不需要 npm install。
 
 【一、要求】
-  Node.js 20.12 或更高（package.json 的 engines 就是这个要求；低于 20.12 读不了 .env）。推荐 22 / 24。
-  检查：node -v
+  **Node.js 22.18 或更高**（package.json 的 engines 就是这个要求）。
+  服务端直接跑 TypeScript，靠的是 Node 自带的类型剥离 —— 不再需要 tsx / esbuild，
+  所以版本下限就是这条特性的下限。**Debian/Ubuntu 的 apt 版本不够**：
+  Debian 13 的 apt 只给 20.19，跑起来会直接报找不到模块或语法错误。装 Node 三条路：
+    · NodeSource（推荐，进 apt 管理）：
+        curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash - && sudo apt-get install -y nodejs
+    · 官方二进制包（离线机友好，解开就能用）：
+        wget https://nodejs.org/dist/v22-latest/node-v22-latest-linux-x64.tar.xz
+        sudo tar -xJf node-v22-latest-linux-x64.tar.xz -C /usr/local --strip-components=1
+    · nvm：nvm install 22 && nvm alias default 22
+  检查：node -v   （必须 >= 22.18）
   发行版：glibc + OpenSSL 3 —— Ubuntu 22.04/24.04、Debian 12、RHEL/Rocky 9。
   Alpine(musl) 或 CentOS 7 这类要改 prisma/schema.prisma 的 binaryTargets（见该处注释）再重新打包。
-  包内已带 Linux 版 Prisma 查询引擎与 esbuild 二进制，跑起来不需要联网。
+  包内已带 Linux 版 Prisma 查询引擎，跑起来不需要联网。
 
 【二、安装】
   sudo mkdir -p /opt/wms
@@ -613,7 +562,7 @@ for (const target of TARGETS) {
     copyRecursive(src, path.join(stage, item), linux);
   }
 
-  copyNodeModules(path.join(stage, 'node_modules'), linux ? 'linux-x64' : 'win32-x64');
+  copyNodeModules(path.join(stage, 'node_modules'), linux);
   buildDatabase(path.join(stage, 'data', 'wms.db'));
   fs.copyFileSync(path.join(stage, 'data', 'wms.db'), path.join(stage, 'data', 'wms-template.db'));
 

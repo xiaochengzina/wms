@@ -1,7 +1,7 @@
 import type { FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { ZodTypeAny } from 'zod';
-import { LIMITS } from '../../shared/constants.js';
+import { LIMITS } from '../../shared/constants.ts';
 
 /**
  * 是否本机（回环）发起的请求。

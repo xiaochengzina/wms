@@ -1,11 +1,11 @@
 import type { FastifyInstance } from 'fastify';
 import fs from 'node:fs';
 import { z } from 'zod';
-import { badRequest, forbidden, localEndpointAllowed, notFound, parse, unauthorized } from '../lib/http.js';
-import { currentUser, requirePermission, verifyPassword } from '../lib/auth.js';
-import { prisma } from '../db.js';
-import { writeAudit } from '../lib/audit.js';
-import { applyRestoreAndRestart, prepareRestore, RESTORE_PHRASE } from '../services/restore.js';
+import { badRequest, forbidden, localEndpointAllowed, notFound, parse, unauthorized } from '../lib/http.ts';
+import { currentUser, requirePermission, verifyPassword } from '../lib/auth.ts';
+import { prisma } from '../db.ts';
+import { writeAudit } from '../lib/audit.ts';
+import { applyRestoreAndRestart, prepareRestore, RESTORE_PHRASE } from '../services/restore.ts';
 import {
   BACKUP_DIR,
   createBackup,
@@ -14,10 +14,10 @@ import {
   listBackups,
   resolveBackupFile,
   saveBackupSettings,
-} from '../services/backup.js';
-import { getAutostartStatus, setAutostart } from '../services/autostart.js';
-import { readHealth } from '../services/maintenance.js';
-import { APP_VERSION } from '../version.js';
+} from '../services/backup.ts';
+import { getAutostartStatus, setAutostart } from '../services/autostart.ts';
+import { readHealth } from '../services/maintenance.ts';
+import { APP_VERSION } from '../version.ts';
 
 /**
  * 系统设置：自动备份 + 开机自启 + 体检报告。

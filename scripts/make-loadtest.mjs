@@ -9,7 +9,7 @@
  *
  * 用法（两步，缺一不可）：
  *   WMS_DB_FILE=D:/WMS/.artifacts/loadtest.db npm run prisma -- db push
- *   WMS_DB_FILE=D:/WMS/.artifacts/loadtest.db node --import tsx prisma/seed.ts   # 基础资料（账号）
+ *   WMS_DB_FILE=D:/WMS/.artifacts/loadtest.db node prisma/seed.ts                 # 基础资料（账号）
  *   WMS_DB_FILE=D:/WMS/.artifacts/loadtest.db node scripts/make-loadtest.mjs
  *   WMS_DB_FILE=… PORT=8085 HTTPS=0 npm start &   # 或者任意端口
  *   node scripts/load-bench.mjs http://127.0.0.1:8085
@@ -72,7 +72,7 @@ const locations = await prisma.location.findMany({ where: { warehouseId: wh.id }
 const users = await prisma.user.findMany();
 const admin = users.find((u) => u.username === 'admin') ?? users[0];
 if (!admin) {
-  console.error('压测库要先有基础资料：WMS_DB_FILE=… node --import tsx prisma/seed.ts');
+  console.error('压测库要先有基础资料：WMS_DB_FILE=… node prisma/seed.ts');
   process.exit(1);
 }
 

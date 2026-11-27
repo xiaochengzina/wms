@@ -4,7 +4,7 @@ import os from 'node:os';
 import nodeCrypto from 'node:crypto';
 import { isIP } from 'node:net';
 import selfsigned from 'selfsigned';
-import { DATA_DIR } from '../env.js';
+import { DATA_DIR } from '../env.ts';
 
 /**
  * 自签名证书。

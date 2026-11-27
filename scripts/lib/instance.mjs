@@ -135,9 +135,11 @@ export async function startTempInstance({ name = 'tmp', demo = true, https = fal
   }
 
   run([path.join('node_modules', 'prisma', 'build', 'index.js'), 'db', 'push', '--skip-generate']);
-  run([path.join('node_modules', 'tsx', 'dist', 'cli.mjs'), 'prisma/seed.ts', ...(demo ? ['--demo'] : [])]);
+  // Node 原生类型剥离直接跑 .ts，不再需要 tsx（见 package.json 的 start 脚本）
+  run(['prisma/seed.ts', ...(demo ? ['--demo'] : [])]);
 
-  const server = spawn(process.execPath, ['--import', 'tsx', 'src/server/index.ts'], {
+  // 走 boot.mjs：它会先检查 Node 版本，版本不够时给一句人话而不是崩在加载器里
+  const server = spawn(process.execPath, ['src/server/boot.mjs'], {
     cwd: ROOT,
     env,
     // 原来两个流都是 'ignore'：起不来时只能报"退出码 未知"，什么线索都没有。

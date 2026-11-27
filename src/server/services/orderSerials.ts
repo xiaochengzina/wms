@@ -9,7 +9,7 @@
  *
  * 占位只在 DRAFT 期间生效：确认或作废后 `heldSn` 置 null（SQLite 唯一索引不约束 NULL）。
  */
-import { prisma } from '../db.js';
+import { prisma } from '../db.ts';
 
 /**
  * 把一行已经解析好的序列号数组转成子表的 create 数据。

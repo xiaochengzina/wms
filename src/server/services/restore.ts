@@ -16,10 +16,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { ROOT_DIR, config } from '../env.js';
-import { prisma } from '../db.js';
-import { badRequest, notFound } from '../lib/http.js';
-import { createBackup, listBackups, resolveBackupFile, verifySnapshot } from './backup.js';
+import { ROOT_DIR, config } from '../env.ts';
+import { prisma } from '../db.ts';
+import { badRequest, notFound } from '../lib/http.ts';
+import { createBackup, listBackups, resolveBackupFile, verifySnapshot } from './backup.ts';
 
 /** 手动确认口令：要求逐字输入，不接受变体 */
 export const RESTORE_PHRASE = '恢复数据';
@@ -158,6 +158,6 @@ export async function applyRestoreAndRestart(staged: string): Promise<void> {
   // 硬起一个新进程，然后撞 EADDRINUSE —— 表现是"恢复完服务起不来了"。
   // 用动态 import 而不是顶部 import：index.ts 会加载路由，路由又加载本模块，
   // 静态 import 会形成循环依赖。
-  const { shutdown } = await import('../index.js');
+  const { shutdown } = await import('../index.ts');
   await shutdown('数据恢复完成，重启以加载新数据库');
 }

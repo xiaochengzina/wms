@@ -1,5 +1,5 @@
-import '../src/server/env.js';
-import { prisma } from '../src/server/db.js';
+import '../src/server/env.ts';
+import { prisma } from '../src/server/db.ts';
 
 /**
  * 清空所有业务数据（商品、序列号、单据、流水、往来单位），

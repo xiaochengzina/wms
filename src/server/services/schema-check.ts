@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { prisma } from '../db.js';
-import { ROOT_DIR } from '../env.js';
+import { prisma } from '../db.ts';
+import { ROOT_DIR } from '../env.ts';
 
 /**
  * 启动结构自检 —— 把"发版后旧库 no such column"提前变成一条说得清楚的警告。

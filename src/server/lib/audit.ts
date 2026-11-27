@@ -1,6 +1,6 @@
 import type { FastifyRequest } from 'fastify';
-import { prisma } from '../db.js';
-import { queuedWrite } from '../services/writeQueue.js';
+import { prisma } from '../db.ts';
+import { queuedWrite } from '../services/writeQueue.ts';
 
 interface AuditInput {
   action: string;

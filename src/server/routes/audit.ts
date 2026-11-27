@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
-import { prisma } from '../db.js';
-import { pageParams, paged, toDate } from '../lib/http.js';
-import { requirePermission } from '../lib/auth.js';
+import { prisma } from '../db.ts';
+import { pageParams, paged, toDate } from '../lib/http.ts';
+import { requirePermission } from '../lib/auth.ts';
 
 export default async function auditRoutes(app: FastifyInstance) {
   app.get('/', { preHandler: requirePermission('audit:read') }, async (req) => {

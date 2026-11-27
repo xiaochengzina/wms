@@ -1,7 +1,7 @@
-import { prisma, writeTx } from '../db.js';
-import { badRequest, conflict, notFound } from '../lib/http.js';
-import { readExtra } from '../lib/extra.js';
-import { assertLocationCapacity } from './capacity.js';
+import { prisma, writeTx } from '../db.ts';
+import { badRequest, conflict, notFound } from '../lib/http.ts';
+import { readExtra } from '../lib/extra.ts';
+import { assertLocationCapacity } from './capacity.ts';
 import {
   INBOUND_TYPES,
   INBOUND_BIZ_TYPE,
@@ -9,8 +9,8 @@ import {
   OUTBOUND_BIZ_TYPE,
   RETURN_INBOUND_STATUS,
   SERIAL_STATUS,
-} from '../../shared/constants.js';
-import { lineSns, releaseHolds } from './orderSerials.js';
+} from '../../shared/constants.ts';
+import { lineSns, releaseHolds } from './orderSerials.ts';
 
 /** 交互式事务配置：序列号逐件处理可能较慢，放宽超时 */
 export const TX_OPTIONS = { timeout: 30_000, maxWait: 15_000 };

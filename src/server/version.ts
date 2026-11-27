@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { ROOT_DIR } from './env.js';
+import { ROOT_DIR } from './env.ts';
 
 /**
  * 应用版本号，唯一来源是 package.json 的 version 字段。

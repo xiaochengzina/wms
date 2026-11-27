@@ -1,11 +1,11 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { prisma, writeTx } from '../db.js';
-import { badRequest, nextOrderNo, notFound, pageParams, paged, parse } from '../lib/http.js';
-import { currentUser, requirePermission } from '../lib/auth.js';
-import { writeAudit } from '../lib/audit.js';
-import { parseSnList } from '../services/stock.js';
-import { LIMITS } from '../../shared/constants.js';
+import { prisma, writeTx } from '../db.ts';
+import { badRequest, nextOrderNo, notFound, pageParams, paged, parse } from '../lib/http.ts';
+import { currentUser, requirePermission } from '../lib/auth.ts';
+import { writeAudit } from '../lib/audit.ts';
+import { parseSnList } from '../services/stock.ts';
+import { LIMITS } from '../../shared/constants.ts';
 
 /**
  * 盘点。

@@ -1,10 +1,10 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { prisma } from '../db.js';
-import { badRequest, conflict, notFound, pageParams, paged, parse } from '../lib/http.js';
-import { requirePermission } from '../lib/auth.js';
-import { writeAudit } from '../lib/audit.js';
-import { nextProductSku, specKeyOf } from '../lib/sku.js';
+import { prisma } from '../db.ts';
+import { badRequest, conflict, notFound, pageParams, paged, parse } from '../lib/http.ts';
+import { requirePermission } from '../lib/auth.ts';
+import { writeAudit } from '../lib/audit.ts';
+import { nextProductSku, specKeyOf } from '../lib/sku.ts';
 
 const productSchema = z.object({
   sku: z.string().trim().max(40).optional(),

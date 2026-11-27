@@ -1,9 +1,9 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import crypto from 'node:crypto';
-import { prisma } from '../db.js';
-import { queuedWrite } from '../services/writeQueue.js';
-import { forbidden, unauthorized } from './http.js';
-import { hasPermission, type Permission } from '../../shared/constants.js';
+import { prisma } from '../db.ts';
+import { queuedWrite } from '../services/writeQueue.ts';
+import { forbidden, unauthorized } from './http.ts';
+import { hasPermission, type Permission } from '../../shared/constants.ts';
 
 export const SESSION_COOKIE = 'wms_sid';
 

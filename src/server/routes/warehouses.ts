@@ -1,9 +1,9 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { prisma } from '../db.js';
-import { conflict, notFound, parse } from '../lib/http.js';
-import { requirePermission } from '../lib/auth.js';
-import { writeAudit } from '../lib/audit.js';
+import { prisma } from '../db.ts';
+import { conflict, notFound, parse } from '../lib/http.ts';
+import { requirePermission } from '../lib/auth.ts';
+import { writeAudit } from '../lib/audit.ts';
 
 const warehouseSchema = z.object({
   code: z.string().trim().min(1, '仓库编码不能为空').max(30),

@@ -49,7 +49,7 @@ if (!fs.existsSync(dbFile)) {
     }
     run('npx', ['prisma', 'generate'], '生成数据库客户端');
     run('npx', ['prisma', 'db', 'push'], '创建数据表');
-    run('npx', ['tsx', 'prisma/seed.ts'], '初始化管理员账号（admin / 123456）');
+    run(process.execPath, ['prisma/seed.ts'], '初始化管理员账号（admin / 123456）');
   }
 }
 
@@ -61,7 +61,7 @@ if (!fs.existsSync(path.join(ROOT, 'dist', 'web', 'index.html'))) {
 // ---------------------------------------------------------------- 3. 启动
 console.log('\n正在启动服务…（这个窗口关掉服务就停了，按 Ctrl+C 也能停）\n');
 
-const child = spawn(process.execPath, ['--import', 'tsx', path.join(ROOT, 'src', 'server', 'index.ts')], {
+const child = spawn(process.execPath, [path.join(ROOT, 'src', 'server', 'boot.mjs')], {
   cwd: ROOT,
   stdio: 'inherit',
 });

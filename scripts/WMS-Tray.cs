@@ -350,8 +350,9 @@ namespace WMS
                 {
                     RotateLogIfNeeded();
                     ProcessStartInfo psi = new ProcessStartInfo(nodeExe);
-                    // 单进程方式（--import tsx），不再 fork 出会弹框的孙子进程
-                    psi.Arguments = "--import tsx \"" + Path.Combine(root, "src", "server", "index.ts") + "\"";
+                    // Node 22.18+ 自带类型剥离，直接跑 .ts —— 以前这里要挂 --import tsx，
+                    // 而 tsx 还要一个按平台分的 esbuild 二进制（Linux 包上最容易出问题的一环）
+                    psi.Arguments = "\"" + Path.Combine(root, "src", "server", "boot.mjs") + "\"";
                     psi.WorkingDirectory = root;
                     psi.UseShellExecute = false;
                     psi.CreateNoWindow = true;

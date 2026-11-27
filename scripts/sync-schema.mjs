@@ -10,12 +10,12 @@
  *   - 执行前打印完整语句清单并要确认
  *   - 执行前必须先停服务（结构变更 + 活动连接 = 未知状态）
  *
- * 运行：node --import tsx scripts/sync-schema.mjs [--yes]
+ * 运行：node scripts/sync-schema.mjs [--yes]
  */
 import readline from 'node:readline/promises';
 import { stdin as input, stdout as output } from 'node:process';
-import { prisma } from '../src/server/db.js';
-import { checkSchemaDrift, driftMessage, buildAdditiveSql } from '../src/server/services/schema-check.js';
+import { prisma } from '../src/server/db.ts';
+import { checkSchemaDrift, driftMessage, buildAdditiveSql } from '../src/server/services/schema-check.ts';
 
 const d = await checkSchemaDrift();
 

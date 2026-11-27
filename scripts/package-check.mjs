@@ -34,6 +34,7 @@ const has = (...p) => fs.existsSync(path.join(PKG, ...p));
 // ---------------------------------------------------------------- 两包都要有的东西
 for (const f of [
   'src/server/index.ts',
+  'src/server/boot.mjs',
   'dist/web/index.html',
   'data/wms.db',
   'data/wms-template.db',
@@ -41,27 +42,24 @@ for (const f of [
   'package.json',
   '安装说明.txt',
   'node_modules/.prisma/client/index.js',
-  'node_modules/tsx/package.json',
 ]) {
   ok(has(f), `缺文件：${f}`);
 }
 ok(fs.readdirSync(path.join(PKG, 'prisma', 'migrations')).length >= 1, 'prisma/migrations 是空的');
 
+// 包里不该再有转译器：服务端靠 Node 自带的类型剥离跑 .ts。
+// 留着 tsx/esbuild 不只是白胖 —— 那个按平台分的原生二进制会重新变成"解到另一平台就崩"的隐患。
+for (const f of ['node_modules/tsx', 'node_modules/esbuild', 'node_modules/@esbuild']) {
+  ok(!has(...f.split('/')), `包里混进了转译器残留：${f}（服务端应该只用 Node 原生类型剥离）`);
+}
+
 // ---------------------------------------------------------------- 各自的原生二进制
-const esbuildDirs = fs.existsSync(path.join(PKG, 'node_modules', '@esbuild'))
-  ? fs.readdirSync(path.join(PKG, 'node_modules', '@esbuild'))
-  : [];
 const engines = fs.existsSync(path.join(PKG, 'node_modules', '.prisma', 'client'))
   ? fs.readdirSync(path.join(PKG, 'node_modules', '.prisma', 'client')).filter((f) => /(_engine|\.node$)/.test(f) && !f.includes('bg'))
   : [];
 
 if (TARGET === 'linux') {
-  ok(esbuildDirs.includes('linux-x64'), '没有 @esbuild/linux-x64 —— 服务器上 tsx 在 import 阶段就崩');
-  ok(!esbuildDirs.some((d) => d.startsWith('win32')), `Linux 包里混进了 Windows 版 esbuild：${esbuildDirs.join('、')}`);
   ok(engines.some((f) => /\.so\.node$/.test(f)), `没有 Linux 的 Prisma 查询引擎，只有：${engines.join('、') || '无'}`);
-  // ELF 魔数：取回来的可能是一个 404 网页
-  const eb = path.join(PKG, 'node_modules', '@esbuild', 'linux-x64', 'bin', 'esbuild');
-  ok(isElf(eb), '@esbuild/linux-x64/bin/esbuild 不是 ELF 可执行文件');
   const so = engines.find((f) => /\.so\.node$/.test(f));
   if (so) ok(isElf(path.join(PKG, 'node_modules', '.prisma', 'client', so)), `${so} 不是 ELF`);
   // shell 脚本带 \r 的话，Linux 上是 `bash\r: command not found`
@@ -72,8 +70,6 @@ if (TARGET === 'linux') {
   ok(!has('WMS-Tray.exe') && !has('start.bat'), 'Linux 包里不该有 Windows 入口');
   ok(!fs.readdirSync(path.join(PKG, 'scripts')).some((f) => /\.(bat|ps1|cs)$/.test(f)), 'Linux 包的 scripts/ 里混进了 .bat/.ps1/.cs');
 } else {
-  ok(esbuildDirs.includes('win32-x64'), '没有 @esbuild/win32-x64');
-  ok(!esbuildDirs.some((d) => d.startsWith('linux')), `绿色包里混进了 Linux 版 esbuild：${esbuildDirs.join('、')}`);
   ok(engines.some((f) => f.endsWith('.dll.node')), `没有 Windows 的 Prisma 查询引擎，只有：${engines.join('、') || '无'}`);
   ok(has('WMS-Tray.exe'), '缺 WMS-Tray.exe（绿色包唯一的入口）');
   ok(has('runtime', 'node.exe'), '缺 runtime/node.exe（说好零安装的）');

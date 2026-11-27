@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { prisma } from '../db.js';
-import { badRequest, parse, unauthorized } from '../lib/http.js';
+import { prisma } from '../db.ts';
+import { badRequest, parse, unauthorized } from '../lib/http.ts';
 import {
   clearSessionCookie,
   createSession,
@@ -11,9 +11,9 @@ import {
   resolveUser,
   setSessionCookie,
   verifyPassword,
-} from '../lib/auth.js';
-import { writeAudit } from '../lib/audit.js';
-import { ROLE_LABELS, ROLE_PERMISSIONS, type Role } from '../../shared/constants.js';
+} from '../lib/auth.ts';
+import { writeAudit } from '../lib/audit.ts';
+import { ROLE_LABELS, ROLE_PERMISSIONS, type Role } from '../../shared/constants.ts';
 
 const loginSchema = z.object({
   username: z.string().trim().min(1, '请输入用户名'),

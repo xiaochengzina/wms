@@ -1315,6 +1315,55 @@ Started wms.service   ← 3 秒后
 2. 不要给写队列加"上下文放行"之类的便利——上一版就是这么把死锁换来的；
 3. 真要提升并发写的能力，出路是换数据库引擎，不是调这里的参数。
 
+### 去掉转译器：服务端改用 Node 原生类型剥离直接跑 .ts
+
+动机不是性能（实测：tsx 701ms / 原生 612ms / 编译 502ms 冷启动，运行期三者一模一样），
+而是**健壮性**：tsx 依赖一个按平台分的 esbuild 原生二进制，为了把它塞进 Linux 包，
+打包脚本要额外从 registry `npm pack` 一份、要在 `start.sh` 里补 `chmod +x`、要在出包前断言它在不在。
+这类"只有到现场才炸"的环节，少一个就少一个。现在 Node 自己剥类型，那整层依赖消失了。
+
+改动：
+
+- **151 处相对导入从 `.js` 改成 `.ts`**（Node 不做 `.js`→`.ts` 重映射，tsx 会）。
+  这里踩了两个只有自己会撞上的坑：
+  1. `prisma/seed.ts` 那种**没有 `from` 的副作用导入**（`import '../src/server/env.js';`）
+     第一批正则没覆盖到，跑到模糊测试才炸；
+  2. `tsc --noEmit` 对 `.js` / `.ts` 两种写法**都放过**（Bundler 解析会做映射），
+     所以类型检查全绿而生产一启动就 `ERR_MODULE_NOT_FOUND` —— 于是给 `test:docs` 加了一条
+     机械规则"相对导入必须写 .ts"，并顺手发现端点扫描器自己写死了 `.js` 后缀：
+     改完导入后它一个端点都认不出来，报"文档有、代码无 54 个"，看着像文档烂了，
+     其实是扫描器的假设过期了。两条都做了变异测试（塞一处 `.js` 回去立刻红）。
+- `package.json`：`start` / `dev:api` / `db:*` / `test:parser` / `prisma` 全部改成 `node` 直跑；
+  `engines.node` 抬到 **>=22.18**；卸载 tsx，`esbuild`/`@esbuild` 加进出包裁剪清单。
+- 所有拉起服务的入口跟着改：`scripts/lib/instance.mjs`、`launch-hidden.mjs`、`start-console.mjs`、
+  `WMS-Tray.cs`（托盘要重新编译）、两个 `*-autostart.ps1`。
+- `package-check.mjs` 反过来断言**包里不许出现 tsx/esbuild**；Linux 安装说明改成
+  "必须 Node 22.18+，apt 的 20.19 不够"，并给出 NodeSource / 官方 tarball / nvm 三条装法。
+- tsconfig 开 `allowImportingTsExtensions`（`noEmit` 项目本来就有，不冲突）。
+
+代价说清楚：**Linux 部署的 Node 门槛从"apt 一条命令"变成"要自己装 22"**。这是这次交换的定价，
+不是可以忽略的小事。另外语言子集受限（`enum`、`namespace`、`constructor(private x)` 不能用）——
+扫过全部代码，现在一处都没有，但以后有人顺手写一个就会在生产炸，所以这条也写进 AGENTS 第 8 条底线。
+
+验证：`npm run check` 全绿（41 解析 + 模糊测试 A-H + 288 接口 + queryKey + 并发自检 + 文档核对）；
+本机原生直跑起服务 616ms，health / 首页 / 登录 / 对账全通。
+- **顺带补了一道启动版本守卫 `src/server/boot.mjs`**（这条是部署到真机时才暴露出来的）：
+  测试机上 apt 装的 Node 是 20.19，`node src/server/index.ts` 报的是
+  `TypeError [ERR_UNKNOWN_FILE_EXTENSION]: Unknown file extension ".ts"` —— 一句对使用者毫无意义的话，
+  而 systemd 每 3 秒拉一次、每次都同样崩，**`NRestarts` 一路涨到 85**，机器被一个永远不可能成功的循环占着。
+  现在所有入口（`npm start`、托盘、`launch-hidden`、`start.sh`、临时实例自检）都先经过 `boot.mjs`：
+  版本不够就打中文原因 + 三条装 Node 的命令然后退 1；`wms.service` 另加 `StartLimitBurst=5`，
+  连续失败就放弃，不再无限循环。守卫必须放在 `.mjs` 里 —— 放在 `.ts` 里会跟业务代码一起炸，轮不到它说话。
+  验证：把门槛临时改成 99 再跑，输出就是那句"需要 Node.js 99.18 或更高，当前是 v22.23.5"加装法；
+  真机装上 NodeSource 的 22.23.5 后 `NRestarts=0`、服务正常。
+- 测试机（Debian 13 + Node 22.23.5，满仓一万台）复测并发：
+  8 会话 × 5 轮 = 120 个请求 8 秒、**0 失败**，入库 p50 468ms；
+  16 会话 × 5 轮 = 240 个请求 16 秒、**0 失败**，入库 p50 1.53 秒；跑完对账 `ok=true，差异 0 条`。
+  两个包也跟着变小：green 97.9 → **93.2 MB**、linux 59.6 → **54.9 MB**（少的就是 tsx + esbuild 那份平台二进制）。
+- 过程里又抓到一次"没测到却像测到了"：并发脚本把 4xx 不算失败，
+  于是我重装库、口令回到出厂值、登录全 401 的情况下，它照样报"0 失败"。
+  现在客户端也断言**必须真的有入库成功**（`一次入库都没成功 → 退出码 2，这一轮数字没有意义`）。
+
 
 ### 并发写第二轮：把"没人报错的永久卡死"关进笼子
 

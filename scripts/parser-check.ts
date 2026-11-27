@@ -2,7 +2,7 @@
  * 粘贴行解析器的单元测试。
  * 运行：npx tsx scripts/parser-check.ts
  */
-import { parsePastedRow, parseMemoryCell } from '../src/shared/pastedRow.js';
+import { parsePastedRow, parseMemoryCell } from '../src/shared/pastedRow.ts';
 
 let pass = 0;
 let fail = 0;

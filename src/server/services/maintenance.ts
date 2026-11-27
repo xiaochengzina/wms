@@ -1,9 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { prisma } from '../db.js';
-import { ROOT_DIR } from '../env.js';
-import { verifyBalances } from './stock.js';
-import { withWriteQueue } from './writeQueue.js';
+import { prisma } from '../db.ts';
+import { ROOT_DIR } from '../env.ts';
+import { verifyBalances } from './stock.ts';
+import { withWriteQueue } from './writeQueue.ts';
 
 /**
  * 例行维护 —— 正式系统的"体检"，全部是自动的：

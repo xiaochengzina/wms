@@ -1,4 +1,4 @@
-import { AppError } from '../lib/http.js';
+import { AppError } from '../lib/http.ts';
 
 /**
  * 写事务的排队处。

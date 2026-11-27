@@ -82,22 +82,22 @@ const logFd = fs.openSync(LOG_FILE, 'a');
 fs.writeSync(logFd, `\n===== ${new Date().toLocaleString('zh-CN')} 启动 =====\n`);
 
 // ---------------------------------------------------------------- 拉起服务
-const tsxCli = path.join(ROOT, 'node_modules', 'tsx', 'dist', 'cli.mjs');
-const entry = path.join(ROOT, 'src', 'server', 'index.ts');
+// 走 boot.mjs：它会先检查 Node 版本，版本不够时给一句人话而不是崩在加载器里
+const entry = path.join(ROOT, 'src', 'server', 'boot.mjs');
 
-if (!fs.existsSync(tsxCli) || !fs.existsSync(entry)) {
-  alertBox(`启动失败：缺少文件。\n\n${!fs.existsSync(tsxCli) ? tsxCli : entry}`);
+if (!fs.existsSync(entry)) {
+  alertBox(`启动失败：缺少文件。\n\n${entry}`);
   process.exit(1);
 }
 
 // 两个关于"不弹窗口"的关键点：
-//   1. 用 node --import tsx 直接跑，**不要**走 tsx 的命令行入口 ——
-//      tsx CLI 会再 fork 一个 node 子进程来跑 TS，而 tsx 自己 spawn 时没带 windowsHide，
-//      那个孙子进程会弹出控制台窗口。之前用户看到的 node.exe 窗口就是它。
+//   1. 直接 `node <文件>.ts` —— Node 22.18+ 自带类型剥离，不再需要 tsx。
+//      （以前走 tsx 的命令行入口会再 fork 一个 node 子进程，那个孙子进程会弹控制台，
+//        所以当年特意用 `--import tsx`；现在这层顾虑连同 tsx 一起没了。）
 //   2. 必须 detached: true，否则本进程一退出子进程就跟着没了；
 //      detached 会让 Windows 给子进程建一个控制台，所以同时必须带 windowsHide: true
 //      （对应 CREATE_NO_WINDOW），这样控制台被创建但不显示。
-const child = spawn(process.execPath, ['--import', 'tsx', entry], {
+const child = spawn(process.execPath, [entry], {
   cwd: ROOT,
   windowsHide: true,
   detached: true,

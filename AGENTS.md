@@ -67,7 +67,7 @@ npm run db:migrate     # 已经包含 generate，见下
 
 改路径时这行必须一起改，否则自检会报"文档有、代码无"。目前只有 `src/server/routes/stock.ts` 的机型统计导出用到。
 
-## 二、改代码必须守住的七条底线
+## 二、改代码必须守住的八条底线
 
 见 [README.md 第十二节](README.md)。摘要，完整表述以那里为准：
 
@@ -84,6 +84,11 @@ npm run db:migrate     # 已经包含 generate，见下
    直接开事务会把"等写锁"的时间花在一条被占住的连接上；并发一高池子占满，连读都要排队
    （实测 2 核机 4 个并发入库：中位 5.2 秒、45% 报 500，CPU 空着）。写队列把等待挪到 JS 里。
    这条有机械校验（`npm run test:docs`）+ 并发自检（`npm run test:concurrency`）。
+8. **相对导入必须写实际文件名 `.ts`，不要写 `.js`。** 服务端是 Node 原生类型剥离直接跑 `.ts`
+   （要求 Node ≥ 22.18），Node **不会**把 `./env.js` 猜成 `./env.ts`；而 `tsc --noEmit` 两种都放过 ——
+   类型检查全绿、生产一启动就 `ERR_MODULE_NOT_FOUND`，是最难发现的那类错。
+   这条有机械校验（`npm run test:docs` 里的一条规则）。同理：不要再引入 tsx/esbuild 之类的转译器，
+   它们会带来"每个平台一份原生二进制"这种只在现场暴露的依赖问题。
 
 ## 三、前端改动的约束
 

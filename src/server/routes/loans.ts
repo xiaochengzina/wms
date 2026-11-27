@@ -1,14 +1,14 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { prisma, writeTx } from '../db.js';
-import { badRequest, nextOrderNo, notFound, pageParams, paged, parse } from '../lib/http.js';
-import { currentUser, requirePermission } from '../lib/auth.js';
-import { writeAudit } from '../lib/audit.js';
-import { confirmInboundOrder, TX_OPTIONS } from '../services/stock.js';
-import { originalInboundHandler } from '../services/inboundHandler.js';
-import { OUTBOUND_TYPES, RETURN_INBOUND_TYPE, OUT_ON_LOAN_STATUS, SERIAL_STATUS, LIMITS } from '../../shared/constants.js';
-import { specLine } from '../../shared/spec.js';
-import { sheetToCsv, sheetToXlsx, sendSheet, type Sheet } from '../lib/sheet.js';
+import { prisma, writeTx } from '../db.ts';
+import { badRequest, nextOrderNo, notFound, pageParams, paged, parse } from '../lib/http.ts';
+import { currentUser, requirePermission } from '../lib/auth.ts';
+import { writeAudit } from '../lib/audit.ts';
+import { confirmInboundOrder, TX_OPTIONS } from '../services/stock.ts';
+import { originalInboundHandler } from '../services/inboundHandler.ts';
+import { OUTBOUND_TYPES, RETURN_INBOUND_TYPE, OUT_ON_LOAN_STATUS, SERIAL_STATUS, LIMITS } from '../../shared/constants.ts';
+import { specLine } from '../../shared/spec.ts';
+import { sheetToCsv, sheetToXlsx, sendSheet, type Sheet } from '../lib/sheet.ts';
 
 /**
  * 借出 / 送修 —— 都是"外借未还"。

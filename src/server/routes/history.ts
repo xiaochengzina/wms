@@ -1,13 +1,13 @@
 import type { FastifyInstance } from 'fastify';
-import { prisma } from '../db.js';
-import { pageParams, paged, parse, toDate } from '../lib/http.js';
-import { requirePermission } from '../lib/auth.js';
-import { lineSns } from '../services/orderSerials.js';
-import { INBOUND_TYPES, LIMITS, OUTBOUND_TYPES, ORDER_STATUS, SERIAL_STATUS } from '../../shared/constants.js';
-import { handlerFromRemark, orderHandler } from '../../shared/remark.js';
-import { specLine } from '../../shared/spec.js';
+import { prisma } from '../db.ts';
+import { pageParams, paged, parse, toDate } from '../lib/http.ts';
+import { requirePermission } from '../lib/auth.ts';
+import { lineSns } from '../services/orderSerials.ts';
+import { INBOUND_TYPES, LIMITS, OUTBOUND_TYPES, ORDER_STATUS, SERIAL_STATUS } from '../../shared/constants.ts';
+import { handlerFromRemark, orderHandler } from '../../shared/remark.ts';
+import { specLine } from '../../shared/spec.ts';
 import { z } from 'zod';
-import { sheetToCsv, sheetToXlsx, sendSheet, type Sheet } from '../lib/sheet.js';
+import { sheetToCsv, sheetToXlsx, sendSheet, type Sheet } from '../lib/sheet.ts';
 
 /**
  * 历史记录。

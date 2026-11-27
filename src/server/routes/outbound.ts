@@ -1,13 +1,13 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { prisma, writeTx } from '../db.js';
-import { badRequest, conflict, notFound, nextOrderNo, pageParams, paged, parse, toDate } from '../lib/http.js';
-import { readExtra } from '../lib/extra.js';
-import { currentUser, requirePermission } from '../lib/auth.js';
-import { writeAudit } from '../lib/audit.js';
-import { cancelOutboundOrder, confirmOutboundOrder, parseSnList } from '../services/stock.js';
-import { OUTBOUND_TYPE_KEYS, OUTBOUND_TYPES, outboundRequiresPartner, outboundRequiresTargetWarehouse } from '../../shared/constants.js';
-import { findDraftHold, lineSns, serialCreates } from '../services/orderSerials.js';
+import { prisma, writeTx } from '../db.ts';
+import { badRequest, conflict, notFound, nextOrderNo, pageParams, paged, parse, toDate } from '../lib/http.ts';
+import { readExtra } from '../lib/extra.ts';
+import { currentUser, requirePermission } from '../lib/auth.ts';
+import { writeAudit } from '../lib/audit.ts';
+import { cancelOutboundOrder, confirmOutboundOrder, parseSnList } from '../services/stock.ts';
+import { OUTBOUND_TYPE_KEYS, OUTBOUND_TYPES, outboundRequiresPartner, outboundRequiresTargetWarehouse } from '../../shared/constants.ts';
+import { findDraftHold, lineSns, serialCreates } from '../services/orderSerials.ts';
 
 const lineSchema = z.object({
   productId: z.string().min(1, '请选择商品'),

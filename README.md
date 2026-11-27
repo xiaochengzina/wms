@@ -216,12 +216,13 @@ sudo cp wms.service /etc/systemd/system/ && sudo systemctl daemon-reload && sudo
 journalctl -u wms -f                          # 日志走 journald，这里没有 logs/server.log
 ```
 
-- 需要 Node ≥ 20.12（Debian 13 `apt install nodejs` 就是 20.19）；包内已带 Linux 版 Prisma 查询引擎与
-  esbuild 二进制，**跑起来不需要联网**。
+- 需要 **Node ≥ 22.18**（服务端直接跑 TypeScript，靠 Node 自带的类型剥离，不再有 tsx/esbuild）。
+  **apt 的版本不够**：Debian 13 的 `apt install nodejs` 给的是 20.19，装完跑不起来 ——
+  请用 NodeSource（`https://deb.nodesource.com/setup_22.x`）或官方二进制包，包内《安装说明.txt》有具体命令。
 - **没有托盘那套右键菜单**：启停、备份、恢复都在网页「系统设置」里做，`systemctl stop wms` 同样走优雅关闭落盘。
   「开机自动启动」那个开关只在 Windows 有意义，Linux 上网页会显示"不适用"，用 `systemctl enable`。
 - 80/443 是特权端口：要么 `.env` 里改成 8080/8443，要么 `sudo setcap cap_net_bind_service=+ep $(readlink -f $(command -v node))`。
-- 实测通过的环境：Debian 13 / glibc 2.41 / OpenSSL 3.5.7 / systemd 257 / Node 20.19.2（细节见 CHANGELOG）。
+- 实测通过的环境：Debian 13 / glibc 2.41 / OpenSSL 3.5.7 / systemd 257（Node 升到 22 后复测，细节见 CHANGELOG）。
 - 完整步骤（防火墙、升级顺序、重置数据）在包内《安装说明.txt》。
 
 ### 开发者 / 应急（日常用不到）
@@ -554,7 +555,7 @@ D:\WMS
 | 前端 | React 19 + Ant Design 5 + Vite 7 | 表格表单密集的管理系统，AntD 直接省几周 |
 | 后端 | Node.js + Fastify 5 + Zod | 轻、快、类型安全 |
 | 数据 | Prisma 6 + SQLite（WAL） | 单文件免安装、备份即复制；后期可换 PostgreSQL |
-| 运行 | tsx 直接跑 TypeScript | 没有编译产物，改完即生效 |
+| 运行 | Node 原生类型剥离直接跑 TypeScript | 没有编译产物、也没有转译器依赖，改完即生效（需 Node ≥ 22.18） |
 
 ---
 
@@ -579,7 +580,7 @@ npm run release -- --linux     # 只打 Linux 服务器包
 |---|---|---|
 | 给谁 | Windows 电脑 / 服务器 | 已经装了 Node 的 Linux 服务器 |
 | 大小 | 解压约 410 MB → 压缩约 145 MB | 解压约 340 MB → 压缩约 115 MB |
-| 目标机器要装 Node | 不用（包内 `runtime\node.exe`） | 要（先 `node -v`，需 **20.12+**） |
+| 目标机器要装 Node | 不用（包内 `runtime\node.exe`） | 要（先 `node -v`，需 **22.18+**，apt 版本不够） |
 | 要联网 `npm install` | 不用 | 不用（依赖已打进包） |
 | 首次初始化命令 | 不用，双击就跑 | 不用，`sh start.sh` 就跑 |
 | 常驻方式 | 托盘 `WMS-Tray.exe`（右键管理一切） | systemd（包内带 `wms.service`） |
@@ -638,7 +639,7 @@ npm run test:browser   # 上面那五条之外的 7 条界面自检一次跑完 
 ```bash
 npm run dev         # 开发模式（后端 80 + 前端 5173 热更新；单独起：dev:api / dev:web）
 npm run build       # 构建前端
-npm run typecheck   # 只跑类型检查（tsx 直跑不做检查，这一步不能省）
+npm run typecheck   # 只跑类型检查（直跑 TS 不做任何类型检查，这一步不能省）
 npm run test:ui     # 界面自检：真实浏览器走一遍并截图
 npm run test:label  # 标签打印自检：尺寸、条码、是否只出一页
 npm run test:label-pages # 标签分页自检：勾 N 台 → N 次串行出纸、每张只占一页
@@ -705,7 +706,7 @@ node scripts/make-loadtest.mjs && node scripts/load-bench.mjs  # 万级规模压
 **忘记管理员密码**
 
 ```bash
-npx tsx -e "import{PrismaClient}from'@prisma/client';import{hashPassword}from'./src/server/lib/auth.js';const p=new PrismaClient();await p.user.update({where:{username:'admin'},data:{passwordHash:hashPassword('123456')}});console.log('已重置为 123456')"
+node -e "import('./src/server/lib/auth.ts').then(async ({hashPassword})=>{const{PrismaClient}=await import('@prisma/client');const p=new PrismaClient();await p.user.update({where:{username:'admin'},data:{passwordHash:hashPassword('123456')}});console.log('已重置为 123456')})"
 ```
 
 **开机自动启动**
@@ -755,3 +756,7 @@ npx tsx -e "import{PrismaClient}from'@prisma/client';import{hashPassword}from'./
    4 个人同时入库，中位耗时从 53ms 顶到 5.2 秒、45% 请求报 500，而那时 CPU 是空的。
    `writeTx` 先把等待挪到 JS 的写队列里（`src/server/services/writeQueue.ts`），连接只在真干活时被占用。
    这条有机械校验（`npm run test:docs` 里的一条规则）+ 并发自检 `npm run test:concurrency`。
+8. **相对导入必须写实际文件名 `.ts`，不要写 `.js`**：服务端用 Node 原生类型剥离直接跑 `.ts`
+   （要求 Node ≥ 22.18），Node 不会把 `./env.js` 猜成 `./env.ts`，而 `tsc --noEmit` 两种都放过 ——
+   类型检查全绿、生产一启动就 `ERR_MODULE_NOT_FOUND`。这条有机械校验（`npm run test:docs`）。
+   也不要再引入 tsx/esbuild 这类转译器：它们带来"每个平台一份原生二进制"这种只在现场暴露的依赖问题。

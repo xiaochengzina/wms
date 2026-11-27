@@ -10,7 +10,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 Push-Location $root
 try {
-  node --import tsx -e "import('./src/server/services/autostart.js').then(async (m) => { const s = await m.setAutostart(true); console.log('已设置开机自动启动'); console.log('  启动项：' + s.path); console.log('  ' + s.detail); }).catch((e) => { console.error('设置失败：' + (e && e.message ? e.message : e)); process.exit(1); });"
+  node -e "import('./src/server/services/autostart.ts').then(async (m) => { const s = await m.setAutostart(true); console.log('已设置开机自动启动'); console.log('  启动项：' + s.path); console.log('  ' + s.detail); }).catch((e) => { console.error('设置失败：' + (e && e.message ? e.message : e)); process.exit(1); });"
   if ($LASTEXITCODE -ne 0) { throw "设置开机自启失败（exit $LASTEXITCODE）" }
 } finally {
   Pop-Location

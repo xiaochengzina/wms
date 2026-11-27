@@ -1,5 +1,5 @@
 import { Prisma } from '@prisma/client';
-import { prisma, writeTx } from '../db.js';
+import { prisma, writeTx } from '../db.ts';
 
 /**
  * 生成下一个商品编码，形如 LN0001。

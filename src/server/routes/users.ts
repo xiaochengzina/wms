@@ -1,10 +1,10 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { prisma } from '../db.js';
-import { badRequest, conflict, notFound, parse } from '../lib/http.js';
-import { currentUser, hashPassword, requirePermission } from '../lib/auth.js';
-import { writeAudit } from '../lib/audit.js';
-import { ROLES, ROLE_LABELS } from '../../shared/constants.js';
+import { prisma } from '../db.ts';
+import { badRequest, conflict, notFound, parse } from '../lib/http.ts';
+import { currentUser, hashPassword, requirePermission } from '../lib/auth.ts';
+import { writeAudit } from '../lib/audit.ts';
+import { ROLES, ROLE_LABELS } from '../../shared/constants.ts';
 
 const createSchema = z.object({
   username: z.string().trim().min(3, '用户名至少 3 位').max(30).regex(/^[a-zA-Z0-9_.-]+$/, '只能包含字母、数字、下划线、点和减号'),
