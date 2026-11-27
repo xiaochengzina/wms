@@ -396,7 +396,12 @@ async function cancelInboundTx(tx: any, orderId: string, ctx: OpCtx) {
 
   // ---------- 反向流水 + 回滚余额 ----------
   const reverseRows: any[] = [];
-  const balanceDelta = new Map<string, number>();
+  // 键里编码两个字段、回头再 split 拆回来，是这个函数里最容易被改坏的地方：
+  // `wh` 是 `string | null`，模板串会把 null 变成字面量 'null'，split 之后拿到的是
+  // **truthy 的字符串 'null'** —— 于是撤销一张无仓库的流水时，余额会被记到一个
+  // 仓库号为 "null" 的行上，而 A/G 两条对账都查不出来（两边都错得一致）。
+  // 改成直接存结构化值，这类错位就不存在了。
+  const balanceDelta = new Map<string, { productId: string; warehouseId: string | null; delta: number }>();
   for (const s of serials) {
     // 冲哪笔记哪笔：用本单当初 IN 流水的口径（商品/仓库）反向，作废净额才严格归零
     const src = await tx.stockLedger.findFirst({
@@ -421,13 +426,18 @@ async function cancelInboundTx(tx: any, orderId: string, ctx: OpCtx) {
       operatorId: ctx.userId,
       remark: order.type === 'PURCHASE' ? '撤销入库确认' : `撤销${INBOUND_TYPES[order.type]?.label ?? '入库'}`,
     });
-    const key = `${productId}::${wh}`;
-    balanceDelta.set(key, (balanceDelta.get(key) ?? 0) + 1);
+    const key = `${productId}::${wh ?? ''}`;
+    const prev = balanceDelta.get(key);
+    balanceDelta.set(key, { productId, warehouseId: wh, delta: (prev?.delta ?? 0) + 1 });
   }
   await tx.stockLedger.createMany({ data: reverseRows });
-  for (const [key, qty] of balanceDelta) {
-    const [productId, wh] = key.split('::');
-    await bumpBalance(tx, productId, wh, -qty);
+  for (const e of balanceDelta.values()) {
+    // `StockBalance.warehouseId` 是必填且带外键的 —— 没有仓库的流水**没有对应的余额行**。
+    // 原来这里把 null 拼进键、再 split 回来拿到字符串 'null'（truthy），
+    // 于是撤销这类流水时要么因外键失败、要么写出一条仓库号为 "null" 的假余额；
+    // 两种都不会被 A/G 对账抓到，因为两边错得一致。
+    if (!e.warehouseId) continue;
+    await bumpBalance(tx, e.productId, e.warehouseId, -e.delta);
   }
 
   // ---------- 机器归位 ----------

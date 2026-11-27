@@ -65,7 +65,12 @@ export const payloadTooLarge = (msg: string) => new AppError(msg, 413, 'BODY_TOO
 export function parse<S extends ZodTypeAny>(schema: S, data: unknown): z.infer<S> {
   const result = schema.safeParse(data);
   if (!result.success) {
+    // `issues[0]` 并不保证存在（zod 在某些自定义 refine 的失败路径上会给空数组）。
+    // 直接取的话这里抛的是 TypeError —— 而 TypeError 没有 statusCode，
+    // 会被全局错误处理器翻成 500「服务器内部错误」：**用户填错一个字段，收到的是服务器故障**。
+    // 这条是开 noUncheckedIndexedAccess 时暴露出来的真问题，不是类型噪音。
     const issue = result.error.issues[0];
+    if (!issue) throw badRequest('参数有误');
     const field = issue.path.join('.');
     throw badRequest(field ? `参数 ${field} 有误：${issue.message}` : `参数有误：${issue.message}`);
   }

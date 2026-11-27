@@ -102,7 +102,9 @@ export function parseMemoryCell(input: string): { ram: string; disk: string } {
   if (parts.length === 0) return { ram: '', disk: '' };
 
   return {
-    ram: norm(parts[0]),
+    // parts 已 filter(Boolean) 且上面挡过 length===0，但类型上仍可能是 undefined；
+    // 这里补 `?? ''` 而不是断言，是因为这个函数的契约就是"任何输入都不抛"
+    ram: norm(parts[0] ?? ''),
     disk: parts.slice(1).map(norm).join('+'),
   };
 }

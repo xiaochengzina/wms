@@ -109,6 +109,7 @@ async function seedDemo(adminId: string, warehouseId: string) {
   const products: any[] = [];
   for (let i = 0; i < productDefs.length; i += 1) {
     const def = productDefs[i];
+    if (!def) continue;
     products.push(
       await prisma.product.create({
         data: {
@@ -130,36 +131,52 @@ async function seedDemo(adminId: string, warehouseId: string) {
   const locs = await prisma.location.findMany({ where: { warehouseId }, orderBy: { code: 'asc' } });
   if (locs.length < 3) throw new Error('库位不足，请先初始化库位');
 
+  /**
+   * 取演示数据依赖的那几个元素，缺了就**立刻说清楚**。
+   *
+   * 原来这里是 `suppliers[0].id` / `products[3]` 直接下标 —— 一旦上一步的建表/建数据
+   * 有任何一环没成（比如库结构落后、唯一约束撞了），seed 报的是
+   * `Cannot read properties of undefined`，完全看不出是"哪一步没灌进去"。
+   * 而 seed 是整个自检与绿色包初始化的地基，它失败时必须说人话。
+   */
+  const need = <T>(arr: T[], i: number, what: string): T => {
+    const v = arr[i];
+    if (v === undefined) throw new Error(`演示数据缺少${what}（第 ${i + 1} 个）—— 上一步初始化没跑全`);
+    return v;
+  };
+  if (suppliers.length < 2) throw new Error('演示数据需要至少 2 个往来单位');
+  if (products.length < 4) throw new Error('演示数据需要至少 4 个型号');
+
   const receipts = [
     {
-      loc: locs[0],
-      partnerId: suppliers[0].id,
+      loc: need(locs, 0, "库位"),
+      partnerId: need(suppliers, 0, "供应商").id,
       remark: '演示数据：首批到货',
       handler: '李仓管',
       refNo: '采购单 PO-20261120',
       lines: [
-        { product: products[0], qty: 4, prefix: 'PF' },
-        { product: products[1], qty: 1, prefix: 'C02' },
+        { product: need(products, 0, "型号"), qty: 4, prefix: 'PF' },
+        { product: need(products, 1, "型号"), qty: 1, prefix: 'C02' },
       ],
     },
     {
-      loc: locs[1],
-      partnerId: suppliers[0].id,
+      loc: need(locs, 1, "库位"),
+      partnerId: need(suppliers, 0, "供应商").id,
       remark: '演示数据：补货',
       handler: '王仓管',
       refNo: '采购单 PO-20261122',
       lines: [
-        { product: products[1], qty: 2, prefix: 'C02' },
-        { product: products[2], qty: 2, prefix: 'DX' },
+        { product: need(products, 1, "型号"), qty: 2, prefix: 'C02' },
+        { product: need(products, 2, "型号"), qty: 2, prefix: 'DX' },
       ],
     },
     {
-      loc: locs[2],
-      partnerId: suppliers[1].id,
+      loc: need(locs, 2, "库位"),
+      partnerId: need(suppliers, 1, "供应商").id,
       remark: '演示数据：渠道到货',
       handler: '陈仓管',
       refNo: null,
-      lines: [{ product: products[3], qty: 2, prefix: 'HP' }],
+      lines: [{ product: need(products, 3, "型号"), qty: 2, prefix: 'HP' }],
     },
   ];
 
@@ -207,7 +224,7 @@ async function seedDemo(adminId: string, warehouseId: string) {
         orderNo: 'CK-DEMO-0001',
         type: 'SALE',
         status: 'DRAFT',
-        partnerId: customers[0].id,
+        partnerId: need(customers, 0, "客户").id,
         warehouseId,
         remark: '演示数据：客户订单',
         operatorId: adminId,
@@ -237,7 +254,7 @@ async function seedDemo(adminId: string, warehouseId: string) {
         orderNo: 'CK-DEMO-0002',
         type: 'LOAN',
         status: 'DRAFT',
-        partnerId: customers[1].id,
+        partnerId: need(customers, 1, "客户").id,
         warehouseId,
         dueDate: due,
         remark: '演示数据：借出（已逾期）',

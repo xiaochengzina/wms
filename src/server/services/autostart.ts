@@ -59,7 +59,7 @@ function buildAutostartContent(): string {
 /** 从启动项内容里认出它引用的启动器路径（start "" "x.exe" / wscript "x.vbs" / call "x.bat"） */
 function referencedLauncher(content: string): string | null {
   const m = content.match(/"([^"]+\.(?:exe|vbs|bat))"/i);
-  return m ? m[1] : null;
+  return m ? (m[1] ?? null) : null;
 }
 
 /**

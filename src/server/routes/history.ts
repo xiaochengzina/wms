@@ -48,7 +48,7 @@ function splitType(raw?: string): { value: string; dir: 'ALL' | 'IN' | 'OUT' } {
   const t = (raw ?? '').trim();
   if (!t) return { value: '', dir: 'ALL' };
   const m = t.match(/^(IN|OUT):(.+)$/);
-  if (m) return { value: m[2], dir: m[1] as 'IN' | 'OUT' };
+  if (m && m[2]) return { value: m[2], dir: m[1] as 'IN' | 'OUT' };
   return { value: t, dir: 'ALL' };
 }
 

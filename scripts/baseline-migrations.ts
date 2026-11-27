@@ -44,11 +44,17 @@ if (!dirs.length) {
  * "无法判定"，不能当成"没应用"（否则会把已经跑过的删列再跑一遍）。
  */
 async function probeMissing(sql: string): Promise<{ missing: string[]; count: number }> {
-  const tables = [...sql.matchAll(/CREATE TABLE (?:IF NOT EXISTS )?"([A-Za-z0-9_]+)"/g)].map((m) => m[1]);
+  const tables = [
+    ...sql.matchAll(/CREATE TABLE (?:IF NOT EXISTS )?"([A-Za-z0-9_]+)"/g),
+  ].map((m) => m[1]).filter((x): x is string => !!x);
   const columns = [
     ...sql.matchAll(/ALTER TABLE "([A-Za-z0-9_]+)" ADD COLUMN (?:IF NOT EXISTS )?"([A-Za-z0-9_]+)"/g),
-  ].map((m) => ({ table: m[1], column: m[2] }));
-  const indexes = [...sql.matchAll(/CREATE (?:UNIQUE )?INDEX (?:IF NOT EXISTS )?"([A-Za-z0-9_]+)"/g)].map((m) => m[1]);
+  ]
+    .map((m) => ({ table: m[1], column: m[2] }))
+    .filter((c): c is { table: string; column: string } => !!c.table && !!c.column);
+  const indexes = [
+    ...sql.matchAll(/CREATE (?:UNIQUE )?INDEX (?:IF NOT EXISTS )?"([A-Za-z0-9_]+)"/g),
+  ].map((m) => m[1]).filter((x): x is string => !!x);
 
   // `$queryRawUnsafe` 的返回类型是 `Promise<unknown>`，不先当数组断言就没法 .map
   const q = async (sql: string) => (await prisma.$queryRawUnsafe(sql)) as { name: string }[];
@@ -117,8 +123,9 @@ CREATE TABLE IF NOT EXISTS "_prisma_migrations" (
    * 第 7 条的产物在，就说明第 1~6 条都跑过（第 1~6 条里那些"只删列"的没法直接探测）。
    */
   for (let i = states.length - 1; i >= 0; i--) {
-    if (states[i].state !== 'unknown') continue;
-    states[i].state = states.slice(i + 1).some((s) => s.state === 'yes') ? 'yes' : 'no';
+    const s = states[i];
+    if (!s || s.state !== 'unknown') continue;
+    s.state = states.slice(i + 1).some((x) => x.state === 'yes') ? 'yes' : 'no';
   }
 
   // 非单调 = 这个库不是迁移历史的一个干净前缀（例如中途手工改过结构、或只补过后面几条）。

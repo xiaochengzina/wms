@@ -15,7 +15,7 @@ export function handlerFromRemark(remark?: string | null): { handler: string | n
   if (!remark) return { handler: null, remark: null };
   const m = HANDLER_IN_REMARK.exec(remark);
   if (!m) return { handler: null, remark };
-  return { handler: m[1].trim() || null, remark: remark.slice(m[0].length).trim() || null };
+  return { handler: m[1]?.trim() || null, remark: remark.slice(m[0].length).trim() || null };
 }
 
 /**

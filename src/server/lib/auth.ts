@@ -42,6 +42,10 @@ export function verifyPassword(password: string, stored: string): boolean {
     const parts = stored.split('$');
     if (parts.length !== 6 || parts[0] !== 'scrypt') return false;
     const [, N, r, p, saltHex, hashHex] = parts;
+    // 上面只判了长度，没判"每一段都非空"；`Buffer.from(undefined,'hex')` 会抛 TypeError，
+    // 而这里的调用方（登录）没有 catch TypeError 的分支 —— 一条被手工改坏的 passwordHash
+    // 会让登录变成 500 而不是"密码错误"。
+    if (!N || !r || !p || !saltHex || !hashHex) return false;
     const salt = Buffer.from(saltHex, 'hex');
     const expected = Buffer.from(hashHex, 'hex');
     const actual = crypto.scryptSync(password, salt, expected.length, {

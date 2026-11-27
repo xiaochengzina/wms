@@ -52,14 +52,23 @@ export function parseSchema(content: string): Map<string, SchemaField[]> {
   const models = new Map<string, SchemaField[]>();
 
   for (const m of content.matchAll(/^model\s+(\w+)\s*\{([\s\S]*?)^\}/gm)) {
-    const [, name, body] = m;
+    const name = m[1];
+    const body = m[2];
+    // 这个解析器跑在**启动自检**里（`checkSchemaDrift()`），拿 undefined 去 split 会让
+    // 启动横幅上的结构检查变成一个抛错，而那正是它唯一该说话的时刻。
+    if (!name || !body) continue;
     const fields: SchemaField[] = [];
     for (const raw of body.split('\n')) {
       const line = raw.trim();
       if (!line || line.startsWith('//') || line.startsWith('///') || line.startsWith('@@')) continue;
       const fm = line.match(/^(\w+)\s+(\w+)(\[\])?(\?)?\s*(.*)$/);
       if (!fm) continue;
-      const [, field, type, list, question, rest] = fm;
+      const field = fm[1];
+      const type = fm[2];
+      const list = fm[3];
+      const question = fm[4];
+      const rest = fm[5] ?? '';
+      if (!field || !type) continue;
       if (list) continue; // 列表字段是关系
       if (/@relation\b/.test(rest)) continue; // 显式关系字段不占列
       if (!SCALARS.has(type)) continue; // 类型是别的 model → 关系
@@ -67,7 +76,7 @@ export function parseSchema(content: string): Map<string, SchemaField[]> {
       const mapped = rest.match(/@map\(\s*"([^"]+)"\s*\)/);
       const def = rest.match(/@default\(([^)]*)\)/);
       let defaultSql: string | null = null;
-      if (def) {
+      if (def && def[1]) {
         const raw2 = def[1].trim();
         // 只有能安全落成 SQL 字面量的默认值才用；dbgenerated()/now()/cuid() 一律留空，
         // 让 SQLite 按 NOT NULL + 无默认去拒绝，而不是我们凭空造一个值
@@ -78,7 +87,7 @@ export function parseSchema(content: string): Map<string, SchemaField[]> {
       }
 
       fields.push({
-        column: mapped ? mapped[1] : field,
+        column: mapped?.[1] ?? field,
         field,
         type,
         nullable: !!question,

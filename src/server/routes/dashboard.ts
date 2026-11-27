@@ -35,12 +35,14 @@ export default async function dashboardRoutes(app: FastifyInstance) {
       }),
     ]);
 
-    const statusCounts = Object.keys(SERIAL_STATUS).map((key) => {
+    // 用 entries 而不是 Object.keys(...)[key]：后者在索引签名下取到的值类型是
+    // "可能 undefined"，而这个数组是**大屏每一行的状态标签**，一个 undefined 就是整块 500。
+    const statusCounts = Object.entries(SERIAL_STATUS).map(([key, meta]) => {
       const found = statusGroups.find((g) => g.status === key);
       return {
         status: key,
-        label: SERIAL_STATUS[key].label,
-        color: SERIAL_STATUS[key].color,
+        label: meta.label,
+        color: meta.color,
         count: found?._count._all ?? 0,
       };
     });

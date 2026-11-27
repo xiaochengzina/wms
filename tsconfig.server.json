@@ -1,8 +1,19 @@
 {
   "extends": "./tsconfig.base.json",
   "compilerOptions": {
-    "lib": ["ES2022"],
-    "types": ["node"]
+    "lib": [
+      "ES2022"
+    ],
+    "types": [
+      "node"
+    ],
+    "noUncheckedIndexedAccess": true
   },
-  "include": ["src/server", "src/shared", "prisma", "scripts", "vite.config.ts"]
+  "include": [
+    "src/server",
+    "src/shared",
+    "prisma",
+    "scripts",
+    "vite.config.ts"
+  ]
 }

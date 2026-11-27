@@ -347,6 +347,7 @@ export default async function inboundRoutes(app: FastifyInstance) {
     const sns = parseSnList(body.sn);
     if (sns.length !== 1) throw badRequest('退货入库一次只处理一台，请只填一个序列号');
     const sn = sns[0];
+    if (!sn) throw badRequest('退货入库一次只处理一台，请只填一个序列号');
 
     const serial = await prisma.serialItem.findUnique({
       where: { sn },
@@ -387,8 +388,8 @@ export default async function inboundRoutes(app: FastifyInstance) {
                   qty: 1,
                   unitCostCents: costCents,
                   // 建单即占位：如果这个 SN 已被别的草稿占着，唯一索引会让整个事务回滚，
-                // 不会出现"建了草稿、确认时才报错、机器却已经贴了标签"的情况
-                serials: { create: [{ sn, heldSn: sn }] },
+                  // 不会出现"建了草稿、确认时才报错、机器却已经贴了标签"的情况
+                  serials: { create: [{ sn, heldSn: sn }] },
                   remark: returnRemark,
                 },
               ],
