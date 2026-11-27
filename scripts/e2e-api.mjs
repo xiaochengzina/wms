@@ -1127,8 +1127,21 @@ async function main() {
   }
 
   // 闸都拦住了，数据库必须还是原样（恢复失败绝不能已经把库换掉）
+  // 若干次失败的恢复尝试之后，服务与数据都还在
   const stillAlive = await call('/system/backups');
   check('若干次失败的恢复尝试之后，服务与数据都还在', stillAlive.status === 200 && (stillAlive.data?.files ?? []).length > 0, String(stillAlive.status));
+
+  // ---------------------------------------------------------------- /health 的两个地址
+  // 这里出过一个会直接坑到用户的错：界面标签写着「局域网 HTTPS 地址」，
+  // 值却拿的 lanUrl（http），照着抄去手机扫码就扫不了（非安全上下文不给摄像头）。
+  const health = await call('/health');
+  const lanUrl = String(health.data?.lanUrl ?? '');
+  const lanHttps = health.data?.lanHttpsUrl;
+  check('health 返回 lanUrl 且确实是 http', lanUrl.startsWith('http://') && !lanUrl.startsWith('https://'), lanUrl);
+  check('health 带 lanHttpsUrl 字段（界面标签要有对应的事实）', 'lanHttpsUrl' in (health.data ?? {}), JSON.stringify(Object.keys(health.data ?? {})));
+  // 自检起的临时实例是 HTTPS=0，所以这里必须是 null —— 界面据此显示"未启用"，
+  // 而不是摆一个看着能用其实打不开的链接
+  check('HTTPS 未启用时 lanHttpsUrl 为 null（不返回 http 冒充 https）', lanHttps === null, JSON.stringify(lanHttps));
 
   const savedSettings = await call('/system/backup-settings', 'PUT', { enabled: true, intervalHours: 24, keep: 10 });
   check(

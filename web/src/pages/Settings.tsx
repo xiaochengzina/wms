@@ -92,7 +92,10 @@ interface HealthReport {
 interface ProbeResp {
   ok: boolean;
   version: string;
+  /** http 地址（局域网访问用） */
   lanUrl?: string | null;
+  /** 手机相机扫码要的 https 地址；HTTPS=0 时服务端返回 null */
+  lanHttpsUrl?: string | null;
   time: string;
 }
 
@@ -325,6 +328,8 @@ function BackupSection() {
         </Flex>
       </Card>
 
+      <RestoreCard files={files} onDone={() => qc.invalidateQueries({ queryKey: ['system', 'backups'] })} />
+
       <Card
         className="wms-card"
         title={
@@ -389,8 +394,6 @@ function BackupSection() {
           />
         )}
       </Card>
-
-      <RestoreCard files={files} onDone={() => qc.invalidateQueries({ queryKey: ['system', 'backups'] })} />
 
       <Alert
         type="info"
@@ -507,12 +510,16 @@ function SystemStatusSection() {
           {
             key: 'lan',
             label: '局域网 HTTPS 地址',
-            children: probe.data?.lanUrl ? (
+            // 这里必须是 https：手机相机扫码只在安全上下文下可用，
+            // 以前直接拿 lanUrl（http）来显示，标签对不上内容，照着抄的人扫不了码
+            children: probe.data?.lanHttpsUrl ? (
               <Typography.Text copyable style={{ fontSize: 12 }}>
-                {probe.data.lanUrl}
+                {probe.data.lanHttpsUrl}
               </Typography.Text>
             ) : (
-              <EmptyCell />
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                未启用（服务器 .env 里 HTTPS=0，手机相机扫码不可用）
+              </Typography.Text>
             ),
           },
           { key: 'time', label: '服务器时间', children: <span className="wms-num">{fmtDateTime(probe.data?.time)}</span> },

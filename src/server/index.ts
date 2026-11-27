@@ -168,6 +168,7 @@ export function buildApp(opts: { https?: { key: string; cert: string } } = {}) {
     ok: true,
     version: APP_VERSION,
     lanUrl: bestLanUrl(),
+    lanHttpsUrl: bestLanHttpsUrl(),
     time: new Date().toISOString(),
   }));
 
@@ -242,15 +243,35 @@ function primaryLanIp(): string | null {
 }
 
 /** 局域网访问地址（端口 80 省略）。服务自己算，托盘/横幅都问它要，别各自扫描。 */
+/** 选一个最能代表"别人怎么访问这台机器"的内网地址（没有默认路由时退到私网地址） */
+function lanHost(): string | null {
+  const primary = primaryLanIp();
+  if (primary) return primary;
+  // 完全没有默认路由（隔离网段）时，从本机 IPv4 里挑一个私网地址兜底
+  const ips = lanAddresses();
+  return ips.find((s) => s.startsWith('192.168.')) ?? ips.find((s) => s.startsWith('10.')) ?? ips[0] ?? null;
+}
+
 export function bestLanUrl(): string {
   const suffix = config.port === 80 ? '' : `:${config.port}`;
-  let ip = primaryLanIp();
-  if (!ip) {
-    // 完全没有默认路由（隔离网段）时，从本机 IPv4 里挑一个私网地址兜底
-    const ips = lanAddresses();
-    ip = ips.find((s) => s.startsWith('192.168.')) || ips.find((s) => s.startsWith('10.')) || ips[0];
-  }
+  const ip = lanHost();
   return ip ? `http://${ip}${suffix}` : `http://localhost${suffix}`;
+}
+
+/**
+ * 手机相机扫码要用的 https 地址。
+ *
+ * 以前 `/health` 只有 `lanUrl`（http），界面却把它标成「局域网 HTTPS 地址」——
+ * 于是照着抄的人拿到的是 http，手机相机扫码直接不可用（非安全上下文不允许调摄像头）。
+ * 这里单独给一个真 https 的；HTTPS=0 时返回 null，让界面能如实说"没启用"，
+ * 而不是摆一个看着能用其实打不开的链接。
+ */
+export function bestLanHttpsUrl(): string | null {
+  if (!config.httpsEnabled) return null;
+  const ip = lanHost();
+  if (!ip) return null;
+  const suffix = config.httpsPort === 443 ? '' : `:${config.httpsPort}`;
+  return `https://${ip}${suffix}`;
 }
 
 // ---------------------------------------------------------------- 启动横幅
