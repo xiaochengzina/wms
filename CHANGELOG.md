@@ -1504,6 +1504,56 @@ FST_ERR_CTP_BODY_TOO_LARGE  statusCode 413   →  res 500  "未捕获的请求�
 静默过滤掉 —— 我第一次试恢复时随手起名 `probe-cloud-32m.db`，回的是「不在列表里」，
 这个报错是对的，但值得知道有这道过滤。
 
+### 上传备份改成裸字节流式（不再走 JSON + base64）
+
+上一条把 413 映射对了，但那只是让它**说得清**。真正的问题是上传这条路本身：
+base64 走 JSON，服务端要一次性把整份文件的编码结果读进内存、`JSON.parse` 再复制一份、
+解码出原始 Buffer —— 32MB 的库峰值能到 ~60MB，上限还得跟着 `bodyLimit` 一起膨胀，
+两层数字谁改一下就会再次错位。所以拆成两步：
+
+- 新端点 `POST /system/backups/upload`：body 就是文件本体（`application/octet-stream`），
+  原始文件名走 `X-File-Name`（前端 `encodeURIComponent`），流式写进
+  `data/restore-upload-<ts>-<rand>.db`，返回 `uploadId`。
+- `POST /system/backups/restore` 的 `uploadedName`/`uploadedBase64` 换成 `uploadId`。
+
+口令留在第二次的小 JSON 请求里，这是拆两步的原因：它不能放 URL（访问日志整条记下来），
+也不适合放 header（header 是字节串，中文口令得自己编解码）。
+
+三个实现上的坑，都是这次现场撞出来或差点撞上的：
+
+1. **解析器不传 `parseAs`**。Fastify 的 `parseAs` 只认 `string`/`buffer`；不传才会把原始
+   stream 直接交给解析函数，同时跳过 `rawBody` 里的 `bodyLimit` 检查。内存因此与体积无关，
+   代价是上限必须自己管。
+2. **角色与扩展名闸必须放 `preParsing`，不是 `preHandler`**。`preHandler` 跑在 body 解析之后，
+   而解析就是"边收边写盘"——把 ADMIN 判断放 `preHandler`，主管（有 `setting:write` 但没有恢复权）
+   照样能把文件写进 `data/`，只是最后恢复不了。等于给低权限账号开了往服务器落文件的口子。
+   会话解析本来在 `requirePermission` 里，所以 `preParsing` 里显式走一遍同一个 `requireLogin`，
+   不自己复制一套判断（过期、停用、清 session 那些细节都在里面）。
+3. **超限要先按 `Content-Length` 拒掉**，不能只靠边收边数再断流。客户端还在往上写的时候掐线，
+   浏览器读不到响应，用户看到的又是一句 `Failed to fetch` —— 那正是这次要修的症状本身。
+   分块计数只作为没有 `Content-Length`（分块传输）时的兜底。新增 `payloadTooLarge()`（413）。
+
+上限现在是**磁盘**概念：`MAX_UPLOAD_BYTES` 默认 200MB，可用 `WMS_MAX_UPLOAD_BYTES` 压小
+（自检要验"超限被拒"，总不能真写 200MB 进磁盘）。原始文件名记在 `<uploadId>.meta.json` 里，
+恢复与审计用的是服务端自己记下的名字，不回传调用方；超过 30 分钟没人取的临时文件
+在下次上传时清掉（只认 `restore-upload-*` 前缀，绝不碰 `restore-candidate-*` 和正式库）。
+
+实测（8099 临时实例 + 临时库，不动开发实例）：
+
+| 用例 | 结果 |
+|---|---|
+| 上传真的 32MB 备份 | 200，0.3s；服务端 RSS 上传前 99MB、期间峰值仍是 99MB（**内存与体积无关，这是改流式的唯一理由，现在有数字了**） |
+| 用它恢复 | 200，临时库字节数变成 32,256,000 与上传完全一致；`-wal`/`-shm` 清掉；临时文件与 meta 都已删除；先留了安全备份 |
+| 中文文件名「云上备份.db」 | header 编解码正确，审计与 `source` 里显示的是服务端记下的原名 |
+| 主管上传 | 403，且**没有落盘** |
+| 非 `.db` / 没带 `X-File-Name` | 400，落盘之前就被拒 |
+| `uploadId` 给 `../../data/wms.db` | 400（形状校验，不接受调用方拼路径） |
+| 形状对但文件不在 | 404 并说清"请重新上传" |
+| 假 `.db` 内容上传后恢复 | 400 文件头不对；拦下后临时文件已清掉，同一个 `uploadId` 再用是 404 |
+| 超限 21MB（上限压到 4MB） | 413 带 MB 数，不是 `Failed to fetch` |
+
+`npm run test:api` 295 项全过（新增 7 项，都带断言而不是只跑一遍）。
+
 ---
 
 ## v0.1.1（2026-11-26）—— 设计评审修复版

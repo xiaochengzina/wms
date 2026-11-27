@@ -58,6 +58,8 @@ export const unauthorized = (msg = '请先登录') => new AppError(msg, 401, 'UN
 export const forbidden = (msg = '没有操作权限') => new AppError(msg, 403, 'FORBIDDEN');
 export const notFound = (msg = '数据不存在') => new AppError(msg, 404, 'NOT_FOUND');
 export const conflict = (msg: string) => new AppError(msg, 409, 'CONFLICT');
+/** 413：必须能在**读 body 之前**用它拒掉 —— 边收边断流会让浏览器只拿到 Failed to fetch */
+export const payloadTooLarge = (msg: string) => new AppError(msg, 413, 'BODY_TOO_LARGE');
 
 /** 用 zod 校验入参，失败时抛出带中文字段提示的业务异常 */
 export function parse<S extends ZodTypeAny>(schema: S, data: unknown): z.infer<S> {

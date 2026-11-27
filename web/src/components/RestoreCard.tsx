@@ -11,7 +11,7 @@
  * 确实是合法的 SQLite 库 —— 所以"恢复错了"和"恢复了一个坏文件"都还有退路。
  */
 import { useState } from 'react';
-import { Alert, App as AntApp, Button, Card, Flex, Input, Radio, Select, Typography } from 'antd';
+import { Alert, App as AntApp, Button, Card, Flex, Input, Radio, Select, Spin, Typography } from 'antd';
 import { ExclamationCircleOutlined, UploadOutlined } from '@ant-design/icons';
 import { api, type ApiError } from '../api';
 import type { BackupFile } from '../types';
@@ -34,6 +34,7 @@ export default function RestoreCard({ files, onDone }: Props) {
   const [password, setPassword] = useState('');
   const [phrase, setPhrase] = useState('');
   const [busy, setBusy] = useState(false);
+  const [stage, setStage] = useState('');
 
   const isAdmin = user?.role === 'ADMIN';
   const ready =
@@ -41,17 +42,6 @@ export default function RestoreCard({ files, onDone }: Props) {
     (kind === 'existing' ? !!name : !!file) &&
     password.length > 0 &&
     phrase === PHRASE;
-
-  const pickFile = async (f: File): Promise<string> => {
-    const buf = await f.arrayBuffer();
-    let bin = '';
-    const bytes = new Uint8Array(buf);
-    // 分块拼：一次性 String.fromCharCode 对几 MB 的数组会爆栈
-    for (let i = 0; i < bytes.length; i += 0x8000) {
-      bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-    }
-    return btoa(bin);
-  };
 
   const run = async () => {
     if (!ready) return;
@@ -61,8 +51,13 @@ export default function RestoreCard({ files, onDone }: Props) {
       if (kind === 'existing') {
         payload.backupName = name!;
       } else {
-        payload.uploadedName = file!.name;
-        payload.uploadedBase64 = await pickFile(file!);
+        // 两步：先把文件本体流式传到临时区，再用返回的 uploadId 下口令恢复。
+        // 口令留在第二次的小 JSON 请求里 —— 它不能放 URL（访问日志整条记），
+        // 也不适合放 header（中文口令得自己编解码）。
+        setStage(`正在上传 ${file!.name}（${(file!.size / 1048576).toFixed(1)}MB）…`);
+        const up = await api.uploadRaw<{ uploadId: string }>('/system/backups/upload', file!);
+        setStage('上传完成，正在校验并恢复…');
+        payload.uploadId = up.uploadId;
       }
       const r = await api.post<{ source: string; safetyBackup: string }>('/system/backups/restore', payload);
       onDone?.();
@@ -83,6 +78,7 @@ export default function RestoreCard({ files, onDone }: Props) {
       message.error((err as ApiError).message);
     } finally {
       setBusy(false);
+      setStage('');
     }
   };
 
@@ -199,7 +195,16 @@ export default function RestoreCard({ files, onDone }: Props) {
           </Button>
         </Flex>
 
-        {!isAdmin ? (
+        {busy && stage && (
+        <Flex align="center" gap={8} style={{ marginTop: 10 }}>
+          <Spin size="small" />
+          <Typography.Text type="secondary" style={{ fontSize: 13 }}>
+            {stage}
+          </Typography.Text>
+        </Flex>
+      )}
+
+      {!isAdmin ? (
           <Typography.Text type="secondary" style={{ fontSize: 12 }}>
             当前账号不是管理员，无法执行恢复。
           </Typography.Text>

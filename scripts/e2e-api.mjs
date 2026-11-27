@@ -16,6 +16,10 @@ import { checkTarget } from './lib/instance.mjs';
  * 会全绿但测的不是这次改动；库里没演示数据会 14 项假失败。这一轮四种都踩过。
  * 想对着现成实例跑（比如调试部署问题）仍然可以显式给 WMS_URL（只写站点地址，不含 /api）。
  */
+// 上传上限压到 4MB：否则"超限被拒"这条用例得真往磁盘写 200MB。
+// 必须在起实例之前设 —— lib/instance.mjs 把 process.env 透传给子进程。
+process.env.WMS_MAX_UPLOAD_BYTES = String(4 * 1024 * 1024);
+
 const inst = await checkTarget({ name: 'e2e' });
 const BASE = `${inst.base}/api`;
 const SN1 = `E2E${Date.now().toString(36).toUpperCase()}A`;
@@ -1200,25 +1204,75 @@ async function main() {
   const denied = await call('/audit?action=BACKUP_RESTORE_DENIED&pageSize=5');
   check('密码错误会记审计（这是暴力尝试的唯一线索）', (denied.data?.items ?? []).length >= 1, String(denied.data?.total));
 
+  // 上传改成裸字节流式（不再走 JSON + base64），所以这里也得能发原始 body
+  async function uploadRaw(bytes, name, ck = cookie) {
+    const res = await fetch(BASE + '/system/backups/upload', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        ...(name === undefined ? {} : { 'X-File-Name': encodeURIComponent(name) }),
+        ...(ck ? { Cookie: ck } : {}),
+      },
+      body: bytes,
+    });
+    const text = await res.text();
+    let data = null;
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = text;
+    }
+    return { status: res.status, data };
+  }
+
   const rBoth = await call('/system/backups/restore', 'POST', { password: '123456', phrase: '恢复数据' });
   check('没给来源被拒', rBoth.status === 400 && /只选一种/.test(String(rBoth.data?.message ?? '')), JSON.stringify(rBoth.data));
-  const rTwo = await call('/system/backups/restore', 'POST', restoreBody({ uploadedName: 'x.db', uploadedBase64: 'aGVsbG8=' }));
+  const rTwo = await call('/system/backups/restore', 'POST', restoreBody({ uploadId: 'restore-upload-1-0123456789abcdef.db' }));
   check('同时给两种来源被拒', rTwo.status === 400 && /只选一种/.test(String(rTwo.data?.message ?? '')), JSON.stringify(rTwo.data));
 
-  const rJunk = await call('/system/backups/restore', 'POST', {
+  // ---------------------------------------------------------------- 上传端点本身
+  const rBadExt = await uploadRaw(Buffer.from('随便什么内容'), '假装是备份.txt');
+  check('上传非 .db 文件名被拒（扩展名这道闸在上传这一步就拦，不落盘）', rBadExt.status === 400, JSON.stringify(rBadExt.data ?? rBadExt.status));
+
+  const rNoName = await uploadRaw(Buffer.from('随便什么内容'));
+  check('没带 X-File-Name 也算非法文件名被拒', rNoName.status === 400, JSON.stringify(rNoName.data ?? rNoName.status));
+
+  const rFakeId = await call('/system/backups/restore', 'POST', {
     password: '123456',
     phrase: '恢复数据',
-    uploadedName: '假装是备份.txt',
-    uploadedBase64: Buffer.from('这不是数据库文件').toString('base64'),
+    uploadId: '../../data/wms.db',
   });
-  check('非 SQLite 文件被拒（扩展名也不对，先按扩展名拦）', rJunk.status === 400, JSON.stringify(rJunk.data?.message ?? rJunk.status));
+  check('形状不对的 uploadId 被拒（不接受调用方拼出来的路径）', rFakeId.status === 400 && /uploadId/.test(String(rFakeId.data?.message ?? '')), JSON.stringify(rFakeId.data));
+
+  const rGoneId = await call('/system/backups/restore', 'POST', {
+    password: '123456',
+    phrase: '恢复数据',
+    uploadId: 'restore-upload-1700000000000-0123456789abcdef.db',
+  });
+  check('形状对但文件不在 → 404 并说清要重传', rGoneId.status === 404 && /重新上传/.test(String(rGoneId.data?.message ?? '')), JSON.stringify(rGoneId.data));
+
+  const rJunkUpload = await uploadRaw(Buffer.from('这不是数据库文件，但改了扩展名'), '假装是备份.db');
+  check('改了扩展名的假 .db 能上传到临时区（这一步只认扩展名）', rJunkUpload.status === 200 && !!rJunkUpload.data?.uploadId, JSON.stringify(rJunkUpload.data));
   const rJunk2 = await call('/system/backups/restore', 'POST', {
     password: '123456',
     phrase: '恢复数据',
-    uploadedName: '假装是备份.db',
-    uploadedBase64: Buffer.from('这不是数据库文件，但改了扩展名').toString('base64'),
+    uploadId: rJunkUpload.data?.uploadId,
   });
-  check('改了扩展名的非 SQLite 文件仍被拒（文件头把关）', rJunk2.status === 400 && /SQLite/.test(String(rJunk2.data?.message ?? '')), JSON.stringify(rJunk2.data?.message ?? rJunk2.status));
+  check('非 SQLite 内容在恢复时被文件头把关拦下', rJunk2.status === 400 && /SQLite/.test(String(rJunk2.data?.message ?? '')), JSON.stringify(rJunk2.data?.message ?? rJunk2.status));
+
+  const rAfterJunk = await call('/system/backups/restore', 'POST', {
+    password: '123456',
+    phrase: '恢复数据',
+    uploadId: rJunkUpload.data?.uploadId,
+  });
+  check('拦下之后临时文件已被清掉（同一个 uploadId 再用是 404，不留垃圾）', rAfterJunk.status === 404, JSON.stringify(rAfterJunk.data?.message ?? rAfterJunk.status));
+
+  const rBigUpload = await uploadRaw(Buffer.alloc(21 * 1024 * 1024, 7), 'big.db');
+  check(
+    '超限的上传按 Content-Length 提前拒（413，不是边收边掐线导致的 Failed to fetch）',
+    rBigUpload.status === 413 && /上限/.test(String(rBigUpload.data?.message ?? '')),
+    JSON.stringify(rBigUpload.data ?? rBigUpload.status),
+  );
 
   // 角色闸：主管有 setting:write，但不许恢复
   const mgr = await call('/users', 'POST', { username: 'e2emgr', password: 'Mgr#12345', displayName: 'E2E 主管', role: 'MANAGER' });
@@ -1235,8 +1289,11 @@ async function main() {
       body: JSON.stringify(restoreBody()),
     });
     check('主管（有 setting:write）也不能恢复', rRole.status === 403, JSON.stringify((await rRole.json().catch(() => null))?.message ?? rRole.status));
+    const rRoleUp = await uploadRaw(Buffer.from('主管也不该能往临时区写文件'), 'mgr.db', mgrCookie);
+    check('主管也不能上传备份到临时区（闸在落盘之前，不留文件）', rRoleUp.status === 403, JSON.stringify(rRoleUp.data ?? rRoleUp.status));
   } else {
     check('主管（有 setting:write）也不能恢复', false, `建主管账号失败：${JSON.stringify(mgr.data?.message ?? mgr.status)}`);
+    check('主管也不能上传备份到临时区（闸在落盘之前，不留文件）', false, '没建成主管账号，无法验证');
   }
 
   // 闸都拦住了，数据库必须还是原样（恢复失败绝不能已经把库换掉）

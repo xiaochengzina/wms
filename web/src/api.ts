@@ -14,14 +14,7 @@ export function setUnauthorizedHandler(fn: () => void) {
   onUnauthorized = fn;
 }
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const res = await fetch(`/api${path}`, {
-    method,
-    credentials: 'include',
-    headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-
+async function toResult<T>(res: Response): Promise<T> {
   if (res.status === 401) {
     onUnauthorized?.();
     throw new ApiError('请先登录', 401);
@@ -44,6 +37,39 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   return data as T;
 }
 
+async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const res = await fetch(`/api${path}`, {
+    method,
+    credentials: 'include',
+    headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  return toResult<T>(res);
+}
+
+/**
+ * 裸字节上传（恢复用的备份文件）。
+ *
+ * 不走 JSON + base64：那样服务端要一次性把整份文件的编码结果读进内存再复制一遍，
+ * 32MB 的库峰值能到 ~60MB，还得让 bodyLimit 跟着膨胀 —— 两层上限一旦各自改数字
+ * 就会错位，实测把诚实提示变成过死代码。流式上传的内存与文件多大无关。
+ *
+ * 原始文件名放 header（URL 会被访问日志整条记下来，不能放），header 只能是字节串，
+ * 所以中文文件名先 encodeURIComponent。
+ */
+async function uploadRaw<T>(path: string, file: File): Promise<T> {
+  const res = await fetch(`/api${path}`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: {
+      'Content-Type': 'application/octet-stream',
+      'X-File-Name': encodeURIComponent(file.name),
+    },
+    body: file,
+  });
+  return toResult<T>(res);
+}
+
 function qs(params?: Record<string, unknown>): string {
   if (!params) return '';
   const search = new URLSearchParams();
@@ -60,6 +86,7 @@ export const api = {
   post: <T>(path: string, body?: unknown) => request<T>('POST', path, body ?? {}),
   put: <T>(path: string, body?: unknown) => request<T>('PUT', path, body ?? {}),
   del: <T>(path: string) => request<T>('DELETE', path),
+  uploadRaw,
 };
 
 /**

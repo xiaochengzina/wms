@@ -144,6 +144,7 @@ const ACTION_LABELS: Record<string, string> = {
   BACKUP_SETTINGS: '保存备份设置',
   BACKUP_RUN: '生成备份',
   BACKUP_DOWNLOAD: '下载备份',
+  BACKUP_UPLOAD: '上传备份到临时区',
   BACKUP_DELETE: '删除备份',
   AUTOSTART_ENABLE: '开启开机自启',
   AUTOSTART_DISABLE: '关闭开机自启',

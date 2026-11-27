@@ -15,38 +15,131 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { ROOT_DIR, config } from '../env.ts';
 import { prisma } from '../db.ts';
 import { badRequest, notFound } from '../lib/http.ts';
-import { BACKUP_DIR, createBackup, listBackups, resolveBackupFile, verifySnapshot } from './backup.ts';
+import { createBackup, listBackups, resolveBackupFile, verifySnapshot } from './backup.ts';
 
 /** 手动确认口令：要求逐字输入，不接受变体 */
 export const RESTORE_PHRASE = '恢复数据';
 
 const SQLITE_HEADER = 'SQLite format 3\0';
-/** 上传走 JSON + base64（服务没装 multipart 插件），上限配合路由级 bodyLimit */
-export const MAX_UPLOAD_BYTES = 18 * 1024 * 1024;
 
 /**
- * 恢复路由自己的 bodyLimit —— 必须比 base64 后的 MAX_UPLOAD_BYTES 还大。
+ * 上传备份的体积上限 —— 现在是**磁盘**上限，不再是 JSON 体积上限。
  *
- * base64 每 3 字节膨胀成 4 字节，18MB 的库编码完是 24MB。全局上限是 20MB，
- * 于是原始文件超过 15MB 就会先在框架层挨一记 413，根本走不到下面那句
- * 「超过 18MB 请改用备份列表」的诚实提示（实测上传 32MB 备份就是这样，
- * 413 又没映射，一路落成 500，界面只剩一句 Failed to fetch）。
+ * 以前上传走 JSON + base64：18MB 的库编码完 24MB，服务端要一次性把 24MB 字符串
+ * 读进来、`JSON.parse` 再复制一份、解码出 18MB Buffer，峰值 ~60MB，还得让
+ * `bodyLimit` 跟着膨胀（两层上限一旦各自改数字就会错位，实测就是这样把
+ * 诚实提示变成死代码的）。改成裸字节流式上传后内存与体积无关，上限只剩一个意义：
+ * 别让人把磁盘写满。
+ *
+ * 可以按环境变量压小（自检要验证"超限被拒"这条路径，总不能真写 200MB 进磁盘）。
  */
-export const UPLOAD_BODY_LIMIT = Math.ceil((MAX_UPLOAD_BYTES * 4) / 3) + 4 * 1024 * 1024;
+export const MAX_UPLOAD_BYTES = (() => {
+  const fallback = 200 * 1024 * 1024;
+  const raw = process.env.WMS_MAX_UPLOAD_BYTES;
+  if (raw === undefined || raw === '') return fallback;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 1024) {
+    console.warn(`[restore] WMS_MAX_UPLOAD_BYTES=${raw} 不像话，按 ${(fallback / 1048576).toFixed(0)}MB 处理`);
+    return fallback;
+  }
+  return Math.floor(n);
+})();
+
+/** 上传落地的临时文件名：`uploadId` 必须整体匹配这个形状，不接受任何调用方拼出来的路径 */
+const UPLOAD_ID = /^restore-upload-\d{13,}-[0-9a-f]{16}\.db$/;
+
+/** 没人来取的上传临时文件留多久（上传完又关掉页面、或中途失败） */
+const UPLOAD_TTL_MS = 30 * 60 * 1000;
+
+function dataDir(): string {
+  return path.join(ROOT_DIR, 'data');
+}
+
+/** 新生成一个上传临时文件路径（调用方拿到 uploadId，正式名由服务端决定） */
+export function newUploadTarget(): { file: string; uploadId: string } {
+  const uploadId = `restore-upload-${Date.now()}-${crypto.randomBytes(8).toString('hex')}.db`;
+  return { file: path.join(dataDir(), uploadId), uploadId };
+}
+
+/**
+ * 清掉过期没人取的上传临时文件。
+ *
+ * 只认 `restore-upload-*` 这个前缀，绝不碰 `restore-candidate-*`（那是正在换的正式库副本）
+ * 和正式库本身。
+ */
+export function sweepUploads(): number {
+  let removed = 0;
+  try {
+    const dir = dataDir();
+    const cutoff = Date.now() - UPLOAD_TTL_MS;
+    for (const f of fs.readdirSync(dir)) {
+      if (!f.startsWith('restore-upload-')) continue;
+      const p = path.join(dir, f);
+      try {
+        if (fs.statSync(p).mtimeMs < cutoff) {
+          fs.rmSync(p, { force: true });
+          fs.rmSync(`${p}.meta.json`, { force: true });
+          removed++;
+        }
+      } catch {
+        // 文件刚好被人抢先删了，不是错误
+      }
+    }
+  } catch {
+    // 目录读不了就什么都不做：这是清理，不是主流程
+  }
+  return removed;
+}
+
+/** 把 uploadId 解析成磁盘上的路径；形状不对一律拒绝 */
+export function resolveUpload(uploadId: string): { file: string; size: number } {
+  if (!UPLOAD_ID.test(uploadId)) throw badRequest('uploadId 不合法（不是本服务生成的上传临时文件）');
+  const file = path.join(dataDir(), uploadId);
+  if (!file.startsWith(dataDir())) throw badRequest('uploadId 不合法');
+  if (!fs.existsSync(file)) throw notFound('上传的备份已经不在了（超时被清理或服务重启过），请重新上传');
+  return { file, size: fs.statSync(file).size };
+}
+
+/** 上传时把原始文件名记在旁边的 sidecar 里：恢复与审计用的是服务端自己记下的名字，不回传调用方 */
+function metaPathOf(file: string): string {
+  return `${file}.meta.json`;
+}
+
+export function writeUploadMeta(file: string, meta: { name: string; size: number }): void {
+  try {
+    fs.writeFileSync(metaPathOf(file), JSON.stringify(meta));
+  } catch {
+    // 记不上名字不影响能不能恢复，label 退化成 uploadId 即可
+  }
+}
+
+function readUploadMeta(file: string): { name?: string; size?: number } {
+  try {
+    return JSON.parse(fs.readFileSync(metaPathOf(file), 'utf8'));
+  } catch {
+    return {};
+  }
+}
 
 export interface RestoreRequest {
-  /** 备份列表里的文件名；与 uploaded 二选一 */
+  /** 备份列表里的文件名；与 uploadId 二选一 */
   backupName?: string;
-  uploadedName?: string;
-  uploadedBase64?: string;
+  uploadId?: string;
 }
 
 function stagingPath(): string {
   return path.join(ROOT_DIR, 'data', `restore-candidate-${Date.now()}.db`);
+}
+
+/** 删掉自己写的临时文件（连边上的名字记录一起），绝不碰备份目录里的原件 */
+function dropStaged(file: string): void {
+  fs.rmSync(file, { force: true });
+  fs.rmSync(`${file}.meta.json`, { force: true });
 }
 
 /** 结构把关：文件头必须是 SQLite，且 quick_check 通过 */
@@ -76,9 +169,9 @@ async function assertUsableDb(file: string, label: string): Promise<void> {
  */
 export async function prepareRestore(req: RestoreRequest) {
   const hasName = !!req.backupName;
-  const hasUpload = !!req.uploadedBase64 && !!req.uploadedName;
+  const hasUpload = !!req.uploadId;
   if (hasName === hasUpload) {
-    throw badRequest('请只选一种恢复来源：备份列表里的文件，或上传一个备份文件');
+    throw badRequest('请只选一种恢复来源：备份列表里的文件，或先上传一个备份文件');
   }
 
   let source = '';
@@ -90,24 +183,17 @@ export async function prepareRestore(req: RestoreRequest) {
     source = resolveBackupFile(found.name); // 内部会拦住路径穿越
     sourceLabel = `备份文件 ${found.name}（${found.mtime}，${(found.size / 1024).toFixed(0)} KB）`;
   } else {
-    const buf = Buffer.from(String(req.uploadedBase64), 'base64');
-    if (buf.length === 0) throw badRequest('上传的文件是空的');
-    if (buf.length > MAX_UPLOAD_BYTES)
-      throw badRequest(
-        `上传的备份有 ${(buf.length / 1024 / 1024).toFixed(0)}MB，超过 ${(MAX_UPLOAD_BYTES / 1024 / 1024).toFixed(0)}MB 的上传上限` +
-          `（base64 走 JSON，太大整条请求会被掐）。把这份 .db 放进备份目录 ${BACKUP_DIR}，` +
-          '刷新后用「从备份文件选择」恢复即可，那条路没有体积限制',
-      );
-    if (!/\.db$/i.test(String(req.uploadedName))) throw badRequest('只能恢复 .db 备份文件');
-    source = stagingPath();
-    fs.writeFileSync(source, buf);
-    sourceLabel = `上传的文件 ${req.uploadedName}（${(buf.length / 1024).toFixed(0)} KB）`;
+    const found = resolveUpload(String(req.uploadId));
+    if (found.size === 0) throw badRequest('上传的文件是空的');
+    source = found.file;
+    const meta = readUploadMeta(source);
+    sourceLabel = `上传的文件 ${meta.name ?? req.uploadId}（${(found.size / 1024).toFixed(0)} KB）`;
   }
 
   try {
     await assertUsableDb(source, hasName ? '该备份' : '上传的文件');
   } catch (err) {
-    if (!hasName) fs.rmSync(source, { force: true });
+    if (!hasName) dropStaged(source);
     throw err;
   }
 
@@ -124,7 +210,7 @@ export async function prepareRestore(req: RestoreRequest) {
       safety = await createBackup('manual');
     } catch (err2) {
       // 只清自己写的上传临时文件；备份目录里的原件绝不删
-      if (!hasName) fs.rmSync(source, { force: true });
+      if (!hasName) dropStaged(source);
       throw badRequest(`无法为当前数据库生成安全备份：${(err2 as Error).message}。恢复未执行`);
     }
   }
@@ -149,7 +235,7 @@ export async function applyRestoreAndRestart(staged: string): Promise<void> {
   fs.copyFileSync(staged, live);
   // 旧库的 WAL / SHM 属于被换掉的那个库，留着会让新库读到旧页
   for (const suffix of ['-wal', '-shm']) fs.rmSync(live + suffix, { force: true });
-  fs.rmSync(staged, { force: true });
+  dropStaged(staged);
 
   // 谁把我们拉起来的，就由谁负责再拉一次：
   //   · Windows（托盘）或在终端里 `sh start.sh` —— 没人会替我们重启，必须自己拉起；
