@@ -54,6 +54,7 @@
     "test:qr:fixture": "node scripts/make-qr-video.mjs",
     "test:browser": "npm run test:ui && npm run test:mobile && npm run test:label && npm run test:label-pages && npm run test:label-shot && npm run test:camera && npm run test:qr",
     "test:conventions": "node scripts/conventions-check.mjs",
+    "verify": "npm run check && npm run test:browser",
     "test:querykey": "node scripts/querykey-check.mjs",
     "test:concurrency": "node scripts/concurrency-check.mjs"
   },
