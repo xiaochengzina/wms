@@ -3,6 +3,7 @@ import path from 'node:path';
 import { prisma } from '../db.ts';
 import { ROOT_DIR } from '../env.ts';
 import { verifyBalances } from './stock.ts';
+import { sweepUploads } from './restore.ts';
 import { withWriteQueue } from './writeQueue.ts';
 
 /**
@@ -144,6 +145,17 @@ export async function runMaintenance(reason: 'startup' | 'daily'): Promise<Healt
     // 拿不到就不提醒，不影响其它维护项
   }
 
+  // 6. 没人来取的上传临时文件
+  // 「上传备份文件」这条路是流式落盘的：传完却没点恢复（关页面、改主意），文件就留在
+  // data/restore-upload-*.db。以前只有"下一次上传"才会顺手清 —— 那就意味着
+  // 只要不再上传，它永远占着磁盘，重启也不管。挂到维护里，最迟下次启动就清掉。
+  try {
+    const removed = sweepUploads();
+    if (removed > 0) console.log(`[maintenance] 清理没人取的上传临时文件 ${removed} 个（${report.reason}）`);
+  } catch (err: any) {
+    console.warn('[maintenance] 上传临时文件清理失败：', err?.message ?? err);
+  }
+
   report.ms = Date.now() - t0;
 
   try {
@@ -171,7 +183,7 @@ export function startMaintenance(): void {
   setTimeout(() => safe('startup'), 60_000).unref?.();
   timer = setInterval(() => safe('daily'), 24 * 3600_000);
   timer.unref?.();
-  console.log('[maintenance] 例行维护已启动（会话清理 / WAL 检查点 / 自动对账，每 24 小时）');
+  console.log('[maintenance] 例行维护已启动（过期会话 / WAL 检查点 / 自动对账 / 审计保留期 / 日志体积提醒 / 上传临时文件，启动 60 秒后跑一次，之后每 24 小时）');
 }
 
 export async function readHealth(): Promise<HealthReport | null> {

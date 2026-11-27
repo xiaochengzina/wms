@@ -190,36 +190,43 @@ export async function prepareRestore(req: RestoreRequest) {
     sourceLabel = `上传的文件 ${meta.name ?? req.uploadId}（${(found.size / 1024).toFixed(0)} KB）`;
   }
 
+  const isUpload = !hasName;
+
+  // 上传临时文件的清理只有这一条出口。
+  //
+  // 以前是每条失败路径各自 `dropStaged` 一次 —— 那是会漏的形状：改成流式上传之后
+  // 失败路径多了一个"安全备份挨个非同一秒的错误"（磁盘满、目录不可写），那条 `throw`
+  // 当时没跟着清，每撞一次就永久留一个孤儿文件在 data/。兜底写在这里，
+  // 新增失败分支就不需要记得再清一遍。备份目录里的原件绝不删。
   try {
     await assertUsableDb(source, hasName ? '该备份' : '上传的文件');
-  } catch (err) {
-    if (!hasName) dropStaged(source);
-    throw err;
-  }
 
-  // 动手前先给**当前**库留一份，恢复错了还能退回去。
-  // 备份文件名精确到秒，同一秒内重复要会撞车（用户刚点过「立即备份」再点恢复就会这样），
-  // 所以等一秒再试一次；再失败就明确报错，而不是让整条恢复以一个看不懂的 500 收场。
-  let safety: Awaited<ReturnType<typeof createBackup>>;
-  try {
-    safety = await createBackup('manual');
-  } catch (err) {
-    if (!/同一秒/.test((err as Error).message)) throw err;
-    await new Promise((r) => setTimeout(r, 1100));
+    // 动手前先给**当前**库留一份，恢复错了还能退回去。
+    // 备份文件名精确到秒，同一秒内重复要会撞车（用户刚点过「立即备份」再点恢复就会这样），
+    // 所以等一秒再试一次；再失败就明确报错，而不是让整条恢复以一个看不懂的 500 收场。
+    let safety: Awaited<ReturnType<typeof createBackup>>;
     try {
       safety = await createBackup('manual');
-    } catch (err2) {
-      // 只清自己写的上传临时文件；备份目录里的原件绝不删
-      if (!hasName) dropStaged(source);
-      throw badRequest(`无法为当前数据库生成安全备份：${(err2 as Error).message}。恢复未执行`);
+    } catch (err) {
+      if (!/同一秒/.test((err as Error).message)) throw err;
+      await new Promise((r) => setTimeout(r, 1100));
+      try {
+        safety = await createBackup('manual');
+      } catch (err2) {
+        throw badRequest(`无法为当前数据库生成安全备份：${(err2 as Error).message}。恢复未执行`);
+      }
     }
+
+    // 换文件时统一从 staging 读：不依赖 backups/ 里的原件在过程中不被删
+    const staged = hasName ? stagingPath() : source;
+    if (staged !== source) fs.copyFileSync(source, staged);
+
+    return { staged, sourceLabel, safetyBackup: safety.name };
+  } catch (err) {
+    // 成功时不会走到这里；上传分支成功后文件由 applyRestoreAndRestart 负责删（它才是换库那一步）
+    if (isUpload) dropStaged(source);
+    throw err;
   }
-
-  // 换文件时统一从 staging 读：不依赖 backups/ 里的原件在过程中不被删
-  const staged = hasName ? stagingPath() : source;
-  if (staged !== source) fs.copyFileSync(source, staged);
-
-  return { staged, sourceLabel, safetyBackup: safety.name };
 }
 
 /**

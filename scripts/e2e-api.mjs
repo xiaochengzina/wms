@@ -5,8 +5,11 @@
  *
  * 运行：node scripts/e2e-api.mjs
  */
+import fs from 'node:fs';
+import path from 'node:path';
 import { cleanupDbUrl } from './lib/db-url.mjs';
 import { checkTarget } from './lib/instance.mjs';
+import { newUploadTarget, sweepUploads, writeUploadMeta } from '../src/server/services/restore.ts';
 
 /**
  * 默认**自带环境**：起一个独立临时库 + 独立端口的实例，seed 演示数据，跑完自己收掉。
@@ -1273,6 +1276,63 @@ async function main() {
     rBigUpload.status === 413 && /上限/.test(String(rBigUpload.data?.message ?? '')),
     JSON.stringify(rBigUpload.data ?? rBigUpload.status),
   );
+
+  // ---------------------------------------------------------------- 上传临时文件会不会堆积
+  // 「传了又不要」是这条路的正常结局（关页面、改主意），所以必须有人清。
+  // 以前只有下一次上传才顺手清；现在维护任务（启动 + 每 24 小时）也清一次。
+  {
+    const fresh = newUploadTarget();
+    const stale = newUploadTarget();
+    const candidate = path.join(path.dirname(fresh.file), `restore-candidate-${Date.now() - 9e8}.db`);
+    const old = new Date(Date.now() - 60 * 60 * 1000); // 一小时前，早于 30 分钟 TTL
+
+    fs.writeFileSync(fresh.file, 'x');
+    writeUploadMeta(fresh.file, { name: 'fresh.db', size: 1 });
+    fs.writeFileSync(stale.file, 'x');
+    writeUploadMeta(stale.file, { name: 'stale.db', size: 1 });
+    fs.writeFileSync(candidate, 'x'); // 换库中途的副本，绝不该被这个清理碰到
+    fs.utimesSync(stale.file, old, old);
+    fs.utimesSync(`${stale.file}.meta.json`, old, old);
+
+    const removed = sweepUploads();
+    check('清扫只删过期的上传临时文件（1 个），没碰新的', removed === 1 && fs.existsSync(fresh.file), `removed=${removed}`);
+    check('过期文件连边上的 .meta.json 一起删（不留半截）', !fs.existsSync(stale.file) && !fs.existsSync(`${stale.file}.meta.json`), '残留了');
+    check('restore-candidate-*（正在换库的副本）不被误删', fs.existsSync(candidate), '被删了！');
+
+    fs.rmSync(fresh.file, { force: true });
+    fs.rmSync(`${fresh.file}.meta.json`, { force: true });
+    fs.rmSync(candidate, { force: true });
+
+    // 维护任务必须真的调用它 —— 否则"传了又不要"的文件要等到下一次上传才清，
+    // 而没人保证还会有下一次
+    const maint = fs.readFileSync('src/server/services/maintenance.ts', 'utf8');
+    check('定时维护里挂了上传清扫（不然重启也不会清）', /sweepUploads\(\)/.test(maint), 'maintenance.ts 没调用 sweepUploads');
+
+    // 清理必须只有一个出口：以前每条失败路径各写一次 dropStaged，
+    // 改流式之后就漏了一条（安全备份非同一秒失败），每撞一次永久留一个孤儿文件。
+    // 只数 prepareRestore 内部 —— applyRestoreAndRestart 那处是成功后换完库删 staging，本来就该有。
+    const rest = fs.readFileSync('src/server/services/restore.ts', 'utf8');
+    const start = rest.indexOf('export async function prepareRestore');
+    let depth = 0;
+    let end = -1;
+    for (let i = rest.indexOf('{', start); i < rest.length; i++) {
+      if (rest[i] === '{') depth++;
+      else if (rest[i] === '}') {
+        depth--;
+        if (depth === 0) {
+          end = i;
+          break;
+        }
+      }
+    }
+    const body = end > start ? rest.slice(start, end + 1) : '';
+    const exits = (body.match(/dropStaged\(/g) || []).length;
+    check('prepareRestore 找得到（解析没跑偏）', body.length > 200, `body ${body.length} 字符`);
+    check('prepareRestore 的清理只有一个出口（写在统一 catch 里）', exits === 1, `函数体内 ${exits} 处调用点，多一处就多一条会漏的路径`);
+    // 唯一出口必须在函数末尾的统一 catch 里：它得排在最后一处 createBackup 之后，
+    // 否则就是"某条分支里各清一次"的老形状（那种写法漏一条分支就永久留孤儿文件）
+    check('那处出口在函数末尾的统一 catch 里', body.lastIndexOf('dropStaged(') > body.lastIndexOf('createBackup('), '位置不对，像是写在某条分支里');
+  }
 
   // 角色闸：主管有 setting:write，但不许恢复
   const mgr = await call('/users', 'POST', { username: 'e2emgr', password: 'Mgr#12345', displayName: 'E2E 主管', role: 'MANAGER' });
