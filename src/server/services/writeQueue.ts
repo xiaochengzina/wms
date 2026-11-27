@@ -35,6 +35,17 @@ export const WRITE_QUEUE_MAX_WAIT_MS = Number(process.env.WRITE_QUEUE_MAX_WAIT_M
 /** 单个写事务的硬看门狗 */
 export const WRITE_TX_HARD_LIMIT_MS = Number(process.env.WRITE_TX_HARD_LIMIT_MS ?? 35_000);
 
+/**
+ * 单条写语句也要排队 —— 不只是多语句事务。
+ *
+ * 理由是用一轮压测换来的：只把事务排进队列、让 `session.create`（登录）和审计写入照旧直接落库，
+ * 结果卡死的那个事务永远不入队，看门狗一次也数不到它，
+ * "写路径废了"的判断永远触发不了 —— 实测现象是登录 20 秒不返回、维护任务一条也没删掉、
+ * 而 `NRestarts=0`，服务就那样挂着当僵尸（只有读还能动）。
+ * SQLite 本来就只有一个写者，排队不会少做任何事，只会让等待变得可见、可计时、可放弃。
+ */
+export const queuedWrite = withWriteQueue;
+
 export function withWriteQueue<T>(fn: () => Promise<T>): Promise<T> {
   const queuedAt = Date.now();
   const run = () => {
@@ -64,13 +75,41 @@ export function withWriteQueue<T>(fn: () => Promise<T>): Promise<T> {
  *
  * 措辞上没有说"数据未提交" —— 放弃等待不等于回滚，那一笔可能稍后才落下去。
  * 所以提示让人先确认状态再重试，这比给一个好看的假保证有用。
+ *
+ * 连续 `WRITE_QUEUE_SUICIDE_AFTER` 次看门狗开火 = 写路径已经废了：
+ * 那个卡死的事务还在引擎里占着写锁，队列放行也只能让后面的接着撞上去，
+ * 实测症状是"读全部正常、任何写（连登录）都再也不返回"，而且不会自己好。
+ * 与其让机器挂着当僵尸，不如退出交给 systemd（`Restart=always`，3 秒回来）——
+ * 一次可预期的重启，比无限期的"打开页面能看、点什么都转圈"好得多。
+ * 只放弃等待、不主动回滚，是因为回滚本身也要那把锁，等不到。
  */
+let consecutiveTimeouts = 0;
+export const WRITE_QUEUE_SUICIDE_AFTER = Number(process.env.WRITE_QUEUE_SUICIDE_AFTER ?? 2);
+
 function withWatchdog<T>(fn: () => Promise<T>): Promise<T> {
   let timer: NodeJS.Timeout | null = null;
-  const done = Promise.resolve().then(fn);
+  // 只要有一笔正常走完，计数就归零 —— 偶发慢一下不该走到重启那一步
+  const done = Promise.resolve()
+    .then(fn)
+    .then((v) => {
+      consecutiveTimeouts = 0;
+      return v;
+    });
   const guard = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
-      console.warn(`[writeQueue] 一个写事务超过 ${WRITE_TX_HARD_LIMIT_MS / 1000} 秒没有返回，放弃等待并放行队列（这一笔的结果要去页面上确认）`);
+      consecutiveTimeouts++;
+      console.warn(
+        `[writeQueue] 一个写事务超过 ${WRITE_TX_HARD_LIMIT_MS / 1000} 秒没有返回（连续第 ${consecutiveTimeouts} 次），` +
+          `放弃等待并放行队列（这一笔的结果要去页面上确认）`,
+      );
+      if (consecutiveTimeouts >= WRITE_QUEUE_SUICIDE_AFTER) {
+        console.error(
+          `[writeQueue] 写路径连续 ${consecutiveTimeouts} 次卡死，服务退出由 systemd/托盘重新拉起 —— ` +
+            `继续挂着只会让所有写请求（包括登录）无限转圈`,
+        );
+        // 不走 shutdown()：它要做 WAL 检查点，而那把锁正是被卡住的东西
+        process.exit(1);
+      }
       reject(new AppError('这一笔操作超时，结果未知 —— 请先刷新确认状态，再决定是否重试', 503, 'BUSY'));
     }, WRITE_TX_HARD_LIMIT_MS);
     timer.unref?.();

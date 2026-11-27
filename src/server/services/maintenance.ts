@@ -31,6 +31,34 @@ export interface HealthReport {
   ms: number;
 }
 
+/**
+ * 分批删除：每批 BATCH_DELETE 行，每批单独排一次写队列。
+ *
+ * 为什么不是一条 deleteMany 搞定：那一条语句会**一直占着 SQLite 的写锁**直到删完。
+ * 实测在 2 核机上，维护任务在启动 60 秒后跑这条清理，正好赶上有人在批量入库，
+ * 结果写路径整个卡住 —— 读全部正常，任何写（连登录）都不返回，而且不会自己好。
+ * 切成 500 行一批之后，锁被分成一小段一小段，中间别人进得来；
+ * 一次维护最多跑 MAX_DELETE_BATCHES 批，剩下的下次再来（它本来就是每天一次的事）。
+ */
+const BATCH_DELETE = 500;
+const MAX_DELETE_BATCHES = 50;
+
+async function deleteExpired<T extends { id: string }>(
+  find: (before: Date, take: number) => Promise<T[]>,
+  remove: (ids: string[]) => Promise<number>,
+  before: Date,
+): Promise<number> {
+  let total = 0;
+  for (let i = 0; i < MAX_DELETE_BATCHES; i++) {
+    const rows = await find(before, BATCH_DELETE);
+    if (!rows.length) break;
+    const n = await withWriteQueue(() => remove(rows.map((r) => r.id)));
+    total += n;
+    if (rows.length < BATCH_DELETE) break;
+  }
+  return total;
+}
+
 export async function runMaintenance(reason: 'startup' | 'daily'): Promise<HealthReport> {
   const t0 = Date.now();
   const report: HealthReport = {
@@ -42,10 +70,14 @@ export async function runMaintenance(reason: 'startup' | 'daily'): Promise<Healt
     ms: 0,
   };
 
-  // 1. 过期会话清理
+  // 1. 过期会话清理（分批，见 deleteExpired 上面那段）
   try {
-    const del = await withWriteQueue(() => prisma.session.deleteMany({ where: { expiresAt: { lt: new Date() } } }));
-    report.sessionsRemoved = del.count;
+    const now = new Date();
+    report.sessionsRemoved = await deleteExpired(
+      (before, take) => prisma.session.findMany({ where: { expiresAt: { lt: before } }, select: { id: true }, take }),
+      (ids) => prisma.session.deleteMany({ where: { id: { in: ids } } }).then((r) => r.count),
+      now,
+    );
   } catch (err: any) {
     console.warn('[maintenance] 会话清理失败：', err?.message ?? err);
   }
@@ -85,8 +117,12 @@ export async function runMaintenance(reason: 'startup' | 'daily'): Promise<Healt
     const days = setting ? Number(setting.value) : 730;
     if (Number.isFinite(days) && days > 0) {
       const before = new Date(Date.now() - days * 86400000);
-      const del = await withWriteQueue(() => prisma.auditLog.deleteMany({ where: { at: { lt: before } } }));
-      if (del.count > 0) console.log(`[maintenance] 清理 ${days} 天前的审计日志 ${del.count} 条`);
+      const removed = await deleteExpired(
+        (cut, take) => prisma.auditLog.findMany({ where: { at: { lt: cut } }, select: { id: true }, take }),
+        (ids) => prisma.auditLog.deleteMany({ where: { id: { in: ids } } }).then((r) => r.count),
+        before,
+      );
+      if (removed > 0) console.log(`[maintenance] 清理 ${days} 天前的审计日志 ${removed} 条`);
     }
   } catch (err: any) {
     console.warn('[maintenance] 审计日志清理失败：', err?.message ?? err);

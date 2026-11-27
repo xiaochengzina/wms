@@ -1,6 +1,7 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import crypto from 'node:crypto';
 import { prisma } from '../db.js';
+import { queuedWrite } from '../services/writeQueue.js';
 import { forbidden, unauthorized } from './http.js';
 import { hasPermission, type Permission } from '../../shared/constants.js';
 
@@ -64,7 +65,9 @@ export async function createSession(userId: string, userAgent?: string) {
   const token = newToken();
   const days = Number(process.env.SESSION_DAYS ?? 7);
   const expiresAt = new Date(Date.now() + days * 24 * 3600 * 1000);
-  await prisma.session.create({ data: { token, userId, expiresAt, userAgent: userAgent ?? null } });
+  // 排队：登录看起来是"读一下口令再写一行"，其实它是最频繁的一条写。
+  // 不排队的话，写路径卡死时它连看门狗都数不到（实测：登录 20 秒不返回、NRestarts 一直是 0）
+  await queuedWrite(() => prisma.session.create({ data: { token, userId, expiresAt, userAgent: userAgent ?? null } }));
   return { token, expiresAt };
 }
 
@@ -94,7 +97,7 @@ export async function resolveUser(req: FastifyRequest): Promise<CurrentUser | nu
 
   if (!session) return null;
   if (session.expiresAt.getTime() < Date.now()) {
-    await prisma.session.delete({ where: { token } }).catch(() => undefined);
+    await queuedWrite(() => prisma.session.delete({ where: { token } })).catch(() => undefined);
     return null;
   }
   if (!session.user.active) return null;

@@ -1,5 +1,6 @@
 import type { FastifyRequest } from 'fastify';
 import { prisma } from '../db.js';
+import { queuedWrite } from '../services/writeQueue.js';
 
 interface AuditInput {
   action: string;
@@ -15,22 +16,26 @@ interface AuditInput {
 export async function writeAudit(req: FastifyRequest, input: AuditInput): Promise<void> {
   try {
     const user = req.user;
-    await prisma.auditLog.create({
-      data: {
-        userId: user?.id ?? null,
-        username: user?.username ?? 'anonymous',
-        action: input.action,
-        targetType: input.targetType ?? null,
-        targetId: input.targetId ?? null,
-        detail:
-          input.detail === undefined
-            ? null
-            : typeof input.detail === 'string'
-              ? input.detail
-              : JSON.stringify(input.detail).slice(0, 4000),
-        ip: req.ip,
-      },
-    });
+    // 排队：审计是"每个写操作都要来一条"的写，不入队就躲过看门狗，
+    // 写路径卡死时它既不做自愈的触发器、也得不到超时的机会
+    await queuedWrite(() =>
+      prisma.auditLog.create({
+        data: {
+          userId: user?.id ?? null,
+          username: user?.username ?? 'anonymous',
+          action: input.action,
+          targetType: input.targetType ?? null,
+          targetId: input.targetId ?? null,
+          detail:
+            input.detail === undefined
+              ? null
+              : typeof input.detail === 'string'
+                ? input.detail
+                : JSON.stringify(input.detail).slice(0, 4000),
+          ip: req.ip,
+        },
+      }),
+    );
   } catch (err) {
     req.log.warn({ err }, '写入审计日志失败');
   }
