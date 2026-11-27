@@ -529,7 +529,7 @@ D:\WMS
 │       ├── services\stock.ts ★ 库存引擎（出入库、冲销、对账）
 │       ├── services\         backup / maintenance / autostart / https / stats
 │       ├── lib\              http（错误与分页）/ auth（会话与权限）/ audit / sku / sheet
-│       └── routes\           各模块接口（82 个端点，清单见 docs\接口清单.md）
+│       └── routes\           各模块接口（87 个端点，清单见 docs\接口清单.md）
 ├── web\src\
 │   ├── pages\                Screen / Inbound / Outbound / Query / Loans /
 │   │                         Locations / Stocktake / History / ModelStats /
@@ -546,8 +546,10 @@ D:\WMS
 │                             label-* / docs-drift-check）、打包 package.mjs、运维、数据迁移
 ├── docs\
 │   ├── 架构.md               系统怎么组织的、为什么这样组织
-│   ├── 接口清单.md            全部 82 个接口：参数、请求体、返回字段、错误码
-│   └── 扩展开发指南.md        以后加功能怎么改
+│   ├── 接口清单.md            全部 87 个接口：参数、请求体、返回字段、错误码
+│   ├── 扩展开发指南.md        以后加功能怎么改
+│   ├── 审查标准.md            ★ 审查怎么做：七个维度、P0-P3 分级、证据要求、量化红线
+│   └── 审查发现.md            历次审查的结论（按日期追加，带证据与严重度）
 └── dist\web\                 构建产物（npm run build 生成）
 ```
 
@@ -557,7 +559,7 @@ D:\WMS
 
 | 层 | 选型 | 为什么 |
 |---|---|---|
-| 前端 | React 19 + Ant Design 5 + Vite 7 | 表格表单密集的管理系统，AntD 直接省几周 |
+| 前端 | React 19 + Ant Design 6 + Vite 7 | 表格表单密集的管理系统，AntD 直接省几周（v6 的 API 改名见 `DESIGN.md`） |
 | 后端 | Node.js + Fastify 5 + Zod | 轻、快、类型安全 |
 | 数据 | Prisma 6 + SQLite（WAL） | 单文件免安装、备份即复制；后期可换 PostgreSQL |
 | 运行 | Node 原生类型剥离直接跑 TypeScript | 没有编译产物、也没有转译器依赖，改完即生效（需 Node ≥ 22.18） |
@@ -624,9 +626,9 @@ prisma CLI 等约 200MB —— 要么已经打进 `dist`，要么只在开发期
 ```bash
 npm run check
 # = 类型检查 + Excel解析41项 + 完整性模糊测试（8 条不变量）
-#   + 接口回归251项 + queryKey约定5项 + 文档漂移自检         （约 20 秒）
+#   + 接口回归307项 + queryKey约定5项 + 文档漂移自检         （约 58 秒）
 
-npm run test:browser   # 上面那五条之外的 7 条界面自检一次跑完   （约 2 分 10 秒）
+npm run test:browser   # 上面那五条之外的 7 条界面自检一次跑完   （约 59 秒）
 ```
 
 **所有自检都不需要你先起服务**（v0.1.3 起）。它们统一走 `scripts/lib/instance.mjs`：
@@ -737,6 +739,8 @@ node -e "import('./src/server/lib/auth.ts').then(async ({hashPassword})=>{const{
 **以后想加功能**
 先读 `AGENTS.md`（协作硬性规定）和 `docs\架构.md`（系统为什么这样组织）；
 具体怎么改见 `docs\扩展开发指南.md`；有哪些接口可用、字段什么含义，见 `docs\接口清单.md`。
+**动整个系统之前**先翻 `docs\审查发现.md` —— 里面是按风险排好、带证据和实测数字的已知问题清单，
+多半已经写好了你正要踩的那个坑；审查本身怎么做，见 `docs\审查标准.md`。
 
 ---
 
