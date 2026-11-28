@@ -9,6 +9,7 @@
  *   GET  /api/loans/export[.xlsx]?q&overdue         按当前筛选导出全部（Excel / CSV，服务端生成）
  */
 import { useEffect, useMemo, useState } from 'react';
+import { tablePagination } from '../ui/pagination';
 import {
   App as AntApp,
   Button,
@@ -431,18 +432,7 @@ export default function Loans() {
             loading={isLoading || (isFetching && !!data)}
             dataSource={rows}
             scroll={{ x: isMobile ? 860 : 1520 }}
-            pagination={{
-              current: page,
-              pageSize,
-              total: data?.total ?? 0,
-              showSizeChanger: true,
-              pageSizeOptions: PAGINATION.pageSizes,
-              showTotal: (t) => `共 ${t} 台`,
-              onChange: (p, ps) => {
-                setPage(p);
-                setPageSize(ps);
-              },
-            }}
+            pagination={tablePagination({ page, pageSize, total: data?.total ?? 0, unit: '台', setPage, setPageSize })}
             columns={[
               {
                 title: '到期情况',

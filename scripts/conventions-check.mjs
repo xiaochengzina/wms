@@ -288,7 +288,38 @@ const SIZE_BASELINE = {
   for (const s of shrunk) notes.push(`  · ${s}`);
 }
 
-// ---------------------------------------------------------------- 输出
+// ---------------------------------------------------------------- 10) 分页配置不许就地写
+// 九个页面各写过一遍同样的九行 antd 分页配置，只有 total 与量词不同：
+// showSizeChanger / pageSizeOptions / "换每页条数要连着把页码重置"这些真规则被抄了九份，
+// 漏一处的表现是"某个页面换每页条数没反应"，不会报错。收进 ui/pagination.ts 的 tablePagination()。
+{
+  const hits = [];
+  for (const dir of ['web/src']) {
+    walk(dir, (p) => {
+      if (!/\.tsx$/.test(p)) return;
+      const rel = path.relative(ROOT, p).replace(/\\/g, '/');
+      if (rel === 'web/src/ui/pagination.ts') return;
+      const src = fs.readFileSync(p, 'utf8');
+      for (const key of ['showSizeChanger', 'pageSizeOptions', 'showTotal']) {
+        const re = new RegExp(`(^|\\s)${key}:`, 'gm');
+        src.split('\n').forEach((line, i) => {
+          if (re.test(line)) hits.push(`${rel}:${i + 1} 就地写了 \`${key}\``);
+        });
+      }
+    });
+  }
+  if (hits.length) fails.push({
+    label: '表格分页只走 ui/pagination.ts 的 tablePagination()',
+    hits,
+    hint:
+      '分页的真规则（可换每页条数、可选档位、换档位时页码一起改、文案「共 N <量词>」）只有一份。'
+      + '接口分页：`pagination={tablePagination({ page, pageSize, total, unit: \'台\', setPage, setPageSize })}`；'
+      + '本地小表（没有页码 state）：`pagination={localPagination({ pageSize: 50, unit: \'行\' })}`。'
+      + '行为网是 `test:ui` 的 pagination-size 步骤（先造 24 台再翻页/换档位，档位从下拉文案里读、不写死数字）。',
+  });
+  else notes.push('✓ 表格分页只走 tablePagination()');
+}
+
 for (const n of notes) console.log('  ' + n);
 if (fails.length) {
   console.log(`\n✗ 工程约定自检：${fails.length} 条规则不通过`);

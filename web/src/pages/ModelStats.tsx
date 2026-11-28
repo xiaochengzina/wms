@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { tablePagination } from '../ui/pagination';
 import {
   App as AntApp,
   Button,
@@ -396,18 +397,7 @@ export default function ModelStats() {
               dataSource={items}
               columns={columns}
               scroll={{ x: 1000 + (byRam ? 100 : 0) + (byDisk ? 130 : 0) }}
-              pagination={{
-                current: page,
-                pageSize,
-                total: items.length,
-                showSizeChanger: true,
-                pageSizeOptions: PAGINATION.pageSizes,
-                showTotal: (t) => `共 ${t} 种配置`,
-                onChange: (p, ps) => {
-                  setPage(p);
-                  setPageSize(ps);
-                },
-              }}
+              pagination={tablePagination({ page, pageSize, total: items.length, unit: '种配置', setPage, setPageSize })}
             />
             <Flex vertical gap={2} style={{ padding: '12px 16px 14px', borderTop: `1px solid ${token.colorSplit}` }}>
               <Typography.Text type="secondary" style={{ fontSize: 12 }}>

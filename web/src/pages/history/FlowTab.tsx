@@ -1,5 +1,6 @@
 // 从 History.tsx 原样搬出（巨页拆分）：Tab「出入库记录」。
 import { useMemo, useState } from 'react';
+import { tablePagination } from '../../ui/pagination';
 import {
   App as AntApp, Button, Card, Col, DatePicker, Empty, Flex, Form, Input, Row, Select, Table, Tag, Tooltip, Typography,
 } from 'antd';
@@ -200,18 +201,7 @@ export function FlowTab() {
             loading={isLoading}
             dataSource={rows}
             scroll={{ x: 1630 }}
-            pagination={{
-              current: page,
-              pageSize,
-              total: data?.total ?? 0,
-              showSizeChanger: true,
-              pageSizeOptions: PAGINATION.pageSizes,
-              showTotal: (t) => `共 ${t} 条`,
-              onChange: (p, ps) => {
-                setPage(p);
-                setPageSize(ps);
-              },
-            }}
+            pagination={tablePagination({ page, pageSize, total: data?.total ?? 0, unit: '条', setPage, setPageSize })}
             columns={[
               {
                 title: '业务日期',

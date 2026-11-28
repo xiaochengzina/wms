@@ -1882,6 +1882,128 @@ if (!READONLY) await step('history-moves', async () => {
 });
 
 /**
+ * 分页的三条真规则：界面行数 == 界面自己那次请求实际取回的条数、点下一页确实带 page+1 重新取数、
+ * 换档位时 pageSize 变了而页码回到 1。
+ *
+ * 为什么单独做一条：这三条过去**零覆盖**。`共 N` 的断言这个文件里有四处，全是卡片头/页头
+ * （草稿数、库位数、单据数、移动次数），没有一处碰过**表格页脚**，也没有一处点过分页控件。
+ * 而它们正是 `web/src/ui/pagination.ts` 的 tablePagination() 收口的那部分行为 ——
+ * 九份重复收成一份之后没有断言，等于允许下一个人再抄一份错的；而"错的"表现成
+ * "换每页条数没反应"：不报错、不 500、数据还在，只是分页是假的。
+ *
+ * 三个刻意之处：
+ *   1. **先造 24 台**。演示库只有 14 台在库、每页 20，任何档位都只有一页，翻页断言必然空转。
+ *      （用「建草稿 + 确认」而不是 `/inbound/quick`：后者一次只处理一台。）
+ *   2. **盯着界面自己发出的请求**（从 response URL 里取 page/pageSize），不是我另猜一组参数
+ *      去调接口 —— 后者会把"界面到底带没带筛选条件"这件事糊过去。
+ *   3. **档位数字从下拉文案里读**，不写死 20：写死就是 `PAGINATION.defaultPageSize` 的第二份。
+ */
+if (!READONLY) await step('pagination-size', async () => {
+  const sc = await apiGet('/stock/screen');
+  const wh = sc.warehouses?.[0];
+  const loc = (sc.locations ?? []).find((l) => l.warehouseId === wh?.id);
+  const prod = (await apiGet('/products?pageSize=1')).items?.[0];
+  if (!wh || !loc || !prod) throw new Error('演示数据不够（仓库/库位/型号），这条造不出翻页要的数据');
+
+  const N = 24;
+  const sns = Array.from({ length: N }, (_, i) => `UITEST${stamp}Q${String(i + 1).padStart(2, '0')}`);
+  const draft = await apiPost('/inbound', {
+    type: 'PURCHASE',
+    warehouseId: wh.id,
+    locationId: loc.id,
+    lines: [{ productId: prod.id, qty: N, unitCostCents: 699900, snList: sns }],
+  });
+  if (draft?.status !== 'DRAFT') throw new Error(`建 ${N} 台草稿失败：${JSON.stringify(draft).slice(0, 120)}`);
+  await apiPost(`/inbound/${draft.id}/confirm`, {});
+
+  // 界面对这张表的取数请求：page/pageSize 是界面自己发的，那才是被验的对象
+  const seen = [];
+  const onResponse = (res) => {
+    if (!res.url().includes('/api/stock/serials?')) return;
+    const u = new URL(res.url());
+    seen.push({ page: Number(u.searchParams.get('page') ?? 1), pageSize: Number(u.searchParams.get('pageSize') ?? 0), res });
+  };
+  page.on('response', onResponse);
+  try {
+    await page.locator('.ant-menu-item', { hasText: '库位查询' }).first().click();
+    await page.waitForTimeout(2000);
+
+    const rowCount = () => page.locator('.ant-table-tbody .ant-table-row').count();
+    const firstRow = () => page.locator('.ant-table-tbody .ant-table-row').first().innerText();
+    const activePage = async () => (((await page.locator('.ant-pagination-item-active').innerText()) || '').trim());
+    // 页脚合计从分页组件自己那格里读，不用整页正则 —— 页面上别处也有「N 台」的说法，
+    // 用 body 正则匹配到哪一个全凭运气
+    const footTotal = () =>
+      page.evaluate(() => {
+        const el = document.querySelector('.ant-pagination-total-text');
+        return el ? Number(((el.textContent || '').match(/\d+/) || [])[0]) : null;
+      });
+    const currentSize = async () => {
+      const t = await page.locator('.ant-pagination-options .ant-select').first().innerText();
+      return Number((t.match(/\d+/) || [])[0]);
+    };
+    const latest = async () => {
+      const last = seen[seen.length - 1];
+      if (!last) throw new Error('界面一次都没请求 /stock/serials，这条等于没测');
+      const body = await last.res.json().catch(() => null);
+      if (!body?.items) throw new Error(`/stock/serials 返回读不到 items（HTTP ${last.res.status()}）`);
+      return { ...last, body };
+    };
+
+    const size = await currentSize();
+    if (!size) throw new Error('读不到当前每页条数（选择器文案里没有数字）');
+    let req = await latest();
+    if (req.body.total <= size) {
+      throw new Error(`在库只有 ${req.body.total} 台、每页 ${size}，翻页条件不成立（造 ${N} 台没生效？）`);
+    }
+
+    const bad = [];
+    if ((await footTotal()) !== req.body.total) bad.push(`表格页脚合计 ${await footTotal()} / 界面那次请求返回 total ${req.body.total}`);
+    if ((await rowCount()) !== req.body.items.length) {
+      bad.push(`第 1 页界面 ${await rowCount()} 行 / 该次请求（page=${req.page} pageSize=${req.pageSize}）给 ${req.body.items.length} 行`);
+    }
+
+    // ① 下一页
+    const before = await firstRow();
+    await page.locator('.ant-pagination-next').click();
+    await page.waitForTimeout(2000);
+    req = await latest();
+    if ((await activePage()) !== '2') bad.push(`点下一页后页码高亮是「${await activePage()}」不是 2`);
+    if (req.page !== 2) bad.push(`点下一页后界面请求带的是 page=${req.page}，应该 page=2`);
+    if ((await firstRow()) === before) bad.push('点下一页后第一行没变 —— 页码改了但没按新页取数');
+
+    // ② 换档位：pageSize 变、page 回 1
+    await page.locator('.ant-pagination-options .ant-select').first().click();
+    await page.waitForTimeout(900);
+    const options = await page.evaluate(() =>
+      [...document.querySelectorAll('.ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option')].map(
+        (e) => (e.textContent || '').trim(),
+      ),
+    );
+    const pick = options.map((t) => ({ t, n: Number((t.match(/\d+/) || [])[0]) })).find((o) => o.n && o.n !== size);
+    if (!pick) throw new Error(`每页条数下拉里找不到第二个档位：${options.join(' | ') || '(空)'}`);
+    await page
+      .locator('.ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option', { hasText: pick.t })
+      .first()
+      .click();
+    await page.waitForTimeout(2200);
+    req = await latest();
+    if ((await activePage()) !== '1') bad.push(`换成 ${pick.t} 后页码停在「${await activePage()}」，应回到第 1 页`);
+    if (req.pageSize !== pick.n) bad.push(`换档位后界面请求 pageSize=${req.pageSize}，应是被选中的 ${pick.n}`);
+    if (req.page !== 1) bad.push(`换档位后界面请求 page=${req.page}，应回到 1`);
+    if ((await rowCount()) !== req.body.items.length) {
+      bad.push(`换档位后界面 ${await rowCount()} 行 / 该次请求给 ${req.body.items.length} 行`);
+    }
+
+    if (bad.length) errors.push(`[pagination-size] ${bad.slice(0, 6).join(' ; ')}`);
+    else console.log(`     分页三条规则 OK（共 ${req.body.total} 台：${size}/页行数对上、翻页带 page=2、换 ${pick.n}/页时回到第 1 页）`);
+  } finally {
+    page.off('response', onResponse);
+  }
+});
+
+
+/**
  * 导出一致性——四个导出入口以前只测了 models/loans 两处。
  *
  * 为什么值得每个入口都走一遍：`ExportButton` 是共用组件，但它带的参数、

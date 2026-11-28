@@ -1,5 +1,6 @@
 // 从 History.tsx 原样搬出（巨页拆分）：Tab「库位移动记录」。
 import { useMemo, useState } from 'react';
+import { tablePagination } from '../../ui/pagination';
 import {
   App as AntApp, Button, Card, Col, DatePicker, Empty, Flex, Form, Input, Row, Table, Tooltip, Typography,
 } from 'antd';
@@ -142,18 +143,7 @@ export function MoveTab() {
             loading={isLoading}
             dataSource={rows}
             scroll={{ x: 1000 }}
-            pagination={{
-              current: page,
-              pageSize,
-              total: data?.total ?? 0,
-              showSizeChanger: true,
-              pageSizeOptions: PAGINATION.pageSizes,
-              showTotal: (t) => `共 ${t} 次`,
-              onChange: (p, ps) => {
-                setPage(p);
-                setPageSize(ps);
-              },
-            }}
+            pagination={tablePagination({ page, pageSize, total: data?.total ?? 0, unit: '次', setPage, setPageSize })}
             columns={[
               { title: '时间', dataIndex: 'at', width: 160, render: (v: string) => <span className="wms-num">{fmtDateTime(v)}</span> },
               { title: '操作人', dataIndex: 'operator', width: 110 },

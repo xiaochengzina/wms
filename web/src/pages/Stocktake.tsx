@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState, type ComponentRef } from 'react';
+import { localPagination, tablePagination } from '../ui/pagination';
 import {
   Alert,
   App as AntApp,
@@ -455,18 +456,7 @@ export default function Stocktake() {
             loading={listQuery.isLoading}
             dataSource={rows}
             scroll={{ x: 1220 }}
-            pagination={{
-              current: page,
-              pageSize,
-              total: listQuery.data?.total ?? 0,
-              showSizeChanger: true,
-              pageSizeOptions: PAGINATION.pageSizes,
-              showTotal: (t) => `共 ${t} 张`,
-              onChange: (p, ps) => {
-                setPage(p);
-                setPageSize(ps);
-              },
-            }}
+            pagination={tablePagination({ page, pageSize, total: listQuery.data?.total ?? 0, unit: '张', setPage, setPageSize })}
             columns={[
               {
                 title: '盘点单号',
@@ -731,7 +721,7 @@ export default function Stocktake() {
               size="small"
               dataSource={filteredItems}
               scroll={{ x: 620 }}
-              pagination={{ pageSize: 50, showTotal: (t) => `共 ${t} 行` }}
+              pagination={localPagination({ pageSize: 50, unit: '行' })}
               locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有符合条件的记录" /> }}
               columns={[
                 { title: '序列号', dataIndex: 'sn', width: 200, render: (v: string) => <SnText value={v} /> },

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { tablePagination } from '../ui/pagination';
 import {
   Alert,
   App,
@@ -660,18 +661,7 @@ function AuditSection() {
             loading={isLoading}
             dataSource={rows}
             scroll={{ x: 960 }}
-            pagination={{
-              current: page,
-              pageSize,
-              total: data?.total ?? 0,
-              showSizeChanger: true,
-              pageSizeOptions: PAGINATION.pageSizes,
-              showTotal: (t) => `共 ${t} 条`,
-              onChange: (p, ps) => {
-                setPage(p);
-                setPageSize(ps);
-              },
-            }}
+            pagination={tablePagination({ page, pageSize, total: data?.total ?? 0, unit: '条', setPage, setPageSize })}
             columns={[
               {
                 title: '时间',

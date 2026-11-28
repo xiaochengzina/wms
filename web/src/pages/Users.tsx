@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { tablePagination } from '../ui/pagination';
 import {
   App as AntApp,
   Button,
@@ -363,18 +364,7 @@ export default function Users() {
             dataSource={rows}
             scroll={{ x: 1140 }}
             columns={columns}
-            pagination={{
-              current: page,
-              pageSize,
-              total: rows.length,
-              showSizeChanger: true,
-              pageSizeOptions: PAGINATION.pageSizes,
-              showTotal: (t) => `共 ${t} 个账号`,
-              onChange: (p, ps) => {
-                setPage(p);
-                setPageSize(ps);
-              },
-            }}
+            pagination={tablePagination({ page, pageSize, total: rows.length, unit: '个账号', setPage, setPageSize })}
           />
         )}
       </Card>

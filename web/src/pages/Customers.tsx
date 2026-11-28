@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { tablePagination } from '../ui/pagination';
 import {
   App as AntApp,
   Button,
@@ -305,18 +306,7 @@ export default function Customers() {
             ),
           }}
           columns={columns}
-          pagination={{
-            current: page,
-            pageSize,
-            total: list.data?.total ?? 0,
-            showSizeChanger: true,
-            pageSizeOptions: PAGINATION.pageSizes,
-            showTotal: (t) => `共 ${t} 条`,
-            onChange: (p, s) => {
-              setPage(p);
-              setPageSize(s);
-            },
-          }}
+          pagination={tablePagination({ page, pageSize, total: list.data?.total ?? 0, unit: '条', setPage, setPageSize })}
         />
       </Card>
 

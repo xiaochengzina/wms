@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { tablePagination } from '../ui/pagination';
 import { App as AntApp, Button, Card, Col, Empty, Flex, Form, Input, Row, Select, Table, Tag, Tooltip, Typography } from 'antd';
 import { ReloadOutlined, SearchOutlined } from '@ant-design/icons';
 import { useQuery } from '@tanstack/react-query';
@@ -159,18 +160,7 @@ export default function Query() {
             loading={isLoading}
             dataSource={rows}
             scroll={{ x: 1280 }}
-            pagination={{
-              current: page,
-              pageSize,
-              total: data?.total ?? 0,
-              showSizeChanger: true,
-              pageSizeOptions: PAGINATION.pageSizes,
-              showTotal: (t) => `共 ${t} 台`,
-              onChange: (p, ps) => {
-                setPage(p);
-                setPageSize(ps);
-              },
-            }}
+            pagination={tablePagination({ page, pageSize, total: data?.total ?? 0, unit: '台', setPage, setPageSize })}
             columns={[
               {
                 title: '库位',
