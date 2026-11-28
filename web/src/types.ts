@@ -45,6 +45,14 @@ export interface Product {
   createdAt: string;
 }
 
+/**
+ * 型号表本身的列，不含列表接口现算出来的 `stockQty` / `serialCount`。
+ * 单据里嵌的 product 是 `include: { product: true }`，拿到的是这张表的列，
+ * 不是列表接口那份带实时台数的投影 —— 以前这里直接写 `Product`，
+ * 于是界面读 `line.product?.stockQty` 会一路 undefined 到兜底分支，而类型检查是绿的。
+ */
+export type ProductRecord = Omit<Product, 'stockQty' | 'serialCount'>;
+
 export interface Partner {
   id: string;
   code: string;
@@ -88,7 +96,7 @@ export interface InboundLine {
   /** 响应里是这台机器所在行的序列号清单（来自子表 InboundSerial/OutboundSerial） */
   sns?: string[];
   remark?: string | null;
-  product?: Product;
+  product?: ProductRecord;
 }
 
 export interface Order {
@@ -262,7 +270,8 @@ export interface AuditRow {
  * 超限时靠 productsTruncated 明示 —— 下拉静默缺项比报错更难查。
  */
 export interface Options {
-  warehouses: Warehouse[];
+  /** `/options` 带的是仓库整行 + 启用中的库位子表，**不带** /warehouses 现算的两个计数 */
+  warehouses: Omit<Warehouse, 'locationCount' | 'serialCount'>[];
   partners: { id: string; name: string; type: string; code: string }[];
   products: Pick<Product, 'id' | 'sku' | 'name' | 'brand' | 'model' | 'costCents' | 'priceCents'>[];
   productsTotal: number;
@@ -276,6 +285,12 @@ export interface Options {
  * 库位移动不是库存变动，所以它**不在流水里**，两块必须都展示才叫"经历了什么"。
  */
 export interface MachineRecord extends SerialItem {
+  /**
+   * 这台机器的型号投影：`/stock/serial/:sn` 只 select 认机要展示的 9 列，
+   * 比 `/stock/serials` 与 `/stock/resolve` 少两个价格字段。
+   * 这里显式收窄，而不是让它继承 SerialItem 那份"可能有价格"的形状。
+   */
+  product?: Pick<Product, 'id' | 'sku' | 'name' | 'brand' | 'model' | 'cpu' | 'gpu' | 'ram' | 'disk'>;
   handler?: string | null;
   timeline: {
     id: string;

@@ -26,7 +26,35 @@
   并且验证过这些断言会红（把接口真值 +1 → 套件退出码 1 并点名库位）。
   没有这张网时搬 1000 行属于裸奔——props 接错的表现只是"那一块数据空着"，流程断言照样全绿。
 - 验证：`tsc -p tsconfig.web.json` 0 错、ESLint 0 error、`npm run test:ui` 全绿（27 条）。
-- 剩下的一件：`types.ts` 的 DTO 派生（`web/src/types.ts` 还是 16 个手写 interface，没有 `@shared` 导入）。
+
+### 第三件欠账：DTO 不再靠手抄 —— 新增 `npm run test:dto`
+
+原话是"让 `types.ts` 从服务端派生"。做完的选择**不是**那个：给 87 个端点补响应 schema
+（Fastify + Prisma 投影）成本远超收益。改成的做法是**反向对账**——
+用 TypeScript 自己的类型系统读出 16 个 interface 声明了哪些字段路径，
+再起一个临时实例把每个形状的**全部生产端点**都打一遍，比"声明了却没有任何端点给过"。
+
+- 上线就抓到 6 处过度声明，全是同一个形状：把整张表当投影声明。
+  `InboundLine.product?: Product`（列表接口现算的 `stockQty`/`serialCount` 根本不在里面）、
+  `Options.warehouses: Warehouse[]`（`/options` 带子表但不带两个计数）、
+  `MachineRecord.product`（详情端点只 select 9 列，没有价格）。
+  改成 `ProductRecord` / `Omit<Warehouse, …>` / `Pick<Product, …>` 之后
+  **tsc 一声不响** —— 这就是证据：界面从来没读到过这些字段，它们只是让类型看着更"全"。
+- 三条判据是第一版报出 36 条之后复盘出来的，不是先想好的：
+  1. 一个 interface 必须探它**全部生产者**取并集。`Warehouse.locations` 被 `/warehouses`
+     判成"后端从不返回"，其实是 `/options` 才带子表 —— 只探一个端点会把整类"按端点分工的形状"全报成假缺陷。
+  2. 父容器是空数组或 null 时算**无证据**，不算违规（那台机器恰好没有库位移动，
+     不等于 `moves.at` 不存在）。无证据数量照打，且每个 interface 至少要证实一条声明字段，
+     否则整体红 —— 否则这条门禁就退化成比较空气。
+  3. 只有"声明了、所有生产端都没给过"是硬失败；"接口给了、前端没声明"只打印
+     （Prisma 常返回整行，界面只挑几列是刻意的）。
+- 豁免表 `ALLOW_MISSING` 最终是**空的**：6 处全部靠改声明解决，不需要白名单。
+  规则本身要求每条豁免带 ≥8 字理由、且"接口其实给了"的豁免必须删（这条在开发过程中
+  抓了我自己三次写的"同上"）。
+- 两条变异测试：给 `TrendPoint` 加一个后端没有的字段 → 红并点名 `ScreenData.trend.bogusField`；
+  把探针的 `pick` 从 `d.trend?.[0]` 改成 `d.trend` → 红（没有一个声明字段被证实）。
+- 并入 `check` 后实测 `npm run check` **49 秒**全绿。README 与 `docs/工程门禁.md` 里
+  "约 58 秒 / 约 90 秒"两个旧口径一起改成实测值，并注明**耗时不是断言**。
 
 ### web 侧也开 `noUncheckedIndexedAccess`（26 处，其中两处不是类型噪音）
 
