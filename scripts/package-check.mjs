@@ -153,6 +153,28 @@ for (const s of [...specs].sort()) {
   }
 }
 
+// 托盘二进制是否落后于它的源码。
+// 起因是 2026-11-28 打包时才发现包里的 WMS-Tray.exe 还是 11-27 那份，而 `scripts/WMS-Tray.cs`
+// 在 08:37 的提交里刚修完"托盘把 <项目>\backups 写死两处，设了 WMS_BACKUP_DIR 后打开错目录"，
+// 却没人重新编译。二进制是仓库里的产物，当时**没有任何断言**守着它和源码的关系 ——
+// 于是"已修的 bug"被原样发进包里，第一个撞见它的人是实机测试的人，也就是你。
+// 修法就是把这条变成出包前的一问：exe 的时间必须不早于 .cs。
+if (TARGET === 'green') {
+  const repo = path.resolve(import.meta.dirname, '..');
+  const csPath = path.join(repo, 'scripts', 'WMS-Tray.cs');
+  const exePath = path.join(PKG, 'WMS-Tray.exe');
+  if (fs.existsSync(csPath) && fs.existsSync(exePath)) {
+    const csMs = fs.statSync(csPath).mtimeMs;
+    const exeMs = fs.statSync(exePath).mtimeMs;
+    ok(
+      exeMs >= csMs,
+      `包里的 WMS-Tray.exe 比 scripts/WMS-Tray.cs 旧（exe ${new Date(exeMs).toLocaleString('zh-CN')} / ` +
+        `源码 ${new Date(csMs).toLocaleString('zh-CN')}）—— 先跑 npm run build:tray 再打包。` +
+        `托盘在跑时编译会被文件占用挡下，先退出托盘（服务已停的话，退托盘不会连带停服）。`,
+    );
+  }
+}
+
 console.log(
   fail
     ? `✗ 发布包核对：${fail} 项不通过（${TARGET}，${specs.size} 个运行时依赖）`
