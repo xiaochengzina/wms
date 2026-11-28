@@ -216,11 +216,17 @@ export interface RollbackState {
 /** 界面显示「回到上一版」按钮、以及 `/rollback` 的门口，都用这一个判断 */
 export function rollbackState(): RollbackState {
   const p = readPending();
-  if (!p || p.mode !== 'upgrade' || p.phase !== 'done') {
-    return { canRollback: false, prevVersion: null, whyNot: '这台机器还没通过系统升级换过版本' };
+  if (!p) return { canRollback: false, prevVersion: null, whyNot: '这台机器还没通过系统升级换过版本' };
+  if (p.mode === 'rollback' && p.phase === 'done') {
+    // 实机验收抓到的措辞问题：退过一次之后，pending 是回退记录，说"还没升过级"是错的 ——
+    // 真实情况是"升过也已经退过，而 prev/ 已经被这次回退用光"。
+    return { canRollback: false, prevVersion: null, whyNot: `已经退回 v${p.to} 一次，不能连续退两次（更早的版本请手工换整包）` };
+  }
+  if (p.mode !== 'upgrade' || p.phase !== 'done') {
+    return { canRollback: false, prevVersion: null, whyNot: '上一次升级没能完成，没有可退的现场' };
   }
   if (!hasPrev()) {
-    return { canRollback: false, prevVersion: null, whyNot: '上一版的文件已经不在了（被手工覆盖过，或已经退过一次）' };
+    return { canRollback: false, prevVersion: null, whyNot: '上一版的文件已经不在了（被手工覆盖过）' };
   }
   if (!p.snapshot || !fs.existsSync(path.join(upgradeDir(), p.snapshot))) {
     return { canRollback: false, prevVersion: null, whyNot: '升级前的数据库快照不在了，退回会让结构与代码对不上' };
