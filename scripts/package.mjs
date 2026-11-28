@@ -25,6 +25,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync, execSync } from 'node:child_process';
+import { webIsStale } from './lib/instance.mjs';
 import { parseNodeMin } from '../src/shared/upgrade.ts';
 import { buildUpgradePackage, listMigrations } from '../src/server/services/upgrade-package.ts';
 
@@ -621,6 +622,17 @@ if (!fs.existsSync(path.join(ROOT, 'dist', 'web', 'index.html'))) {
   process.exit(1);
 }
 
+// dist/web 存在但**是旧的**，比不存在更危险：包能打开、界面也能用，只是装的是上一个版本的前端，
+// 而"这次改的页面没生效"在装机现场会被当成"改错了"。判断口径复用自检那一份（webIsStale），
+// 不在这里再抄一遍"哪些目录算前端源码"。
+{
+  const stale = webIsStale();
+  if (stale.stale) {
+    console.error(`✗ dist/web 比前端源码旧（最新的是 ${stale.newestFile || '未知文件'}），先跑 npm run build 再打包`);
+    process.exit(1);
+  }
+}
+
 // 托盘 exe 是提交进仓库的编译产物，而 release 流程不含 build:tray（重编需要 .NET csc，
 // 不是每台机器都有）。源码改了忘了重编，发布包里就还是一个旧 exe —— 至少当场喊一声。
 const trayCs = path.join(ROOT, 'scripts', 'WMS-Tray.cs');
@@ -639,6 +651,7 @@ if (!fs.existsSync(path.join(ROOT, 'node_modules', '.prisma', 'client', 'index.j
 fs.mkdirSync(RELEASE_DIR, { recursive: true });
 const built = [];
 const upgradeBuilt = [];
+const setupBuilt = [];
 
 for (const target of TARGETS) {
   const linux = target === 'linux';
@@ -758,6 +771,16 @@ for (const target of TARGETS) {
     files: up.manifest.files.length,
     deps: up.manifest.depsFingerprint.slice(0, 12),
   });
+
+  // ------------------------------------------------------------ 安装程序（只有 Windows）
+  // 同样从**这份 staging** 出发：装出来的东西必须和绿色包逐文件相同，
+  // 否则"同一个版本两条落地路线给出不一样的一套文件"，而那没有任何地方会报错。
+  if (!linux) {
+    console.log('  生成 Setup.exe（Inno Setup）…');
+    execFileSync(process.execPath, [path.join(ROOT, 'scripts', 'package-installer.mjs'), stage, VERSION], { stdio: 'inherit' });
+    const exe = path.join(RELEASE_DIR, `wms-${VERSION}-setup.exe`);
+    setupBuilt.push({ name: path.basename(exe), file: mb(fs.statSync(exe).size) });
+  }
 }
 
 console.log('');
@@ -766,6 +789,9 @@ for (const b of built) {
 }
 for (const u of upgradeBuilt) {
   console.log(`  升级包  ${u.name}  ${u.file}（${u.files} 个文件，依赖指纹 ${u.deps}…）`);
+}
+for (const s of setupBuilt) {
+  console.log(`  安装器  ${s.name}  ${s.file}（给不懂技术的人：双击 → 下一步 ×3 → 完成）`);
 }
 console.log('');
 console.log('  整包不含：data（除初始库）、backups、.env、node_modules 里的前端与开发依赖');

@@ -161,6 +161,12 @@
 
 ## 二、启动与停止
 
+**新机器怎么装（给不懂技术的人）**：拿到 `wms-<版本>-setup.exe`，双击 → 接受默认目录 `D:\WMS` →
+下一步到完成，勾着「开机自动启动」和「允许局域网访问」，最后一步点「立即启动」。
+之后日常只有两个动作：浏览器打开桌面那个「打开系统」图标，或者右下角托盘右键。
+中途只会弹一次「是否允许应用更改」（放行防火墙与写开机启动项都要管理员）。
+安装与覆盖安装都**不会动** `D:\WMS\data\` —— 那是全部业务数据。手工部署仍然可以：绿色整包解压即跑，见第九节。
+
 **托盘程序 `WMS-Tray.exe` 是唯一的日常入口 —— 不需要任何命令行、脚本、.bat。**
 
 双击 `WMS-Tray.exe`：任务栏右下角立刻出现一个小图标，服务在后台跑起来（通常两三秒）。以后所有操作都在这个图标上完成，右键菜单就是全部日常管理（见下）。托盘**直接把服务作为自己的子进程**拉起和管理，不再转手调用 `.bat`/`.vbs`/`.mjs` 脚本 —— 少一层脚本，就少一层"脚本没跑对"的不确定。
@@ -628,11 +634,12 @@ D:\WMS
 - 「系统设置 → 关于」
 - 服务端启动窗口顶部横幅 + `GET /api/health` 返回的 `version` 字段
 
-**打发布包**：两个部署形态（整包）各配一个薄升级包，一条命令四个文件一起出。
+**打发布包**：一条命令出**五个文件** —— 两个部署形态的整包、两个平台的薄升级包，
+外加 Windows 的安装程序 `Setup.exe`（给不懂技术的人用的那一个）。
 
 ```bash
-npm run release                # 两个平台一起出（发版就是这条，共四个文件）
-npm run release -- --green     # 只出 Windows：绿色整包 + upgrade-win 薄包
+npm run release                # 五个文件一起出（发版就是这条）
+npm run release -- --green     # 只出 Windows：绿色整包 + upgrade-win 薄包 + Setup.exe
 npm run release -- --linux     # 只出 Linux：服务器整包 + upgrade-linux 薄包
 ```
 
@@ -657,6 +664,28 @@ npm run release -- --linux     # 只出 Linux：服务器整包 + upgrade-linux 
 | 清单 | 首个条目 `manifest.json`：版本、平台、Node 下限、依赖指纹、迁移列表、每文件大小与 sha256 | 同左 |
 | 会被拒绝的情况 | 版本没往上升、平台不符、依赖指纹和现场不一致（那种情况照旧用整包）、Node 低于下限 |
 
+**`wms-<版本>-setup.exe`（Windows 安装程序）** 和绿色包用**同一份暂存目录**生成，区别只在落地方式：
+
+| | 给谁 | 干什么 |
+|---|---|---|
+| `Setup.exe` | 第一次装、或换机器（不懂技术的人拿这个） | 选目录（默认 `D:\WMS`，数据同目录）→ 放行防火墙 → 勾开机自动启动 → 桌面「打开系统」图标 → 完成时可立即启动 |
+| 绿色 `zip` | 运维手工部署，或公司策略拦安装程序时 | 解压就跑，不需要管理员 |
+
+三条硬边界（`installer/wms.iss` 文件头有完整版）：
+
+1. 覆盖安装**绝不动** `data\`、`backups\`、`logs\`；内置那份空库只在"这台机器还没有库"时才放进去。
+   卸载默认也不删数据 —— 要删必须显式确认（Inno 的卸载向导没有任务勾选页，所以那是一个确认框，
+   不是漏做了复选框）。
+2. 换文件之前先跑 `scripts\stop-server.mjs` 优雅停服。不停服的后果是服务占着 Prisma 查询引擎 DLL，
+   而那个文件正在被替换 —— 就是运维手册 1.5 那个坑的装机版。
+3. 开机自启**不在安装程序里另写一套注册表代码**，而是调 `scripts\autostart-cli.mjs on`
+   （口径只有 `src/shared/autostart.ts` 一份；Setup 本身已是提权进程，所以那一次不会再弹第二遍 UAC）。
+
+实测：`wms-0.1.5-setup.exe` 84.0 MB（14,832 个文件），ISCC 编译 15 秒。
+出包之后要真验一次：`npm run test:installer` —— 真装到临时目录、放哨兵文件、真覆盖安装、真静默卸载，
+逐项比对"数据没被动过"。它要弹 UAC 且会往本机装东西，所以不在 `check` / `verify` 里
+（`verify` 跑在出包**之前**，那时还没有 Setup.exe 可装）。
+
 薄包**不带** `node_modules`（只带新生成的 `node_modules/.prisma/client`，引擎二进制除外）、`runtime/`、`data/`、`.env`；
 它和整包**从同一份暂存目录生成**，所以同一个版本的两条升级路线给出来的文件不会不一样。
 出包前 `scripts/package-check.mjs upgrade` 逐文件核对清单与内容（清单说什么、包里就得有什么）。
@@ -679,11 +708,14 @@ prisma CLI 等约 200MB —— 要么已经打进 `dist`，要么只在开发期
 
 1. 改 `package.json` 的 `version`，并把 `CHANGELOG.md` 里属于这一轮的段落归到新版本号下
 2. `npm run verify`（= `check` + `test:browser` + `test:upgrade`，全绿才往下走）
-3. `npm run release`（一次出四个文件：两个整包 `wms-<版本>-green.zip` / `wms-<版本>-linux.tar.gz`，
-   两个薄升级包 `wms-<版本>-upgrade-win.tar` / `wms-<版本>-upgrade-linux.tar`）
-4. 提交并打标签：`git tag v0.1.5 && git push --tags`
-5. 把四个文件一起传到 Gitee 的「发行版」，或直接拷给要部署的机器
-   （全新机器给整包，已经跑着这套系统的机器给同平台的薄升级包）
+3. `npm run release`（一次出五个文件：两个整包 `wms-<版本>-green.zip` / `wms-<版本>-linux.tar.gz`，
+   两个薄升级包 `wms-<版本>-upgrade-win.tar` / `wms-<版本>-upgrade-linux.tar`，
+   以及 Windows 安装程序 `wms-<版本>-setup.exe`）
+4. `npm run test:installer`（真装一次、真覆盖一次、真卸载一次；这一步是发版动作的一部分，
+   不是可选的 —— 它验的是"覆盖安装会不会吃掉现场数据"，猜不得）
+5. 提交并打标签：`git tag v0.1.5 && git push --tags`
+6. 把五个文件一起传到 Gitee 的「发行版」，或直接拷给要部署的机器
+   （新机器给 `Setup.exe`；嫌安装程序重可以拷绿色整包解压；已经跑着这套系统的机器给同平台的薄升级包）
 
 ---
 

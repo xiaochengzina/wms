@@ -60,7 +60,8 @@
     "verify": "npm run check && npm run test:browser && npm run test:upgrade",
     "test:querykey": "node scripts/querykey-check.mjs",
     "test:concurrency": "node scripts/concurrency-check.mjs",
-    "test:upgrade": "node scripts/upgrade-check.mjs"
+    "test:upgrade": "node scripts/upgrade-check.mjs",
+    "test:installer": "node scripts/installer-check.mjs"
   },
   "dependencies": {
     "@fastify/cookie": "^11.0.2",

@@ -30,7 +30,7 @@ const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname).replac
 const WEB_DIST = path.join(ROOT, 'dist', 'web');
 
 /** 前端源码里是否有人比已构建的 index.html 更新 —— 是则必须重建，否则 UI 自检测的是旧页面 */
-function webIsStale() {
+export function webIsStale() {
   const marker = path.join(WEB_DIST, 'index.html');
   if (!fs.existsSync(marker)) return { stale: true, newestFile: '' };
   const builtAt = fs.statSync(marker).mtimeMs;

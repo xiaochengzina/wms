@@ -161,19 +161,35 @@ npm run verify         # 发版前跑这个 = check + test:browser + test:upgrad
 ## 五、发布与版本
 
 - 版本号只在 `package.json` 的 `version` 写一次；服务端运行时读它，前端通过 `/api/health` 拿。**不要在第二处写死版本号。**
-- 发版固定**每个平台两个文件**：`npm run release` 一次出整包 `release/wms-<版本>-green.zip`（Windows，零安装）
+- 发版固定**五个文件**：`npm run release` 一次出整包 `release/wms-<版本>-green.zip`（Windows，零安装）
   与 `release/wms-<版本>-linux.tar.gz`（Linux 服务器，机器自己装 Node），
   外加同平台的薄升级包 `wms-<版本>-upgrade-win.tar` / `wms-<版本>-upgrade-linux.tar`（给已经装好的机器用，
-  不带 node_modules/runtime/data，只带新生成的 Prisma Client）。只想打一个平台用 `--green` / `--linux`。
+  不带 node_modules/runtime/data，只带新生成的 Prisma Client），
+  以及 Windows 的 `release/wms-<版本>-setup.exe`（安装程序，给不懂技术的人；源就是绿色包那份暂存目录）。
+  只想打一个平台用 `--green` / `--linux`（`--green` 会连带出 setup.exe，因为它是同一个 Windows 目标）。
   **别再恢复成"小包 / 含依赖 / 绿色版"三种模式** —— 多一条路只是让"这次发哪些文件"每次都要重新想一遍。
   薄包与整包**从同一份暂存目录生成**，出包前 `node scripts/package-check.mjs upgrade <tar>` 逐文件核对清单与内容。
-- 发版：改 `version` → `npm run verify`（= `check` + `test:browser`）→ `npm run release` → 提交并打 tag → 四个文件一起传到 Gitee 发行版。
+- 发版：改 `version` → `npm run verify`（= `check` + `test:browser` + `test:upgrade`）→ `npm run release`
+  → `npm run test:installer`（真装 / 真覆盖 / 真卸载 —— 发版动作的一部分，不是可选的）
+  → 提交并打 tag → 五个文件一起传到 Gitee 发行版。
   发版细节与升级/回滚步骤以 [README.md 第九节](README.md) 和 [docs/运维手册.md](docs/运维手册.md) 为准，本文件不复述。
 - 打包机需要：Git Bash 的 **GNU tar**（Windows 自带的 bsdtar 会段错误并静默少文件）、
+  **Inno Setup 6**（打 `Setup.exe` 用的 `ISCC.exe`；`winget install --id JRSoftware.InnoSetup -e` 装的是用户级，
+  在 `%LOCALAPPDATA%\Programs\Inno Setup 6\`，不在 Program Files —— 找不到时脚本会报出这三条候选路径与env 变量 `WMS_ISCC`）、
   能访问 npm registry、以及跑过 `npm run prisma -- generate`
   （`schema.prisma` 的 `binaryTargets` 里要有 Linux 目标，否则服务器上 PrismaClient 连不上库）。
   **跑 generate 之前必须先停服务**——运行中的进程占着查询引擎 DLL，替换会 `EPERM`，
   结果是"库是新 schema、Client 是旧的"，每个接口 500（见第四节）。
+- 发版固定**五个文件**：整包 `wms-<版本>-green.zip`（Windows）与 `wms-<版本>-linux.tar.gz`（Linux），
+  两个平台的薄升级包 `wms-<版本>-upgrade-win.tar` / `…-upgrade-linux.tar`，
+  外加 Windows 的 **`wms-<版本>-setup.exe`**（给不懂技术的人用的安装程序，见 `installer/wms.iss`）。
+  **`Setup.exe` 与绿色包必须同源**：`package-installer.mjs` 直接吃整包那份暂存目录，
+  所以它只在 `package.mjs` 的 Windows 那一轮末尾被调用；单独手工指一个目录打出来的东西
+  和绿色包不是同一套，而这不会报错。
+- 打完包之后要真验一次安装链路：`npm run test:installer`
+  （真装到 `.artifacts\installer-*` → 放哨兵 → 真覆盖安装 → 真静默卸载，
+  断言"覆盖安装不动 data\"与"卸载保留 data\"；它要弹一次 UAC，所以不进 `check`，也不进 `verify`
+  —— `verify` 在出包**之前**跑，那时还没有 `Setup.exe` 可装）。
 - **打 tag 和发版是单独的决定**，不要和日常代码提交混在一起做。
 
 ## 六、明确不处理的项（决定，不是遗漏）

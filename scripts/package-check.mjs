@@ -127,6 +127,12 @@ if (TARGET === 'linux') {
   ok(has('WMS-Tray.exe'), '缺 WMS-Tray.exe（绿色包唯一的入口）');
   ok(has('runtime', 'node.exe'), '缺 runtime/node.exe（说好零安装的）');
   ok(has('更新数据库结构.bat') && has('重置数据.bat'), '缺根目录那两个 .bat');
+  // 托盘与 Setup 的「开机自动启动」都调这一份脚本（口径只有一份实现）。
+  // 缺了它的表现是：托盘点一下没反应、装完没有自启 —— 两处都只留一句日志，没人会去翻。
+  ok(has('scripts', 'autostart-cli.mjs'), '缺 scripts/autostart-cli.mjs（托盘与 Setup 的自启开关都靠它）');
+  // 安装程序脚本引用的东西也必须全在这里（另一处逐条核对在 package-installer.mjs）
+  ok(has('scripts', 'open-firewall.ps1'), '缺 scripts/open-firewall.ps1（Setup 的防火墙步骤调它）');
+  ok(has('scripts', 'stop-server.mjs'), '缺 scripts/stop-server.mjs（Setup 覆盖安装前要先优雅停服）');
 }
 
 // ---------------------------------------------------------------- 服务端 import 能否解析
