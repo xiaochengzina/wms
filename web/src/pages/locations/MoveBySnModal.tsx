@@ -150,7 +150,7 @@ export function MoveBySnModal({
             description={
               <Flex vertical gap={6}>
                 <Typography.Text style={{ fontSize: 12 }}>
-                  {(snResolve.error as Error)?.message ?? '网络或服务异常'} —— 下面这张表是空的**不代表这些机器不存在**，请重试。
+                  {(snResolve.error as Error)?.message ?? '网络或服务异常'} —— 下面这张表是空的<b>不代表这些机器不存在</b>，请重试。
                 </Typography.Text>
                 <Button size="small" loading={snResolve.isFetching} onClick={() => snResolve.refetch()}>
                   重试

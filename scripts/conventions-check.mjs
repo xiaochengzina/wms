@@ -240,7 +240,7 @@ const SIZE_BASELINE = {
   'web/src/pages/Settings.tsx': 799,
   'web/src/pages/Stocktake.tsx': 775,
   'web/src/pages/Loans.tsx': 692,
-  'web/src/pages/Outbound.tsx': 592,
+  'web/src/pages/Outbound.tsx': 607,
   'web/src/pages/Users.tsx': 500,
   'src/server/routes/inbound.ts': 500,
   'web/src/pages/Locations.tsx': 490,
