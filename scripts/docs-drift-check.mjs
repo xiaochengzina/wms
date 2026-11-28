@@ -20,6 +20,19 @@ const DOC = 'docs/接口清单.md';
 const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
 
 const METHODS = ['get', 'post', 'put', 'delete'];
+const REG_SITE = new RegExp(`app\\.(${METHODS.join('|')})\\(\\s*'[^']+'`, 'g');
+
+// routes 下的 .ts，**递归**。原来这里只有 readdirSync 一层 + 直接 readFileSync，
+// 于是任何人给路由建一个子目录（services/stock.ts 拆分就是这么做的），
+// 这条自检不是报红而是抛 EISDIR 崩掉 —— 门把自己关掉了。
+function routeFiles(dir = 'src/server/routes', acc = []) {
+  for (const e of fs.readdirSync(path.join(ROOT, dir), { withFileTypes: true })) {
+    const p = `${dir}/${e.name}`;
+    if (e.isDirectory()) routeFiles(p, acc);
+    else if (e.name.endsWith('.ts')) acc.push(p);
+  }
+  return acc;
+}
 
 // ---------------------------------------------------------------- 1. 代码里的端点
 function codeEndpoints() {
@@ -42,6 +55,7 @@ function codeEndpoints() {
 
   // 再认挂载：app.register(xRoutes, { prefix: '/api/x' })
   const out = new Set();
+  const perFileFound = new Map(); // 每个路由文件被认到几个端点（下面用来抓扫描器自己的盲点）
   const fileCache = new Map();
   const srcOf = (file) => {
     if (!fileCache.has(file)) fileCache.set(file, read(`src/server/routes/${file}.ts`));
@@ -61,6 +75,7 @@ function codeEndpoints() {
     const body = nextDef < 0 ? rest : rest.slice(0, nextDef);
     for (const r of body.matchAll(new RegExp(`app\\.(${METHODS.join('|')})\\(\\s*'([^']+)'`, 'g'))) {
       out.add(`${r[1].toUpperCase()} ${prefix}${r[2]}`.replace(/\/+$/, ''));
+      perFileFound.set(file, (perFileFound.get(file) ?? 0) + 1);
     }
   }
 
@@ -71,13 +86,34 @@ function codeEndpoints() {
 
   // 循环里动态注册的端点静态扫不出来，靠源码里的 `docs-endpoints:` 标记声明
   // （目前只有 stock.ts 的机型统计导出用到，见那里的注释）。
-  for (const file of fs.readdirSync(path.join(ROOT, 'src/server/routes'))) {
-    for (const m of read(`src/server/routes/${file}`).matchAll(/docs-endpoints:\s*([^\n*]+)/g)) {
+  for (const f of routeFiles()) {
+    for (const m of read(f).matchAll(/docs-endpoints:\s*([^\n*]+)/g)) {
       for (const e of m[1].split(',')) {
         const t = e.trim();
         if (t) out.add(t);
       }
     }
+  }
+
+  // **扫描器盲点守卫**：routes 下任何文件里有字面量 `app.get('/x')` 注册，
+  // 但扫描器认到的数量更少，就说明它漏认了 —— 表现是报"文档有、代码无 N 个"，
+  // 看着像文档烂了，其实是扫描器的假设过期（这类误报历史上吃过一次：只认 `.js` 后缀）。
+  // 现在改成端点搬到子目录/搬出被扫函数体时，直接指着文件说"是扫描器没跟上"，
+  // 而不是让下一个人去删文档里明明存在的条目。
+  const blind = [];
+  for (const f of routeFiles()) {
+    const mod = path.basename(f, '.ts');
+    const sites = [...read(f).matchAll(REG_SITE)].length;
+    if (!sites) continue;
+    const found = perFileFound.get(mod) ?? 0;
+    if (found < sites) blind.push(`${f}：${sites} 处字面量注册，扫描器只认到 ${found} 个`);
+  }
+  if (blind.length) {
+    throw new Error(
+      `扫描器漏认端点，**不是文档烂了**：\n  ${blind.join('\n  ')}\n` +
+      '  它只认 index.ts 里 import 的 src/server/routes/<文件>.ts，并且只扫该注册函数体内、到下一个 export function 为止。\n' +
+      '  两条出路：把 app.<method>(...) 留在顶层路由文件里（handler 函数体可以搬出去），或者扩展本脚本的识别范围 —— 不许靠删文档行让它变绿。',
+    );
   }
   return [...out].sort();
 }
