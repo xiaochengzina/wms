@@ -87,7 +87,7 @@ export interface NavItem {
   group: string;
 }
 
-export const NAV: NavItem[] = [
+export const NAV = [
   { key: '/screen', label: '库存大屏', icon: <DesktopOutlined />, perm: 'stock:read', group: '日常操作' },
   { key: '/inbound', label: '收货入库', icon: <ImportOutlined />, perm: 'inbound:read', group: '日常操作' },
   { key: '/outbound', label: '发货出库', icon: <ExportOutlined />, perm: 'outbound:read', group: '日常操作' },
@@ -101,7 +101,14 @@ export const NAV: NavItem[] = [
   { key: '/customers', label: '客户管理', icon: <ShopOutlined />, perm: 'partner:read', group: '基础资料' },
   { key: '/users', label: '账号管理', icon: <TeamOutlined />, perm: 'user:read', group: '系统' },
   { key: '/settings', label: '系统设置', icon: <SettingOutlined />, perm: 'setting:write', group: '系统' },
-];
+] as const satisfies readonly NavItem[];
+
+/**
+ * 导航项的 key 收窄成字面量联合：`App.tsx` 的 `PAGES` 按它取 `Record<NavKey, …>`。
+ * 原来 `PAGES` 是 `Record<string, …>`，而 `PAGES[matched.key]` 拿到 undefined 时
+ * 界面表现是"菜单点得进去、内容区空白"，typecheck 一声不响 —— 现在少登记一个页面直接编译不过。
+ */
+export type NavKey = (typeof NAV)[number]['key'];
 
 /** 侧栏分组顺序取自 NAV 首次出现的分组名，避免硬编码列表漏掉新分组 */
 const GROUP_ORDER = Array.from(new Set(NAV.map((n) => n.group)));

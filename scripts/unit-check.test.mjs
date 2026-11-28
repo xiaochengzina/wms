@@ -16,6 +16,7 @@ import { specLine } from '../src/shared/spec.ts';
 import { specKeyOf } from '../src/server/lib/sku.ts';
 import { handlerFromRemark, orderHandler } from '../src/shared/remark.ts';
 import { yuanToCents, hasPermission, LIMITS, PAGINATION } from '../src/shared/constants.ts';
+import { heatColor, heatRange, HEAT_LEGEND } from '../web/src/utils.ts';
 
 // ---------------------------------------------------------------- 配置一行
 test('specLine：显卡留空必须显示「核显」，不能整段省略', () => {
@@ -130,4 +131,40 @@ test('LIMITS 与 PAGINATION 之间不能互相矛盾', () => {
     assert.ok(n <= LIMITS.pageSizeMax, `PAGINATION.pageSizes 里的 ${n} 超过了 LIMITS.pageSizeMax`);
   }
   assert.ok(LIMITS.serialResolve >= Math.max(...PAGINATION.pageSizes));
+});
+
+// ---------------------------------------------------------------- 库位热度色阶
+// 巨页拆分时把 heatColor 从 `HEAT_LEVELS[i]` 改成逐档具名返回（为了让
+// noUncheckedIndexedAccess 认它返回颜色而不是 undefined）。改法看着等价，
+// 但"档位边界"正是最容易在等价改写里挪一位的东西 —— 而色阶错了不报错，
+// 只是"颜色越深机器越多"这条编码悄悄失效。所以把旧公式钉在这里。
+test('heatColor：档位边界固定（六档具名色，边界由 floor(ratio*5) 决定）', () => {
+  // 巨页拆分时把 `HEAT_LEVELS[i]` 改成逐档具名返回。改法看着等价，但"档位边界"正是
+  // 最容易在等价改写里挪一位的东西，而色阶错了不报错，只是"颜色越深机器越多"失效。
+  // 边界写死在这里：min..max 五等分，第 0 档给 0 台以外的下界留空。
+  const r = { min: 1, max: 11 }; // ratio = (qty-1)/10，五等分后每档跨 2 台
+  const tiers = [1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 5]; // qty = 1..11 应落的档位
+  tiers.forEach((tier, i) => {
+    const qty = i + 1;
+    const c = heatColor(qty, r);
+    assert.ok(c, `qty=${qty} 取到 undefined（色阶在渲染路径上，undefined 就是白屏）`);
+    assert.equal(c.bg, HEAT_LEGEND[tier - 1].bg, `qty=${qty} 应落 L${tier}`);
+  });
+  assert.equal(heatColor(0, r).bg, '#f5faff', '0 台必须是空档色');
+});
+
+test('heatColor：任何输入都不许返回 undefined（旧公式在 qty 落到 min 之外时会取下标 -19）', () => {
+  // 三个调用点都用"同一批库位自己算的 range"，所以现实中不会越界；
+  // 但越界的旧行为是返回 undefined，而调用处直接 `st.bg` —— 那是白屏，不是报错。
+  const cases = [[1, { min: 5, max: 6 }], [100, { min: 1, max: 2 }], [-3, { min: 0, max: 0 }], [7, { min: 7, max: 7 }]];
+  for (const [qty, range] of cases) {
+    const c = heatColor(qty, range);
+    assert.ok(c && typeof c.bg === 'string' && c.bg.startsWith('#'), `qty=${qty} range=${JSON.stringify(range)} 取到 ${JSON.stringify(c)}`);
+  }
+});
+
+test('heatRange：0 台不参与归一，否则一个空库位就把整批压到最浅', () => {
+  assert.deepEqual(heatRange([0, 3, 7]), { min: 3, max: 7 });
+  assert.deepEqual(heatRange([]), { min: 0, max: 0 });
+  assert.deepEqual(heatRange([0, 0]), { min: 0, max: 0 });
 });

@@ -26,7 +26,26 @@
   并且验证过这些断言会红（把接口真值 +1 → 套件退出码 1 并点名库位）。
   没有这张网时搬 1000 行属于裸奔——props 接错的表现只是"那一块数据空着"，流程断言照样全绿。
 - 验证：`tsc -p tsconfig.web.json` 0 错、ESLint 0 error、`npm run test:ui` 全绿（27 条）。
-- 剩下的两件：`web` 侧 `noUncheckedIndexedAccess` 与 `types.ts` 的 DTO 派生（下一步）。
+- 剩下的一件：`types.ts` 的 DTO 派生（`web/src/types.ts` 还是 16 个手写 interface，没有 `@shared` 导入）。
+
+### web 侧也开 `noUncheckedIndexedAccess`（26 处，其中两处不是类型噪音）
+
+服务端上一轮开过，抓到两条真 bug；这次轮到前端。改完 `tsc -p tsconfig.web.json` 0 错，
+`npm run check` 与 `npm run test:browser` 都绿。
+
+- **`PAGES` 与 `NAV` 是两份平行名单**：`PAGES: Record<string, ComponentType>` 配上
+  `PAGES[matched.key]` 拿到 `undefined`，界面表现是"菜单点得进去、内容区空白"，类型检查一声不响。
+  现在 `NAV` 用 `as const satisfies readonly NavItem[]`，导出 `NavKey` 字面量联合，
+  `PAGES: Record<NavKey, ComponentType>` —— 少登记一个页面直接编译不过。
+  （DESIGN.md 第 6 条"新增页面要同时改三处"里最容易漏的那一处，从此不用人记。）
+- **`heatColor` 原来真能返回 `undefined`**：`HEAT_LEVELS[1 + min(4, floor(ratio*5))]`，
+  当 `qty` 落在 `[min, max]` 之外（ratio 为负）时下标算到 -19。三个调用点都是"同一批库位自己算
+  range"，所以现实中撞不到；但调用处直接 `st.bg`，一旦哪天 range 和 tiles 不是同一批，
+  就是白屏而不是报错。改成逐档具名返回，并补 3 条单元测试钉住档位边界与"永不 undefined"
+  （变异测试：把 `step === 2` 那档改成 L3 → 报 `qty=3 应落 L2`；退回数组取下标 → 报越界 undefined）。
+- 其余 24 处按服务端同一条风格收：具名键字典 + 取值助手（`takeStatusMeta` 显式返回"可能没有"，
+  保留界面上的 `?? st.status` 兜底）、`queue[0] ?? null`、`locations[0]?.id`、
+  解构给默认值、`ResizeObserver` 回调判空、峰值改用不带初值的 `reduce` 取元素而不是下标。
 
 ### 巨页拆分（第二步：Locations，已交付）
 

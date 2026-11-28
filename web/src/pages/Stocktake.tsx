@@ -98,11 +98,21 @@ type ItemFilter = 'all' | 'missing' | 'extra' | 'scanned';
 
 /* ------------------------------------------------------------------ 常量 */
 
-const TAKE_STATUS: Record<string, { label: string; color: string }> = {
+type TakeStatusKey = 'DRAFT' | 'DONE' | 'CANCELLED';
+
+const TAKE_STATUS: Record<TakeStatusKey, { label: string; color: string }> = {
   DRAFT: { label: '进行中', color: 'processing' },
   DONE: { label: '已完成', color: 'success' },
   CANCELLED: { label: '已作废', color: 'default' },
 };
+
+/**
+ * 接口回来的状态是 string，可能不在字典里（后端加了新状态而前端没跟上），
+ * 所以这里显式返回"可能没有"，让渲染处保留 `?? st.status` 的兜底文案。
+ * 不写成 `Record<string, …>` 是因为那样连 `TAKE_STATUS.DRAFT` 这种具名取值也变成可能没有。
+ */
+const takeStatusMeta = (s: string): { label: string; color: string } | undefined =>
+  Object.hasOwn(TAKE_STATUS, s) ? TAKE_STATUS[s as TakeStatusKey] : undefined;
 
 const STATUS_OPTIONS = [
   { value: 'ALL', label: '全部状态' },
@@ -477,7 +487,7 @@ export default function Stocktake() {
                 dataIndex: 'status',
                 width: 100,
                 align: 'center',
-                render: (v: string) => <Tag color={TAKE_STATUS[v]?.color}>{TAKE_STATUS[v]?.label ?? v}</Tag>,
+                render: (v: string) => <Tag color={takeStatusMeta(v)?.color}>{takeStatusMeta(v)?.label ?? v}</Tag>,
               },
               {
                 title: '应盘',
@@ -589,7 +599,7 @@ export default function Stocktake() {
         title={
           <Flex align="center" gap={10} wrap>
             <span>{st ? `盘点 ${st.code}` : '盘点详情'}</span>
-            {st && <Tag color={TAKE_STATUS[st.status]?.color}>{TAKE_STATUS[st.status]?.label ?? st.status}</Tag>}
+            {st && <Tag color={takeStatusMeta(st.status)?.color}>{takeStatusMeta(st.status)?.label ?? st.status}</Tag>}
           </Flex>
         }
         open={!!detailId}

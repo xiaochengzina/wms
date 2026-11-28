@@ -103,7 +103,7 @@ export default function Locations() {
     if (locations.length === 0) {
       if (activeId !== undefined) setActiveId(undefined);
     } else if (!activeId || !locations.some((l) => l.id === activeId)) {
-      setActiveId(locations[0].id);
+      setActiveId(locations[0]?.id);
     }
   }, [locations, activeId]);
 

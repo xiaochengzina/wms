@@ -42,7 +42,8 @@ export function LabelPrintProvider({ children }: { children: ReactNode }) {
     if (items.length) setQueue(items);
   }, []);
 
-  const [current, rest] = useMemo(() => (queue.length ? [queue[0], queue.slice(1)] : [null, [] as LabelData[]]), [queue]);
+  // 队首就是当前要打的那张；空队列时取下标得到 undefined，归成 null 交给 PrintLabel
+  const { current, rest } = useMemo(() => ({ current: queue[0] ?? null, rest: queue.slice(1) }), [queue]);
 
   useEffect(() => {
     if (!current) return;

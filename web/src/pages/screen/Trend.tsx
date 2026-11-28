@@ -66,7 +66,10 @@ function TrendSpark({
   useEffect(() => {
     const el = boxRef.current;
     if (!el) return;
-    const ro = new ResizeObserver(([e]) => setBoxW(e.contentRect.width));
+    const ro = new ResizeObserver((entries) => {
+      const e = entries[0];
+      if (e) setBoxW(e.contentRect.width);
+    });
     ro.observe(el);
     return () => ro.disconnect();
   }, [n]);
@@ -87,7 +90,11 @@ function TrendSpark({
 
   const total = points.reduce((s, d) => s + d.qty, 0);
   const avg = (total / n).toFixed(1);
-  const peakIdx = points.reduce((best, d, i) => (d.qty > points[best].qty ? i : best), 0);
+  // 不带初值的 reduce：上面已经 `if (!n) return null`，数组非空时返回值一定是元素，
+  // 比"取下标再判空"少一个永远走不到的分支
+  const peak = points.reduce((best, d) => (d.qty > best.qty ? d : best));
+  /** hover 存的是下标，渲染时换成元素本身 */
+  const hovered = hover === null ? undefined : points[hover];
   /** 多数天为 0 时线会贴着基线走，容易被当成图没数据，页脚直接说明 */
   const zeroDays = points.filter((d) => d.qty === 0).length;
 
@@ -165,11 +172,11 @@ function TrendSpark({
       </svg>
 
       <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-        {hover === null
-          ? `日均 ${avg} 台 · 峰值 ${points[peakIdx].qty} 台（${dayLabel(points[peakIdx].day).label}）${
+        {hover === null || !hovered
+          ? `日均 ${avg} 台 · 峰值 ${peak.qty} 台（${dayLabel(peak.day).label}）${
               zeroDays > 0 ? ` · ${zeroDays} 天为 0` : ''
             }`
-          : `${dayLabel(points[hover].day).label}（${dayLabel(points[hover].day).md}）· ${points[hover].qty} 台 / ${points[hover].orders} 单`}
+          : `${dayLabel(hovered.day).label}（${dayLabel(hovered.day).md}）· ${hovered.qty} 台 / ${hovered.orders} 单`}
       </Typography.Text>
     </div>
   );

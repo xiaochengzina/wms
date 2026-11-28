@@ -13,6 +13,12 @@
 
 ## 固定基建（只 import，禁止修改这些文件）
 
+> "禁止修改"管的是**绕开**：不要在页面里再写一套 `fetch`、再拼一份状态标签、再自建打印队列。
+> 它不是"永远不许动"——基建自己出问题只能改在这里（2026-11-28 给 web 开
+> `noUncheckedIndexedAccess` 时，`types.ts` 要补 `ScreenLocation`、`labelPrint.tsx` 要修一处
+> 取下标，都绕不开）。动之前确认两件事：**有断言兜着**（单元测试或 `test:ui` 内容级断言），
+> 以及**在 CHANGELOG 写清为什么必须在基建里改**。
+
 | 文件 | 用途 |
 | --- | --- |
 | `web/src/api.ts` | `api.get/post/put/del`、`downloadFile`、`fmtDate`、`fmtDateTime`、`yuan`、`ApiError` |

@@ -3,7 +3,7 @@ import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-
 import { Button, Result } from 'antd';
 import { useAuth } from './auth';
 import ErrorBoundary from './components/ErrorBoundary';
-import AppShell, { NAV } from './ui/AppShell';
+import AppShell, { NAV, type NavKey } from './ui/AppShell';
 import Login from './pages/Login';
 import Screen from './pages/Screen';
 import Inbound from './pages/Inbound';
@@ -35,7 +35,7 @@ function RequirePerm({ perm, children }: { perm: Permission; children: React.Rea
   return <>{children}</>;
 }
 
-const PAGES: Record<string, React.ComponentType> = {
+const PAGES: Record<NavKey, React.ComponentType> = {
   '/screen': Screen,
   '/inbound': Inbound,
   '/outbound': Outbound,

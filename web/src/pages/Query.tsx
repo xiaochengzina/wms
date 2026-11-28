@@ -34,7 +34,7 @@ export default function Query() {
     let ram = mem;
     let disk: string | undefined;
     if (mem.includes('+')) {
-      const [a, b] = mem.split('+');
+      const [a = '', b = ''] = mem.split('+');
       ram = a.trim();
       disk = b.trim();
     }

@@ -10,7 +10,14 @@
       要等到运行时才炸出 `process is not defined`。
       分开之后浏览器侧只拿到 DOM 与 Vite 的注入类型。
     */
-    "types": ["vite/client"]
+    "types": ["vite/client"],
+    /*
+      与服务端同一档：`arr[i]` 的类型是 `T | undefined`。
+      服务端开它抓到过 42 处，其中两处是真 bug（`issues[0]` 把用户打错字变成 500、
+      余额 delta 里 null 仓库被写成字符串 "null"）。前端同形状的坑一直存在，只是没人查：
+      `rows[0].sn`、`list[0]?.id` 少一个问号在 strict 下照样绿，运行时才 undefined。
+    */
+    "noUncheckedIndexedAccess": true
   },
   "include": ["web/src"]
 }
