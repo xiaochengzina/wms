@@ -25,6 +25,13 @@
 要加跨页同一件*行为*时该抽的是管道（`useListParams`，现在 8 页里有 3 种形状），不是 JSX；
 新增列表页照抄某页导致相同率涨过 70% 时，量它的脚本能当场抓到。
 
+新增一条机械校验：文档里"queryKey 约定 N 项"这种手抄数字，现在由跑出来的一方提供 ——
+`test:querykey` 把自己的项数合并写进 `.artifacts/assert-count.json`，`test:docs` 比对
+README/AGENTS/工程门禁/审查标准里的写法。起因是我在 AGENTS 里找到"5 项"而实测是 6 项 ——
+同一个文件那一行里的耗时数字也全是旧的。变异测试：把 AGENTS 改成"9 项"→ `test:docs` 红并指名文件；
+改回 → 绿。做这件事的过程中我自己写错两次：往 `.mjs` 里放了 TypeScript 标注（这个仓的门禁正好管这个），
+以及一个不存在的 `break out` 标签 —— 都被 `node --check` 当场拦下。
+
 实测耗时四处已改（旧数全是手抄且都漂了）：`test:ui` 100 秒、`test:mobile` 50 秒、
 `test:browser` 201 秒、`npm run check` 49 秒、`test:docs` 1 秒 —— README / AGENTS / 工程门禁三处
 写的"约 59~60 秒""约 2 分半""文档漂移约 75 秒"全部按实测替换并标日期。

@@ -122,6 +122,18 @@ check('stockKey 覆盖的视图数与目录一致', used.size === STOCK_VIEWS.le
   );
 }
 
+// 项数由跑出来的一方提供：写进同一个 .artifacts/assert-count.json（合并，别覆盖 test:api 的数），
+// 这样文档里"queryKey 约定 N 项"这种手抄数字由 test:docs 比对，不再靠人记得改。
+try {
+  const statPath = path.join(process.cwd(), '.artifacts', 'assert-count.json');
+  let cur = {};
+  if (fs.existsSync(statPath)) cur = JSON.parse(fs.readFileSync(statPath, 'utf8'));
+  fs.mkdirSync(path.dirname(statPath), { recursive: true });
+  fs.writeFileSync(statPath, JSON.stringify({ ...cur, querykey: pass }, null, 2));
+} catch {
+  /* 写不进去不影响本条检查的结论 */
+}
+
 console.log(`queryKey 约定自检：通过 ${pass} 项，失败 ${failures.length} 项`);
 for (const line of [...bare, ...unknown].slice(0, 8)) console.log(`  - ${line}`);
 if (failures.length) {

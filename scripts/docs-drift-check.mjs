@@ -212,6 +212,36 @@ let failed = false;
   } else {
     console.log('  （没找到 .artifacts/assert-count.json —— 跳过断言数比对；跑过 npm run test:api 就有了）');
   }
+
+
+// 同一套办法管住第二个手抄数字：文档里"queryKey 约定 N 项"
+{
+  const statFile = path.join(ROOT, '.artifacts', 'assert-count.json');
+  let qk = 0;
+  try {
+    qk = Number(JSON.parse(read(path.join('.artifacts', 'assert-count.json'))).querykey) || 0;
+  } catch {
+    qk = 0;
+  }
+  if (qk > 0) {
+    const stale = [];
+    for (const f of ['README.md', 'AGENTS.md', 'docs/工程门禁.md', 'docs/审查标准.md']) {
+      if (!fs.existsSync(path.join(ROOT, f))) continue;
+      for (const m of read(f).matchAll(/queryKey 约定.{0,12}?(\d+) 项/g)) {
+        if (Number(m[1]) !== qk) stale.push(`${f}：写着 ${m[1]} 项`);
+      }
+    }
+    if (stale.length) {
+      failed = true;
+      console.log(`
+✗ 文档里抄写的 queryKey 约定项数与运行结果不符（本次实测 ${qk} 项）：`);
+      for (const s of stale) console.log(`    - ${s}`);
+      console.log('  要么改文档，要么把正文里这个死数字删掉。');
+    } else {
+      console.log(`  ✓ 文档里的"queryKey 约定 N 项"与运行结果一致（${qk}）`);
+    }
+  }
+}
 }
 
 // ---------------------------------------------------------- 0. 文档里的端点数必须对得上
