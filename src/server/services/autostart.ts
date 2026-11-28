@@ -169,7 +169,8 @@ function shortError(text: string): string {
 async function readRunKey(): Promise<KeyRead> {
   const fake = fakeDir();
   if (fake) {
-    let raw = '';
+    // 不给初值：读不出来那一条路直接 return，"空字符串"那种中间状态既到不了后面也不该被当成值
+    let raw: string;
     try {
       raw = fs.readFileSync(path.join(fake, FAKE_KEY_FILE), 'utf8').trim();
     } catch {
@@ -244,7 +245,7 @@ async function observe(): Promise<{ observed: AutostartObserved; readError: stri
   let batLauncher: string | null = null;
   let batTargetExists = false;
   if (bat) {
-    let content = '';
+    let content: string;
     try {
       content = fs.readFileSync(bat.file, 'utf8');
     } catch {
