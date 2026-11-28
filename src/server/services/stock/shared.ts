@@ -1,0 +1,115 @@
+/**
+ * 库存引擎的公共层：事务配置、记账时间口径、状态文案、SN 文本解析、余额增减。
+ * 只放被多片共用的东西；业务片各自开 writeTx，事务边界不在这一层。
+ * docStatusMap / validLedgerRows 放这里而不是放进"入库撤销"那片，是因为出库撤销的调拨分支也用它。
+ * bumpBalance 的口径（带符号增量、余额键 = 商品×仓库）必须和 ./verify.ts 的对账判据一致 —— 两边都要改。
+ */
+
+import { SERIAL_STATUS } from '../../../shared/constants.ts';
+
+/** 交互式事务配置：序列号逐件处理可能较慢，放宽超时 */
+export const TX_OPTIONS = { timeout: 30_000, maxWait: 15_000 };
+
+export interface OpCtx {
+  userId: string;
+  username: string;
+}
+
+export const statusLabel = (s: string) => SERIAL_STATUS[s]?.label ?? s;
+export const orderStatusLabel = (s: string) =>
+  s === 'DRAFT' ? '草稿' : s === 'CONFIRMED' ? '已确认' : s === 'CANCELLED' ? '已作废' : s;
+
+/**
+ * 决定这笔业务记在哪个时间点，并把它存进单据的 `bookedAt`。
+ *
+ * 两套时间口径，用途不同，看报表时先分清：
+ *   - 单据 bizDate：业务上属于哪天 —— 历史记录、对账、导出都按它筛（这是给人对账的口径）。
+ *   - 流水 occurredAt / 单据 bookedAt：这笔账"记"在什么时候 —— 当天作业记真实时间
+ *     （能看到"刚才几点动的"），补录记业务日期（几个月前的采购不会全挤在今天）。
+ *
+ * 原来这里是 `gap > 36 小时 ? bizDate : now`。36 小时那个魔法数站不住：
+ * `bizDate` 是当天 00:00，所以"昨天的单"离现在的间隔在 24–48 小时之间浮动 ——
+ * 同一张昨天的补录单，早上确认记在今天、晚上确认记在昨天，
+ * 记账时间取决于操作员几点上班。本系统这两个撤销时间 bug 都出在它身上。
+ * 现在按**日历天**判定（不是今天就记在业务日期上），并且把算出来的值存进 `bookedAt`，
+ * 撤销时直接复用，不再重算。
+ */
+export function bookingTimeOf(bizDate: Date, now = new Date()): Date {
+  const sameDay =
+    bizDate.getFullYear() === now.getFullYear() &&
+    bizDate.getMonth() === now.getMonth() &&
+    bizDate.getDate() === now.getDate();
+  return sameDay ? now : bizDate;
+}
+
+/**
+ * 解析序列号文本：支持换行、逗号、空格、分号、制表符混合分隔（扫码枪逐行扫入或粘贴 Excel 列）。
+ * 统一转大写并去重，避免同一台机器因大小写差异产生两条档案。
+ */
+export function parseSnList(input: unknown): string[] {
+  if (!input) return [];
+  let arr: unknown[] = [];
+  if (Array.isArray(input)) {
+    arr = input;
+  } else if (typeof input === 'string') {
+    const trimmed = input.trim();
+    if (!trimmed) return [];
+    // 兼容 JSON 数组字符串
+    if (trimmed.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (Array.isArray(parsed)) arr = parsed;
+      } catch {
+        /* 当作普通文本处理 */
+      }
+    }
+    if (arr.length === 0) {
+      arr = trimmed.split(/[\s,;，；、\t]+/);
+    }
+  }
+
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of arr) {
+    const sn = String(raw ?? '').trim().toUpperCase();
+    if (!sn) continue;
+    if (seen.has(sn)) continue;
+    seen.add(sn);
+    out.push(sn);
+  }
+  return out;
+}
+
+/** 调整库存余额（在事务内调用；数量为有符号增量） */
+export async function bumpBalance(
+  tx: any,
+  productId: string,
+  warehouseId: string,
+  delta: number,
+): Promise<void> {
+  if (delta === 0) return;
+  await tx.stockBalance.upsert({
+    where: { productId_warehouseId: { productId, warehouseId } },
+    create: { productId, warehouseId, qty: delta },
+    update: { qty: { increment: delta } },
+  });
+}
+
+/** 查一批单据号各自的当前状态（流水 bizNo → 单据 status） */
+export async function docStatusMap(tx: any, orderNos: unknown[]): Promise<Map<string, string>> {
+  const nos = [...new Set(orderNos.filter(Boolean) as string[])];
+  const map = new Map<string, string>();
+  if (!nos.length) return map;
+  const [ins, outs] = await Promise.all([
+    tx.inboundOrder.findMany({ where: { orderNo: { in: nos } }, select: { orderNo: true, status: true } }),
+    tx.outboundOrder.findMany({ where: { orderNo: { in: nos } }, select: { orderNo: true, status: true } }),
+  ]);
+  for (const o of [...ins, ...outs]) map.set(o.orderNo, o.status);
+  return map;
+}
+
+/** 流水行去噪：去掉挂在本单和已作废单据上的行，剩下的才是"真实续接的历史" */
+export async function validLedgerRows(tx: any, rows: any[], excludeOrderNo: string) {
+  const statuses = await docStatusMap(tx, rows.map((r) => r.bizNo));
+  return rows.filter((r) => r.bizNo !== excludeOrderNo && statuses.get(r.bizNo) !== 'CANCELLED');
+}

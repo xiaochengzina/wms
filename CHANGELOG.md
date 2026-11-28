@@ -15,6 +15,39 @@
 过程记录（按批次、含每一次实测与踩坑）在 [docs/审查发现.md](docs/审查发现.md) 的附录里，
 本文只留按主题压缩的结果。
 
+### 巨页拆分（第五步：库存引擎，服务端第一次动刀）
+
+`src/server/services/stock.ts` 1050 行 → 六片 + 一个 18 行的 re-export 入口。
+`SIZE_BASELINE` 里那一行**删掉了**（棘轮名单从 14 个降到 13 个），
+六片最大 199 行，全在 400 软上限以下。
+
+- 切片按业务动作：`stock/shared.ts`(114) / `inbound.ts`(199) / `inbound-cancel.ts`(198) /
+  `outbound.ts`(183) / `outbound-cancel.ts`(194) / `verify.ts`(195)。
+  **调用方一行没动** —— `routes/inbound|loans|outbound|stocktakes|stock` 与
+  `services/maintenance.ts` 仍然 `import ... from '../services/stock.ts'`。
+- 敢拆服务端的依据：每个导出函数自己开 `writeTx`，片与片之间不共享事务边界。
+  真正的约束是另一个 —— `confirmInboundOrder` / `cancelInboundOrder` / `confirmOutboundOrder`
+  的第三个参数 `executor` 把确认嵌进调用方事务（粘贴入库单、待还归还单走的就是它），签名不能收窄。
+- 两处和上一轮写的接缝分析不一致，是这次读代码才发现的（已在 `docs/审查发现.md` 更正）：
+  `docStatusMap` / `validLedgerRows` 原本计划放进"入库撤销"那片，但出库撤销的调拨分支也读它们
+  （`stock/outbound-cancel.ts:74`），照原计划搬就会让一片去 import 另一片的私有助手；
+  `cancelOutboundOrder` 又是四入口里唯一不接受 `executor` 的。
+- 纯搬运的机械证明（不手抄）：脚本按行范围切片 + 逐行守恒校验 —— 原文件 15–1050 的 **936 行
+  非空代码**，除三段 `// =====` 横幅外每一行都逐字出现在新文件里，未落地 **0** 行；
+  代码上的唯一改动是给 7 个跨片共用的声明加 `export` 前缀。
+- **另有两行注释必须改，因为切片让它们指代错了**：`inbound-cancel.ts` 里"（同本文件调拨两腿的理由）"
+  指的调拨两腿在 `outbound.ts`，`outbound-cancel.ts` 里"这一段的守卫文本与入库撤销完全相同"
+  现在跨了文件。这类"搬到新文件就静默失效的自指注释"，`grep 本文件|这一段|见上面` 是唯一能机械找出来
+  的办法 —— 编译器不会管注释。
+- `bumpBalance` 与 `verify.ts` 的六条哨兵必须同口径，切分让这条耦合跨了两个文件，
+  所以两边顶部都写了这句话，并且**没有**顺手重构 `bumpBalance`。
+- 验证：`npm run check` 与 `npm run test:browser` 均退出码 0。这一层的行为网本来就是
+  完整性模糊测试（随机操作序列，八条不变量 A~H 全成立，含"全部撤销后对账仍然一致"）、
+  接口回归 332 项全过、并发自检（6 会话 × 4 轮 = 72 次请求，5xx 0 次、p95 52ms、前后对账平）——
+  只看 tsc 不够，因为库存口径错了类型照样对。界面那 53 条也顺带证明调用方没被搬坏。
+  另补一次棘轮的变异测试（这次是"新建文件"那条分支第一次真被用上）：
+  在 `services/stock/` 放一个 406 行的文件 → `test:conventions` 红并点名它，删掉 → 绿。
+
 ### 巨页拆分（第一步，已交付）
 
 - **`Screen.tsx` 1021 → 806 行**：把「近 7 日出入库趋势」整块（`niceCeil` / `dayLabel` /
