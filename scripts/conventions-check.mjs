@@ -234,10 +234,13 @@ const SIZE_SOFT = 400;
 // 拆完就把那一行删掉，别留着当"已处理"的假凭证（2026-11-28 删了两行：
 // services/stock.ts 1051 按业务动作切进 services/stock/ 六片，最大 199 行；
 // routes/stock.ts 807 按端点切进 routes/stock/ 五片，最大 331 行，注册语句仍留在原文件）。
+// 2026-11-28 又降一刀：Settings.tsx 799→632 —— 「系统状态」那块（三个只读端点的表 + 对账标签）
+// 切进 web/src/components/SystemStatusCard.tsx（182 行）。切法仍是"按可见块"，
+// 这块的边界特别干净：它只读、不写、不碰表单。
 const SIZE_BASELINE = {
   'web/src/pages/Inbound.tsx': 576,
   'web/src/pages/Screen.tsx': 683,
-  'web/src/pages/Settings.tsx': 799,
+  'web/src/pages/Settings.tsx': 632,
   'web/src/pages/Stocktake.tsx': 775,
   'web/src/pages/Loans.tsx': 692,
   'web/src/pages/Outbound.tsx': 592,

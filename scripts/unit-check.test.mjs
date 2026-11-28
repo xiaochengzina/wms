@@ -535,3 +535,189 @@ test('薄包文件集合：不带 data / runtime / node_modules，但带 .prisma
   }
 });
 
+// ---------------------------------------------------------------- 开机自启的判断口径
+// 这一组测的是"两个落点怎么收敛成一处"，以及"启动项存在但已失效"这类在真机上不好复现的现场。
+// 真实注册表那一段只能靠命令构造（下面最后三条）+ 本机手工往返（见 CHANGELOG），
+// 因为让自检去弹 UAC 就等于把门禁变成"此刻有没有人在点是"。
+import {
+  MANAGED_BAT_NAMES,
+  batOwnedByThisInstall,
+  decideAutostartAtBoot,
+  decideAutostartToggle,
+  elevateArgs,
+  parseBatLauncher,
+  psQuote,
+  psReadKeyScript,
+  psWriteKeyScript,
+  quoteLauncher,
+  runKeyDisplayPath,
+  runKeyPsPath,
+  unquoteLauncher,
+  underDir,
+} from '../src/shared/autostart.ts';
+import { decodeRegValue, psArgv } from '../src/server/services/autostart.ts';
+
+const LAUNCHER = 'D:\\WMS\\WMS-Tray.exe';
+/** 现场默认值：什么都没开。逐个覆盖想要的部分，读起来才像"这台机器现在是什么样" */
+const obs = (over = {}) => ({
+  runKey: null,
+  batPresent: false,
+  batLauncher: null,
+  legacyDup: false,
+  runKeyTargetExists: false,
+  batTargetExists: false,
+  launcher: LAUNCHER,
+  ...over,
+});
+const KEY_OK = { runKey: LAUNCHER, runKeyTargetExists: true };
+const BAT_OK = { batPresent: true, batLauncher: LAUNCHER, batTargetExists: true };
+
+test('开机自启：注册表已生效时，开机自愈只清旧脚本、绝不试图写注册表', () => {
+  const d = decideAutostartAtBoot(obs({ ...KEY_OK, ...BAT_OK }));
+  assert.equal(d.mechanism, 'runkey');
+  assert.equal(d.enabled, true);
+  assert.equal(d.writeKey, null, '写 HKLM 要管理员授权 —— 放在开机路径上等于每次开机赌一次 UAC 弹窗');
+  assert.ok(d.deleteBat, '两份自启会在登录时把托盘拉起两次，第二个撞端口后弹"已经在运行了"');
+});
+
+test('开机自启：只有注册表启动项且指向的文件在（装好之后的正常状态）→ 已开启', () => {
+  // 这一格是矩阵里最常出现的一格，第一版实现把它漏在兜底分支里，
+  // 现象就是"自启明明开着，界面说未开启"—— 由 CLI 在本机真跑一次才暴露（见 CHANGELOG）。
+  const d = decideAutostartAtBoot(obs({ ...KEY_OK }));
+  assert.equal(d.enabled, true);
+  assert.equal(d.mechanism, 'runkey');
+  assert.equal(d.stale, false);
+  assert.equal(d.writeKey, null);
+  assert.equal(d.deleteBat, null);
+});
+
+test('开机自启：只剩旧启动脚本且它还有效 → 照实报"旧的登录脚本方式"，不算失效也不静默改写', () => {
+  const d = decideAutostartAtBoot(obs({ ...BAT_OK }));
+  assert.equal(d.mechanism, 'startup-bat');
+  assert.equal(d.enabled, true);
+  assert.equal(d.stale, false);
+  assert.equal(d.deleteBat, null, '它还在起作用，删了就是把唯一一个能用的自启砍掉');
+});
+
+test('开机自启：新旧两个脚本文件同时在 → 只清多余那份旧名，留下的那份照旧生效', () => {
+  // 这是旧实现里唯一还在起作用的一条自愈（"已清理重复的旧启动项"），不能因为换成注册表就丢掉：
+  // 两份都会在登录时被执行，同一个会话里第二个托盘只会弹一句"已经在运行了"。
+  const d = decideAutostartAtBoot(obs({ ...BAT_OK, legacyDup: true }));
+  assert.equal(d.deleteLegacyDup, true);
+  assert.equal(d.deleteBat, null, '生效的那一份不是重复品，不能顺手删掉');
+  assert.equal(d.enabled, true);
+  // 而"键已接管"那一格里 deleteBat 已经会把两个名字一起清，重复品跟着一起走
+  const both = decideAutostartAtBoot(obs({ ...KEY_OK, ...BAT_OK, legacyDup: true }));
+  assert.ok(both.deleteBat);
+  assert.equal(both.deleteLegacyDup, true);
+  // 指向别处副本的脚本不是我们的，但它旁边那份旧名仍然是重复品 —— 清旧名，不动那一份
+  const foreign = decideAutostartAtBoot(obs({
+    ...KEY_OK,
+    batPresent: true,
+    batLauncher: 'D:\\WMS-试用\\WMS-Tray.exe',
+    batTargetExists: true,
+    legacyDup: true,
+  }));
+  assert.equal(foreign.deleteBat, null);
+  assert.equal(foreign.deleteLegacyDup, true);
+});
+
+test('开机自启：旧脚本引用的启动器已经不存在 → 判成没开，并把脚本清掉', () => {
+  const d = decideAutostartAtBoot(obs({ batPresent: true, batLauncher: 'D:\\Old\\WMS-Tray.exe', batTargetExists: false }));
+  assert.equal(d.enabled, false, '脚本在但跑不起来，报"已开启"就是界面在骗人');
+  assert.ok(d.deleteBat);
+});
+
+test('开机自启：注册表指向的文件没了、但旧脚本还能用 → 报失效并保留脚本', () => {
+  const d = decideAutostartAtBoot(obs({ runKey: 'D:\\WMS\\WMS-Tray.exe', runKeyTargetExists: false, ...BAT_OK }));
+  assert.equal(d.stale, true);
+  assert.equal(d.mechanism, 'startup-bat');
+  assert.equal(d.enabled, true, '现在真正起作用的是脚本；把它删掉就变成"两个都不启动"');
+  assert.equal(d.deleteBat, null);
+  assert.match(d.note, /install-autostart\.ps1|Setup/);
+});
+
+test('开机自启：注册表指向的文件没了且没有脚本 → 未开启，而不是绿色"已开启"', () => {
+  const d = decideAutostartAtBoot(obs({ runKey: LAUNCHER, runKeyTargetExists: false }));
+  assert.equal(d.enabled, false);
+  assert.equal(d.stale, true);
+  assert.equal(d.mechanism, 'runkey');
+});
+
+test('开机自启：开一次自启 → 写注册表 + 清掉归本系统管的旧脚本', () => {
+  const d = decideAutostartToggle(obs({ ...BAT_OK }), true);
+  assert.equal(d.writeKey, 'add');
+  assert.ok(d.deleteBat);
+  assert.equal(d.mechanism, 'runkey');
+});
+
+test('开机自启：关一次自启 → 连旧版本那个文件名一起清（关不掉的自启比开不了更糟）', () => {
+  assert.deepEqual([...MANAGED_BAT_NAMES], ['WMS-Tray.bat', 'WMS-Laptop.bat']);
+  const d = decideAutostartToggle(obs({ batPresent: true, batLauncher: LAUNCHER, batTargetExists: true }), false);
+  assert.equal(d.writeKey, 'remove');
+  assert.ok(d.deleteBat);
+  assert.equal(d.enabled, false);
+});
+
+test('开机自启：脚本指向别处的副本时不抢 —— 一台机器上试跑第二个安装是常见动作', () => {
+  const foreign = obs({ ...KEY_OK, batPresent: true, batLauncher: 'D:\\WMS-试用\\WMS-Tray.exe', batTargetExists: true });
+  assert.equal(batOwnedByThisInstall(foreign), false);
+  assert.equal(decideAutostartAtBoot(foreign).deleteBat, null);
+  const d = decideAutostartToggle(obs({ batPresent: true, batLauncher: 'D:\\WMS-试用\\WMS-Tray.exe', batTargetExists: true }), false);
+  assert.equal(d.enabled, true, '那份自启还在，界面不能报"已关闭"');
+  assert.match(d.note, /不属于这套安装/);
+});
+
+test('开机自启：脚本内容认不出路径时不装懂（既不删也不说它是坏的）', () => {
+  const o = obs({ batPresent: true, batLauncher: null });
+  assert.equal(batOwnedByThisInstall(o), false);
+  assert.equal(decideAutostartAtBoot(o).deleteBat, null);
+  assert.equal(parseBatLauncher('@echo off\r\nstart "" "D:\\WMS\\WMS-Tray.exe"\r\n'), 'D:\\WMS\\WMS-Tray.exe');
+  assert.equal(parseBatLauncher('@echo off\r\npowershell -c "exit"'), null);
+});
+
+test('开机自启：Run 键的值必须带引号，且能原样读回来', () => {
+  const spaced = 'D:\\Program Files\\WMS\\WMS-Tray.exe';
+  assert.equal(quoteLauncher(spaced), `"${spaced}"`);
+  assert.equal(unquoteLauncher(quoteLauncher(spaced)), spaced);
+  assert.equal(unquoteLauncher(spaced), spaced, '老数据里可能没有引号，不能因此判成"指向另一个文件"');
+  assert.equal(underDir('D:\\WMS\\sub\\x.exe', 'D:\\wms'), true, 'Windows 路径不分大小写');
+  assert.equal(underDir('D:\\WMS2\\x.exe', 'D:\\WMS'), false, '前缀像但不是同一个目录 —— 判错就会误删别的副本');
+});
+
+test('开机自启：注册表定位串只有一份来源（两种写法必须指同一个键）', () => {
+  const regForm = 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run';
+  assert.equal(runKeyDisplayPath(), `${regForm}\\WMS-Tray`);
+  // 提供器写法只多一个冒号：HKLM:\SOFTWARE\… —— 由 reg 写法推导，所以不存在"改一处忘另一处"
+  assert.equal(runKeyPsPath().replace(':\\', '\\'), regForm, '两种写法不是同一个键，就是"读的是另一个地方的启动项"');
+});
+
+test('开机自启：PowerShell 引号规则写错，含空格/单引号的安装目录就会拆成两个参数', () => {
+  assert.equal(psQuote("D:\\O'Brien\\WMS"), "'D:\\O''Brien\\WMS'");
+  const script = psWriteKeyScript(quoteLauncher("D:\\Program Files\\WMS\\WMS-Tray.exe"));
+  assert.match(script, /-Value '"D:\\Program Files\\WMS\\WMS-Tray\.exe"'/);
+  assert.match(script, /-LiteralPath 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run'/);
+});
+
+test('开机自启：提权参数全程走 base64，正文不进 argv（中文路径与引号都不会被代码页拆错）', () => {
+  const inner = psArgv(psWriteKeyScript(quoteLauncher('D:\\中文目录\\WMS-Tray.exe')));
+  assert.equal(inner[0], '-NoProfile');
+  assert.equal(inner[inner.length - 2], '-EncodedCommand');
+  assert.match(inner[inner.length - 1], /^[A-Za-z0-9+/=]+$/, '提权那条路上脚本正文必须是纯 ASCII 的 base64');
+  assert.equal(Buffer.from(inner[inner.length - 1], 'base64').toString('utf16le'), psWriteKeyScript(quoteLauncher('D:\\中文目录\\WMS-Tray.exe')));
+  const outer = elevateArgs(inner);
+  assert.match(outer[outer.length - 1], /-Verb RunAs/);
+  assert.ok(outer[outer.length - 1].includes(`'${inner[inner.length - 1]}'`));
+});
+
+test('开机自启：读回来的值按 base64 解码 —— 换成直接打印的话，中文安装目录会被判成"启动项失效"', () => {
+  // PowerShell 往管道写东西用的是控制台代码页（中文系统 cp936），Node 按 UTF-8 解就是乱码；
+  // 乱码 → existsSync 假 → stale=true，而界面只会说"指向的文件不在了"，谁也想不到是编码。
+  assert.match(psReadKeyScript(), /ToBase64String/);
+  const cn = 'D:\\仓库系统\\WMS-Tray.exe';
+  const stdout = Buffer.from(quoteLauncher(cn), 'utf8').toString('base64') + '\r\n';
+  assert.equal(decodeRegValue(stdout), cn);
+  assert.equal(decodeRegValue('ABSENT\r\n'), null);
+  assert.equal(decodeRegValue('无法将术语识别为 cmdlet'), null, '报错文本不能当路径用');
+});
+

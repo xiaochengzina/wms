@@ -1,17 +1,34 @@
-﻿# 设置开机自启：调用服务自己的实现（src/server/services/autostart.ts），不在这里重复写一遍。
+﻿# 设置开机自启：把启动项写进 HKLM\...\Run\WMS-Tray，并清掉旧的启动脚本。
 #
-# 以前这个脚本自己往「启动」文件夹写 WMS-Laptop.bat，而服务和托盘用的是 WMS-Tray.bat：
+# 判断口径只有 src/shared/autostart.ts 一份，这个脚本只是它的命令行入口之一
+# （托盘、网页、Setup.exe 都调同一份实现）。
+# 以前这里自己往「启动」文件夹写 WMS-Laptop.bat，而服务和托盘用的是 WMS-Tray.bat：
 # 两边各写各的文件名，结果 uninstall 找不到文件、报"无需操作"，自启却还生效。
-# 现在只有一条实现路径 —— 文件名、内容、旧名迁移都由 autostart.ts 负责。
 #
-# 不需要管理员权限。用法：右键「使用 PowerShell 运行」
+# 不需要"以管理员身份运行"：写 HKLM 需要授权时，实现会弹一次 UAC 让你点「是」，
+# 并以"再读一次注册表"确认结果，不看错误文本（错误文本是本地化的）。
+# 用法：右键「使用 PowerShell 运行」
 
 $ErrorActionPreference = 'Stop'
+# 子进程（node）输出的是 UTF-8，PowerShell 5.1 默认按控制台代码页解，中文会变成乱码
+try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
 $root = Split-Path -Parent $PSScriptRoot
 Push-Location $root
 try {
-  node -e "import('./src/server/services/autostart.ts').then(async (m) => { const s = await m.setAutostart(true); console.log('已设置开机自动启动'); console.log('  启动项：' + s.path); console.log('  ' + s.detail); }).catch((e) => { console.error('设置失败：' + (e && e.message ? e.message : e)); process.exit(1); });"
-  if ($LASTEXITCODE -ne 0) { throw "设置开机自启失败（exit $LASTEXITCODE）" }
+  $nodeExe = Join-Path $root 'runtime\node.exe'
+  if (-not (Test-Path $nodeExe)) { $nodeExe = 'node.exe' }
+  $json = & $nodeExe (Join-Path $root 'scripts\autostart-cli.mjs') on | Out-String
+  if ($LASTEXITCODE -ne 0) { throw "设置开机自启失败：$json" }
+  $r = $json | ConvertFrom-Json
+  if ($r.ok) {
+    Write-Host '已设置开机自动启动'
+    Write-Host ('  启动项：' + $r.path)
+    Write-Host ('  指向：' + $r.target)
+    Write-Host ('  ' + $r.detail)
+  } else {
+    throw ('设置失败：' + $r.error)
+  }
 } finally {
   Pop-Location
 }
+

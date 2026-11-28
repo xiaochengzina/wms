@@ -1800,12 +1800,30 @@ async function main() {
 
   const autoStatus = await call('/system/autostart');
   check('开机自启状态可读', autoStatus.status === 200 && typeof autoStatus.data?.supported === 'boolean', String(autoStatus.status));
+  check(
+    '自启状态说得出落点与失效',
+    ['runkey', 'startup-bat', null].includes(autoStatus.data?.mechanism) && typeof autoStatus.data?.stale === 'boolean',
+    JSON.stringify(autoStatus.data),
+  );
 
-  if (autoStatus.data?.supported) {
+  if (autoStatus.data?.supported && !inst.external) {
+    // 临时实例的自启落点由 WMS_AUTOSTART_FAKE 指进临时目录（见 scripts/lib/instance.mjs），
+    // 所以这里能真复核"落盘没有"，而不是只信接口自己的回话。
+    const keyFile = path.join(inst.autostartFake, 'runkey.txt');
     const on = await call('/system/autostart', 'POST', { enable: true });
-    check('可开启开机自启', on.data?.enabled === true, JSON.stringify(on.data));
+    check('可开启开机自启（落点是注册表 Run 项）', on.data?.enabled === true && on.data?.mechanism === 'runkey', JSON.stringify(on.data));
+    const written = fs.existsSync(keyFile) ? fs.readFileSync(keyFile, 'utf8').trim() : '';
+    check(
+      '开启后启动项真的写了盘，且值带引号（安装目录含空格时不带引号会被当成"程序 + 参数"）',
+      written === `"${on.data?.target}"` && (on.data?.target ?? '').length > 0,
+      written || '（临时目录里没有 runkey.txt）',
+    );
+    check('启动项定位串是可复制的注册表路径', /^HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run\\WMS-Tray$/.test(on.data?.path ?? ''), on.data?.path);
     const off = await call('/system/autostart', 'POST', { enable: false });
-    check('可关闭开机自启', off.data?.enabled === false, JSON.stringify(off.data));
+    check('可关闭开机自启', off.data?.enabled === false && off.data?.mechanism === null, JSON.stringify(off.data));
+    check('关闭后启动项真的没了', !fs.existsSync(keyFile), 'runkey.txt 还在');
+  } else if (autoStatus.data?.supported) {
+    console.log('  （外部实例：跳过写启动项那几条 —— 真实 HKLM 要管理员授权，不该由自检弹窗口给人点）');
   }
 
   // 恢复成默认的保留份数，别把演示环境改乱

@@ -147,3 +147,12 @@ export const fmtDateTime = (v?: string | null) => {
 
 export const yuan = (cents?: number | null) =>
   `¥${((cents ?? 0) / 100).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+/**
+ * 查询失败的统一兜底：弹一句人话，并把错误继续抛给 react-query（让它保持 isError，
+ * 界面才会显示"读不到 + 重试"而不是空列表 —— 把"读不到"显示成空是本轮修过的第二类假绿）。
+ */
+export const showError = (notify: (content: string) => void) => (err: unknown) => {
+  notify((err as ApiError).message);
+  throw err;
+};

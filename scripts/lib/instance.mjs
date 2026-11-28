@@ -134,6 +134,10 @@ export async function startTempInstance({
     // 自愈会真走一遍后台启动（launch-hidden），日志也得留在临时目录里，
     // 否则正式那份 logs/server.log 会混进自检的输出
     WMS_LOG_FILE: path.join(tmpDir, 'server.log'),
+    // 开机自启的落点换成临时目录里的一个文件（见 src/server/services/autostart.ts 里那段说明）。
+    // 不设这个的话，接口回归里"开一次、关一次"那两条断言会去弹**开发者机器的 UAC 窗口** ——
+    // 一条门禁要等人点"是"才算跑过，它得到的就不是"代码对不对"了。
+    WMS_AUTOSTART_FAKE: path.join(tmpDir, 'autostart'),
     PORT: String(port),
     HTTPS: https ? '1' : '0',
     ...(httpsPort ? { HTTPS_PORT: String(httpsPort) } : {}),
@@ -294,6 +298,8 @@ export async function startTempInstance({
     // 这个转换散在几个脚本里各写一遍过，收在这儿一份
     dbUrl: `file:${dbFile.replace(/\\/g, '/')}`,
     tmpDir,
+    // 自检要拿它复核"启动项真的落了盘"，而不是只信接口自己的回话
+    autostartFake: path.join(tmpDir, 'autostart'),
     webDist: WEB_DIST,
     // 暴露出去是为了让模糊测试能监听"服务中途崩了"这种失败模式（比一堆 ECONNREFUSED 好读）
     server,

@@ -7,7 +7,6 @@ import {
   Card,
   Col,
   DatePicker,
-  Descriptions,
   Empty,
   Flex,
   Form,
@@ -36,15 +35,15 @@ import {
 } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Dayjs } from 'dayjs';
-import { api, downloadFile, fmtDateTime } from '../api';
+import { api, downloadFile, fmtDateTime, showError } from '../api';
 import type { ApiError } from '../api';
 import type { AuditRow, BackupFile, Paged } from '../types';
 import { PAGINATION } from '@shared/constants';
 import { useAuth } from '../auth';
-import { useVersion } from '../version';
 import PageContainer from '../ui/PageContainer';
 import { EmptyCell } from '../ui/Bits';
 import RestoreCard from '../components/RestoreCard';
+import SystemStatusCard from '../components/SystemStatusCard';
 import UpgradeCard from '../components/UpgradeCard';
 
 // ------------------------------------------------------------------ 类型（对齐服务端 DTO）
@@ -67,38 +66,6 @@ interface BackupRunResp {
   name: string;
   size: number;
   removed: string[];
-}
-
-interface AutostartStatus {
-  supported: boolean;
-  enabled: boolean;
-  taskName: string;
-  detail: string;
-  path?: string;
-}
-
-interface HealthReport {
-  version: string;
-  startedAt: string;
-  uptimeMin: number;
-  health: null | {
-    at: string;
-    reason: string;
-    sessionsRemoved: number;
-    walCheckpoint: string;
-    verify: { ok: boolean; checked: number; issues: number };
-    ms: number;
-  };
-}
-
-interface ProbeResp {
-  ok: boolean;
-  version: string;
-  /** http 地址（局域网访问用） */
-  lanUrl?: string | null;
-  /** 手机相机扫码要的 https 地址；HTTPS=0 时服务端返回 null */
-  lanHttpsUrl?: string | null;
-  time: string;
 }
 
 // ------------------------------------------------------------------ 常量与工具
@@ -178,12 +145,6 @@ const detailText = (d?: string | null) => {
     /* 非 JSON，原样 */
   }
   return d;
-};
-
-/** 查询失败的统一兜底：弹提示并把错误继续抛给 react-query */
-const showError = (notify: (content: string) => void) => (err: unknown) => {
-  notify((err as ApiError).message);
-  throw err;
 };
 
 // ------------------------------------------------------------------ 数据备份
@@ -432,127 +393,6 @@ function BackupSection() {
   );
 }
 
-// ------------------------------------------------------------------ 系统状态
-
-function SystemStatusSection() {
-  const { message } = App.useApp();
-  const version = useVersion();
-
-  const autostart = useQuery({
-    queryKey: ['system', 'autostart'],
-    queryFn: () => api.get<AutostartStatus>('/system/autostart').catch(showError((c) => message.error(c))),
-  });
-
-  const health = useQuery({
-    queryKey: ['system', 'health-report'],
-    queryFn: () => api.get<HealthReport>('/system/health-report').catch(showError((c) => message.error(c))),
-    refetchInterval: 60_000,
-  });
-
-  const probe = useQuery({
-    queryKey: ['system', 'probe'],
-    queryFn: () => api.get<ProbeResp>('/health'),
-    refetchInterval: 30_000,
-  });
-
-  const h = health.data?.health;
-  const uptime = health.data
-    ? `${Math.floor(health.data.uptimeMin / 60)} 小时 ${health.data.uptimeMin % 60} 分`
-    : '—';
-
-  const verifyTag = !h ? (
-    <Tag>等待首次体检</Tag>
-  ) : h.verify.ok ? (
-    <Tag color="success">对账通过</Tag>
-  ) : (
-    <Tooltip title={h.reason || undefined}>
-      <Tag color="error">{h.verify.issues < 0 ? '对账失败' : `${h.verify.issues} 处差异`}</Tag>
-    </Tooltip>
-  );
-
-  return (
-    <Card
-      className="wms-card"
-      title="系统状态"
-      loading={autostart.isLoading || health.isLoading}
-      // 对账结果放在标题右侧：这是这一页唯一需要别人"看一眼就知道有没有事"的信号
-      extra={verifyTag}
-    >
-      <Descriptions
-        size="small"
-        column={{ xs: 1, sm: 2, lg: 3 }}
-        items={[
-          {
-            key: 'version',
-            label: '服务版本',
-            children: <span className="wms-num">v{health.data?.version || version || '—'}</span>,
-          },
-          { key: 'uptime', label: '已运行', children: <span className="wms-num">{uptime}</span> },
-          { key: 'at', label: '上次体检', children: h ? <span className="wms-num">{fmtDateTime(h.at)}</span> : <EmptyCell /> },
-          {
-            key: 'sessions',
-            label: '清理过期会话',
-            children: h ? <span className="wms-num">{h.sessionsRemoved} 条</span> : <EmptyCell />,
-          },
-          {
-            key: 'wal',
-            label: 'WAL 检查点',
-            children: h ? (h.walCheckpoint === 'ok' ? <Tag color="success">正常</Tag> : <Tag color="warning">{h.walCheckpoint}</Tag>) : <EmptyCell />,
-          },
-          {
-            key: 'autostart',
-            label: '开机自动启动',
-            children: autostart.data?.enabled ? <Tag color="success">已开启</Tag> : <Tag>未开启</Tag>,
-          },
-          {
-            key: 'task',
-            label: '启动项文件名',
-            children: (
-              <Typography.Text className="wms-num" style={{ fontSize: 12 }} copyable={autostart.data?.path ? { text: autostart.data.path } : false}>
-                {autostart.data?.taskName || <EmptyCell />}
-              </Typography.Text>
-            ),
-          },
-          {
-            key: 'origin',
-            label: '当前访问地址',
-            children: (
-              <Typography.Text copyable style={{ fontSize: 12 }}>
-                {window.location.origin}
-              </Typography.Text>
-            ),
-          },
-          {
-            key: 'lan',
-            label: '局域网 HTTPS 地址',
-            // 这里必须是 https：手机相机扫码只在安全上下文下可用，
-            // 以前直接拿 lanUrl（http）来显示，标签对不上内容，照着抄的人扫不了码
-            children: probe.data?.lanHttpsUrl ? (
-              <Typography.Text copyable style={{ fontSize: 12 }}>
-                {probe.data.lanHttpsUrl}
-              </Typography.Text>
-            ) : (
-              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                未启用（服务器 .env 里 HTTPS=0，手机相机扫码不可用）
-              </Typography.Text>
-            ),
-          },
-          { key: 'time', label: '服务器时间', children: <span className="wms-num">{fmtDateTime(probe.data?.time)}</span> },
-          { key: 'db', label: '数据库', children: <span className="wms-num">SQLite（单文件 data/wms.db）</span> },
-          {
-            key: 'detail',
-            label: '自启状态说明',
-            children: <span style={{ fontSize: 12 }}>{autostart.data?.detail || <EmptyCell />}</span>,
-          },
-        ]}
-      />
-      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-        报问题时把服务版本 v{health.data?.version || version || '—'} 一起发出来，方便定位。
-      </Typography.Text>
-    </Card>
-  );
-}
-
 // ------------------------------------------------------------------ 审计日志
 
 interface AuditFormValues {
@@ -757,7 +597,7 @@ export default function Settings() {
           系统状态
         </Flex>
       ),
-      children: <SystemStatusSection />,
+      children: <SystemStatusCard />,
     },
     ...(can('audit:read')
       ? [

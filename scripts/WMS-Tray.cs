@@ -43,7 +43,12 @@ namespace WMS
         private static ToolStripMenuItem miRestart;
         private static ToolStripMenuItem miBackup;
         private static System.Windows.Forms.Timer statusTimer;
-        private static string startupBat;
+
+        // 开机自启的真相只有一份，且在 src/shared/autostart.ts（经 scripts/autostart-cli.mjs 取）。
+        // 托盘不再自己写启动脚本、也不再自己碰注册表：两边各实现一遍就是这个仓库吃过的那类错
+        // （旧版 install-autostart.ps1 写 WMS-Laptop.bat、服务与托盘写 WMS-Tray.bat，
+        //  卸载脚本报"无需操作"而自启其实还生效）。
+        private static bool autoEnabled;
 
         // 托盘直接管理的服务子进程（不再转手调用脚本）
         private static Process serviceProc;
@@ -90,6 +95,9 @@ namespace WMS
                     return;
                 }
 
+                // 一律用"exe 自己在哪"而不是"当前目录在哪"：自启从注册表启动时，
+                // Windows 不保证工作目录是安装目录 —— 以前那份启动脚本里的 cd /d 一直在替这件事兜底，
+                // 换成注册表之后就没有那一步了，所以这里必须钉死 BaseDirectory（下面的 .env、logs、data 全靠它）
                 root = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\');
                 nodeExe = Path.Combine(root, "runtime\\node.exe");
                 if (!File.Exists(nodeExe))
@@ -108,15 +116,15 @@ namespace WMS
                 ReadPort();
                 url = port == 80 ? "http://localhost" : "http://localhost:" + port;
 
-                startupBat = Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.Startup), "WMS-Tray.bat");
-
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
                 // 必须在创建任何控件之前抓主线程上下文（此时 Current 就是 WinForms 的同步上下文）
                 uiCtx = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
                 RotateLogIfNeeded();
                 BuildTray();
+                // 勾选状态问一次本机（后台跑，别把启动拖慢半秒）：
+                // 开机自启落在注册表里，托盘手里没有那份信息就没有"显示"的资格，只能现问
+                RefreshAutostartState();
 
                 statusTimer = new System.Windows.Forms.Timer();
                 statusTimer.Interval = 3000;
@@ -744,7 +752,8 @@ namespace WMS
 
             autoItem = new ToolStripMenuItem("开机自动启动");
             autoItem.CheckOnClick = false;
-            autoItem.Checked = File.Exists(startupBat);
+            // 初值由 RefreshAutostartState() 异步刷回来（本机启动项的真实状态），这里先按已知的来
+            autoItem.Checked = autoEnabled;
             autoItem.Click += delegate { ToggleAutostart(); };
             menu.Items.Add(autoItem);
             menu.Items.Add(new ToolStripSeparator());
@@ -862,32 +871,82 @@ namespace WMS
 
         // ------------------------------------------------------------ 开机自启
 
-        private static void ToggleAutostart()
+        /// <summary>
+        /// 跑一次本机实现（scripts\autostart-cli.mjs）并拿回那一行 JSON。
+        ///
+        /// 为什么走命令行而不是在这里直接写注册表：判断口径只允许有一份，那份在
+        /// src\shared\autostart.ts；而"注册表里那条现在到底是什么"只能由实现自己回答。
+        /// 输出只有一行、几百字节，读满管道缓冲区是不可能的，所以先等退出再读不会卡住。
+        /// </summary>
+        private static string RunAutostartCli(string verb, out bool ok)
         {
+            ok = false;
             try
             {
-                if (File.Exists(startupBat))
+                ProcessStartInfo psi = new ProcessStartInfo(nodeExe);
+                psi.Arguments = "\"" + Path.Combine(root, "scripts\\autostart-cli.mjs") + "\" " + verb;
+                psi.WorkingDirectory = root;
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                psi.RedirectStandardOutput = true;
+                psi.RedirectStandardError = true;
+                psi.StandardOutputEncoding = Encoding.UTF8;
+                psi.StandardErrorEncoding = Encoding.UTF8;
+                using (Process p = Process.Start(psi))
                 {
-                    File.Delete(startupBat);
-                    autoItem.Checked = false;
-                    Balloon("已取消开机自动启动");
-                }
-                else
-                {
-                    string exe = Path.Combine(root, "WMS-Tray.exe");
-                    // 运行到这里说明 exe 就在，直接引用它（文件名纯英文，cmd 解析中文路径会出错）
-                    string line = "start \"\" \"" + exe + "\"";
-                    string content = "@echo off\r\nchcp 65001 >nul\r\ncd /d \"" + root + "\"\r\n" + line + "\r\n";
-                    File.WriteAllText(startupBat, content, new UTF8Encoding(false));
-                    autoItem.Checked = true;
-                    Balloon("已设置：下次登录 Windows 自动启动（右下角会出现这个图标）");
+                    // 40 秒：开自启那一条路上，实现会等一次 UAC 授权（本机最多等 12 秒），
+                    // 加上 powershell 与 node 自己的启动开销，这里要留出余量。
+                    // 超时不代表失败 —— 启动项到底改没改，由下一次状态读取说。
+                    if (!p.WaitForExit(40000))
+                    {
+                        try { p.Kill(); } catch { }
+                        return "";
+                    }
+                    string so = p.StandardOutput.ReadToEnd();
+                    ok = p.ExitCode == 0;
+                    return so == null ? "" : so.Trim();
                 }
             }
             catch (Exception ex)
             {
-                autoItem.Checked = File.Exists(startupBat);
-                Balloon("设置失败：" + ex.Message, "错误", ToolTipIcon.Error);
+                return "{\"ok\":false,\"error\":\"调用本机实现失败：" + ex.Message.Replace("\"", "'") + "\"}";
             }
+        }
+
+        /// <summary>问一次本机启动项的真实状态，只用来更新菜单勾选（后台跑，不吊住 UI 线程）。</summary>
+        private static void RefreshAutostartState()
+        {
+            WaitCallback work = delegate
+            {
+                bool ok;
+                string json = RunAutostartCli("status", out ok);
+                if (!ok || json.Length == 0) return;
+                autoEnabled = ExtractJson(json, "enabled") == "true";
+                SynchronizationContext ctx = uiCtx;
+                if (ctx == null || autoItem == null) return;
+                ctx.Post(new SendOrPostCallback(delegate { autoItem.Checked = autoEnabled; }), null);
+            };
+            ThreadPool.QueueUserWorkItem(work);
+        }
+
+        private static void ToggleAutostart()
+        {
+            bool want = !autoEnabled;
+            Balloon(want
+                ? "正在设置开机自动启动…（写本机启动项要管理员授权，屏幕上会弹一个授权窗口，点「是」）"
+                : "正在取消开机自动启动…");
+
+            bool ok;
+            string json = RunAutostartCli(want ? "on" : "off", out ok);
+            // 授权窗口有可能还挂在屏幕上等人点：那一次调用报不出结果，
+            // 所以勾选状态一律"再读一次"，不拿这一次调用的话当结论。
+            RefreshAutostartState();
+
+            string msg = ExtractJson(json, "error");
+            if (msg.Length == 0) msg = ExtractJson(json, "detail");
+            if (msg.Length == 0) msg = "本机没能问出结果（检查 runtime\\node.exe 是否还在）";
+            if (ok) Balloon(msg, want ? "已请求开启开机自动启动" : "已取消开机自动启动");
+            else Balloon(msg, "开机自动启动没有改动", ToolTipIcon.Warning);
         }
     }
 }

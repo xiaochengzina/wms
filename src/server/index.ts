@@ -416,8 +416,8 @@ async function main() {
   // 例行维护：会话清理 / WAL 检查点 / 自动对账（结果在系统设置页可见）
   startMaintenance();
 
-  // 开机启动项自愈：迁移旧文件名、修正指向已删除的启动器（幂等，没开启就什么都不做）
-  syncAutostart();
+  // 开机启动项自愈：读一次启动项、清掉该清的旧启动脚本（幂等）。挂后台而不是 await —— 读注册表要走一次 powershell，那几百毫秒服务应该在监听端口
+  void syncAutostart();
 
   const hasWeb = fs.existsSync(config.webDist);
   // 80/443 就不显示端口了，地址更干净
