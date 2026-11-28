@@ -431,24 +431,24 @@ export default function Loans() {
             size="middle"
             loading={isLoading || (isFetching && !!data)}
             dataSource={rows}
-            scroll={{ x: isMobile ? 860 : 1520 }}
+            scroll={{ x: isMobile ? 860 : 1586 }}
             pagination={tablePagination({ page, pageSize, total: data?.total ?? 0, unit: '台', setPage, setPageSize })}
             columns={[
               {
                 title: '到期情况',
-                width: 130,
+                width: 126,
                 fixed: isMobile ? false : 'left',
                 render: (_, r) => <DueTag row={r} />,
               },
               {
                 title: '类型',
-                width: 84,
+                width: 76,
                 render: (_, r) => <Tag variant="filled">{kindLabel(r)}</Tag>,
               },
-              { title: '序列号', width: 170, render: (_, r) => <SnText value={r.sn} /> },
+              { title: '序列号', width: 156, render: (_, r) => <SnText value={r.sn} /> },
               {
                 title: '型号',
-                width: 220,
+                width: 160,
                 ellipsis: { showTitle: false },
                 render: (_, r) =>
                   r.product?.name ? (
@@ -462,7 +462,7 @@ export default function Loans() {
                 : [
                     {
                       title: '配置',
-                      width: 200,
+                      width: 150,
                       ellipsis: { showTitle: false },
                       render: (_: unknown, r: LoanRow) => {
                         const txt = specLine(r.product);
@@ -472,11 +472,15 @@ export default function Loans() {
                   ]),
               {
                 title: '借给',
-                width: 170,
+                width: 180,
                 render: (_, r) =>
                   r.customer ? (
                     <Flex vertical gap={0}>
-                      <span>{r.customer}</span>
+                      {/* 客户档案里最长的是 12 个汉字的单位名，180 装不下：截断 + 悬浮全称，
+                          否则整名单元格会被撑高、和操作列挤在一起 */}
+                      <Typography.Text ellipsis={{ tooltip: r.customer }} style={{ maxWidth: '100%' }}>
+                        {r.customer}
+                      </Typography.Text>
                       {r.customerPhone && (
                         <Typography.Text type="secondary" style={{ fontSize: 12 }} className="wms-num">
                           {r.customerPhone}
@@ -489,12 +493,12 @@ export default function Loans() {
               },
               {
                 title: '借出日期',
-                width: 110,
+                width: 116,
                 render: (_, r) => (r.borrowedAt ? <span className="wms-num">{fmtDate(r.borrowedAt)}</span> : <EmptyCell />),
               },
               {
                 title: '应还日期',
-                width: 110,
+                width: 116,
                 render: (_, r) => (r.dueDate ? <span className="wms-num">{fmtDate(r.dueDate)}</span> : <EmptyCell />),
               },
               {
@@ -507,19 +511,19 @@ export default function Loans() {
                 : [
                     {
                       title: '借出仓库',
-                      width: 110,
+                      width: 80,
                       render: (_: unknown, r: LoanRow) => r.sourceWarehouse ?? <EmptyCell />,
                     },
                     {
                       title: '入库价',
-                      width: 110,
+                      width: 112,
                       align: 'right' as const,
                       render: (_: unknown, r: LoanRow) => <Money cents={r.costCents} />,
                     },
                   ]),
               {
                 title: '操作',
-                width: 150,
+                width: 164,
                 fixed: 'right',
                 render: (_, r) => {
                   const links = [];

@@ -54,14 +54,17 @@
 - **内容分卡片**：`<Card className="wms-card">`（无边框、柔和投影，radius 走全局 token 12）。
   筛选区一张卡、结果表格一张卡；表格卡用 `styles={{ body: { padding: 0 } }}` 让表格通栏。
 - **数据列表页三板式**：筛选卡（Form + Row/Col 响应式栅格）→ 表格卡 → 弹窗（Modal/Drawer）编辑。
-- 表格：`size="middle"`、`rowKey` 明确、`scroll={{ x: ... }}`、分页统一：
-  ```tsx
-  pagination={{
-    current, pageSize, total, showSizeChanger: true,
-    pageSizeOptions: [20, 50, 100, 200],
-    showTotal: (t) => `共 ${t} 条`,
-  }}
-  ```
+- 表格：`size="middle"`、`rowKey` 明确、`scroll={{ x: ... }}`、分页统一走 `tablePagination()`（见上表）。
+- **1080p 下不许出现横向滚动条**（这台系统的主要目标分辨率）。判据是「表宽 ≤ 所在容器宽」，
+  而 `scroll.x` 和**列宽合计**是两个独立的下限，任一超了就出滚动条，所以两个都要压进容器里。
+  实测容器宽：通栏 1639（视口 1903 = 1920 减 Windows 经典滚动条 17，再减侧栏 216 与内容区内边距 48）、
+  `Col lg={18}` 的库位详情卡 1177、`Col lg={15}` 的出库左栏 1018、`Col lg={8}` 的入库右栏 536、
+  Modal 体 = 弹窗宽 − 48。单元格可用宽 = 列宽 − 32（`cellPaddingInline: 16`；`size="small"` 只减 16）。
+  列实在排不下就**把次要信息折进同一格**（入库草稿把「类型」放在单号下面一行），不要删列、也不要指望用户横向拖。
+  长文本列（型号/配置/备注）用 `ellipsis` + Tooltip，它们天生就该截断；
+  而单号、日期、状态 Tag、操作按钮这些**没有省略号**的列一旦被压小是直接切掉的，必须按真实数据量（单号 15 位、SN 15 位）。
+  这条有机械校验：`npm run test:ui` 的 `fit-1080p` 步骤把视口设成 1903×1080 逐页扫渲染结果（含条件列与弹窗），
+  变异验证过（把流水「配置」列撑到 900 → 报「/history：表宽比容器多 735px」）。
 - 空数据：非 loading 且为空时渲染 `<Empty description="...">`（表格卡内），不要只留 0 行。
 - 金额列右对齐 + `<Money>`；序列号列 `<SnText>`；状态列 `<SerialStatusTag>` / `<OrderStatusTag>`；
   空值一律 `<EmptyCell>`；数字加 `className="wms-num"`。

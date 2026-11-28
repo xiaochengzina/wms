@@ -662,12 +662,14 @@ if (!READONLY) await step('inbound-drafts', async () => {
     else {
       const api = await apiGet(`/inbound/${draft.id}`);
       const cols = dom.hit;
-      // 列：0 单号 1 类型 2 业务日期 3 数量 4 金额 5 仓库 6 操作
-      if (cols[1] !== '采购入库') bad.push(`类型列 = ${cols[1]}，应为「采购入库」（INBOUND_TYPES 的 label）`);
-      if (cols[3] !== String(api.totalQty)) bad.push(`数量列 = ${cols[3]}，接口 ${api.totalQty}`);
-      if (cols[4] !== yuanStr(api.totalAmountCents)) bad.push(`金额列 = ${cols[4]}，接口 ${yuanStr(api.totalAmountCents)}`);
-      if (cols[5] !== (api.warehouse?.name ?? '—')) bad.push(`仓库列 = ${cols[5]}，接口 ${api.warehouse?.name}`);
-      if (!/确认入库/.test(cols[6]) || !/作废/.test(cols[6])) bad.push(`操作列缺按钮：${cols[6]}`);
+      // 列：0 单号+类型（类型折在单号下面一行，因为这张卡所在的右栏只有 536px）
+      //     1 业务日期 2 数量 3 金额 4 仓库 5 操作
+      if (!cols[0].includes('采购入库')) bad.push(`单号格里没有「采购入库」这一行：${cols[0]}`);
+      if (api.bizDate && cols[1] !== ymd(api.bizDate)) bad.push(`业务日期列 = ${cols[1]}，接口 ${ymd(api.bizDate)}`);
+      if (cols[2] !== String(api.totalQty)) bad.push(`数量列 = ${cols[2]}，接口 ${api.totalQty}`);
+      if (cols[3] !== yuanStr(api.totalAmountCents)) bad.push(`金额列 = ${cols[3]}，接口 ${yuanStr(api.totalAmountCents)}`);
+      if (cols[4] !== (api.warehouse?.name ?? '—')) bad.push(`仓库列 = ${cols[4]}，接口 ${api.warehouse?.name}`);
+      if (!/确认入库/.test(cols[5]) || !/作废/.test(cols[5])) bad.push(`操作列缺按钮：${cols[5]}`);
     }
     const truth = await apiGet('/inbound?status=DRAFT&page=1&pageSize=20');
     if (dom.head !== String(truth.total)) bad.push(`卡头「共 N 张草稿」界面 ${dom.head} / 接口 ${truth.total}`);
@@ -2134,6 +2136,93 @@ await step('users', async () => {
   await page.getByRole('button', { name: '新增用户' }).waitFor({ timeout: WAIT });
   await page.waitForTimeout(700);
   await shot('14-users');
+});
+
+// ---------------------------------------------------------------- 1080p 下表格不许出横向滚动条
+/**
+ * 判据量的是渲染结果，不是源码里列宽加总：条件增减的列（在库机型的内存/硬盘）、
+ * 弹窗与半栏卡这些比 1639 更窄的容器，都自动算对。
+ *
+ * 1639 怎么来的：1920x1080 的浏览器视口 1903（Windows 经典滚动条占 17）
+ * 减侧栏 216、内容区左右内边距 24x2。表宽 > 容器宽就是横向滚动条 ——
+ * 操作员要拖着才能看到右边的列，1080p 是这台系统的主要目标分辨率。
+ */
+const FIT_PAGES = [
+  ['/screen', '在库机器'],
+  ['/inbound', '收货入库'],
+  ['/query', '按型号、配置或序列号查机器放在哪个库位'],
+  ['/machine', '按序列号查一台机器的完整履历'],
+  ['/loans', '待还机器'],
+  ['/stocktake', '不改库存'],
+  ['/history', '出入库流水'],
+  ['/models', '配置明细'],
+  ['/customers', '出库、借出、送修都要挂客户'],
+  ['/users', '账号列表'],
+  ['/settings', '备份文件'],
+];
+
+await step('fit-1080p', async () => {
+  await page.setViewportSize({ width: 1903, height: 1080 });
+  const scan = () =>
+    [...document.querySelectorAll('.ant-table-wrapper')].flatMap((w) => {
+      const box = w.querySelector('.ant-table-content') || w.querySelector('.ant-table-body');
+      const tb = w.querySelector('table');
+      if (!box || !tb || box.clientWidth < 50) return [];
+      const over = Math.round(tb.getBoundingClientRect().width - box.clientWidth);
+      if (over <= 1) return [];
+      const host = w.closest('.ant-modal') || w.closest('.ant-drawer');
+      const name = host ? `「${(host.querySelector('.ant-modal-title,.ant-drawer-title')?.innerText || '').trim()}」` : '';
+      const cols = [...tb.querySelectorAll('thead th')].map((x) => (x.innerText || '').split('\n')[0].trim()).filter(Boolean).join('/');
+      return [{ over, text: `${name}${cols}` }];
+    });
+  const bad = [];
+  let tables = 0;
+  const eat = async (where, expect = false) => {
+    await page.waitForTimeout(800);
+    const n = await page.evaluate(() => document.querySelectorAll('.ant-table-wrapper').length);
+    tables += n;
+    // 交互没走到位就等于没量：宁可红在这里，也不要"扫了 12 张全绿"其实漏了那三张窄容器的表
+    if (expect && n === 0) bad.push(`${where}：一张表都没量到（这一步没走到位）`);
+    for (const t of await page.evaluate(scan)) bad.push(`${where}：表宽比容器多 ${t.over}px → ${t.text.slice(0, 64)}`);
+  };
+  const sns = ((await context.request.get(`${BASE}/api/stock/serials?status=IN_STOCK&pageSize=3`).then((r) => r.json()).catch(() => ({ items: [] }))).items ?? []).map((x) => x.sn);
+  try {
+    for (const [p, mark] of FIT_PAGES) {
+      await page.goto(`${BASE}${p}`, { waitUntil: 'load' });
+      await page.getByText(mark).first().waitFor({ timeout: WAIT }).catch(() => {});
+      await eat(p);
+    }
+    // 操作之后才出现的表：出库识别结果、库位详情卡（半栏容器，比 1639 窄）、两个弹窗
+    if (sns.length) {
+      await page.goto(`${BASE}/outbound`, { waitUntil: 'load' });
+      await page.getByText('扫描要出库的机器').waitFor({ timeout: WAIT }).catch(() => {});
+      await page.locator('textarea').first().fill(sns.join('\n'));
+      await eat('/outbound 识别结果', true);
+
+      await page.goto(`${BASE}/locations`, { waitUntil: 'load' });
+      await page.getByText('库位总览').first().waitFor({ timeout: WAIT }).catch(() => {});
+      await page.locator('[class*=tile]').first().click().catch(() => {});
+      await eat('/locations 库位详情卡', true);
+      await page.getByText('按序列号移位').first().click().catch(() => {});
+      await page.waitForTimeout(700);
+      await page.locator('.ant-modal textarea').first().fill(sns.join('\n')).catch(() => {});
+      await eat('/locations 按序列号移位弹窗', true);
+      await closeLeftoverOverlays();
+
+      await page.goto(`${BASE}/machine`, { waitUntil: 'load' });
+      await page.getByText('按序列号查一台机器的完整履历').waitFor({ timeout: WAIT }).catch(() => {});
+      await page.getByRole('button', { name: '补打标签' }).first().click().catch(() => {});
+      await page.waitForTimeout(700);
+      await page.locator('.ant-modal textarea').first().fill(sns.join('\n')).catch(() => {});
+      await eat('/machine 补打标签弹窗', true);
+      await closeLeftoverOverlays();
+    }
+  } finally {
+    await closeLeftoverOverlays();
+    await page.setViewportSize({ width: 1600, height: 900 });
+  }
+  if (bad.length) errors.push(...bad.map((s) => `[fit-1080p 表格横向滚动条] ${s}`));
+  else console.log(`     1080p（视口 1903）逐页扫过 ${tables} 张表，全部通栏无横向滚动条`);
 });
 
 // ---------------------------------------------------------------- 清理

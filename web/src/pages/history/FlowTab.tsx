@@ -200,13 +200,13 @@ export function FlowTab() {
             size="middle"
             loading={isLoading}
             dataSource={rows}
-            scroll={{ x: 1630 }}
+            scroll={{ x: 1614 }}
             pagination={tablePagination({ page, pageSize, total: data?.total ?? 0, unit: '条', setPage, setPageSize })}
             columns={[
               {
                 title: '业务日期',
                 dataIndex: 'bizDate',
-                width: 150,
+                width: 120,
                 // 表格横向滚动时锁住第一列：这一列是认单的锚，滚到右边配置列就找不到日期了
                 fixed: 'left',
                 // 主显业务日期；小字是真正录入系统的时间（批量导入时全都一样，属正常）
@@ -224,7 +224,7 @@ export function FlowTab() {
               {
                 title: '方向',
                 dataIndex: 'direction',
-                width: 70,
+                width: 74,
                 align: 'center',
                 render: (v: FlowRow['direction']) =>
                   v === 'IN' ? <Tag color="green" variant="filled">入库</Tag> : <Tag color="orange" variant="filled">出库</Tag>,
@@ -241,10 +241,10 @@ export function FlowTab() {
                   </Typography.Text>
                 ),
               },
-              { title: '类型', dataIndex: 'typeLabel', width: 110 },
+              { title: '类型', dataIndex: 'typeLabel', width: 88 },
               {
                 title: '型号',
-                width: 200,
+                width: 140,
                 ellipsis: { showTitle: false },
                 render: (_, r) =>
                   r.productNames.length ? (
@@ -262,7 +262,7 @@ export function FlowTab() {
               },
               {
                 title: '配置',
-                width: 200,
+                width: 140,
                 ellipsis: { showTitle: false },
                 render: (_, r) => {
                   const specs = (r.products ?? []).map((p) => specLine(p)).filter(Boolean);
@@ -276,7 +276,7 @@ export function FlowTab() {
               },
               {
                 title: '序列号',
-                width: 180,
+                width: 150,
                 ellipsis: { showTitle: false },
                 render: (_, r) =>
                   r.sns.length ? (
@@ -293,30 +293,30 @@ export function FlowTab() {
               {
                 title: '数量',
                 dataIndex: 'totalQty',
-                width: 70,
+                width: 66,
                 align: 'right',
                 render: (v: number) => <span className="wms-num">{v} 台</span>,
               },
               {
                 title: '金额',
                 dataIndex: 'totalAmountCents',
-                width: 110,
+                width: 104,
                 align: 'right',
                 render: (v: number) => <Money cents={v} />,
               },
-              { title: '仓库', dataIndex: 'warehouse', width: 90, render: (v: string) => v || <EmptyCell /> },
-              { title: '操作人', dataIndex: 'operator', width: 90 },
-              { title: '入库人', dataIndex: 'handler', width: 90, render: (v: string | null) => v || <EmptyCell /> },
+              { title: '仓库', dataIndex: 'warehouse', width: 72, render: (v: string) => v || <EmptyCell /> },
+              { title: '操作人', dataIndex: 'operator', width: 88, ellipsis: { showTitle: false }, render: (v: string) => <Tooltip title={v}>{v}</Tooltip> },
+              { title: '入库人', dataIndex: 'handler', width: 88, ellipsis: { showTitle: false }, render: (v: string | null) => (v ? <Tooltip title={v}>{v}</Tooltip> : <EmptyCell />) },
               {
                 title: '备注',
                 dataIndex: 'remark',
-                width: 180,
+                width: 80,
                 ellipsis: { showTitle: false },
                 render: (v: string) => (v ? <Tooltip title={v}>{v}</Tooltip> : <EmptyCell />),
               },
               {
                 title: '操作',
-                width: 120,
+                width: 144,
                 fixed: 'right',
                 render: (_, r) => (
                   <Flex gap={4} wrap={false}>

@@ -67,7 +67,7 @@ export default function LabelReprintButton() {
       <Modal
         title="补打标签"
         open={open}
-        width={720}
+        width={800}
         okText={`打印 ${printable.length} 张`}
         okButtonProps={{ disabled: !printable.length || printing }}
         cancelText="取消"
@@ -104,8 +104,8 @@ export default function LabelReprintButton() {
               scroll={{ y: 240 }}
               columns={[
                 { title: '序列号', dataIndex: 'sn', width: 150, render: (v) => <SnText value={v} /> },
-                { title: '型号', width: 200, ellipsis: true, render: (_, r) => r.product?.name ?? <EmptyCell /> },
-                { title: '配置', width: 220, ellipsis: true, render: (_, r) => specLine(r.product) || <EmptyCell /> },
+                { title: '型号', width: 180, ellipsis: true, render: (_, r) => r.product?.name ?? <EmptyCell /> },
+                { title: '配置', width: 200, ellipsis: true, render: (_, r) => specLine(r.product) || <EmptyCell /> },
                 { title: '入库日期', dataIndex: 'inboundAt', width: 110, render: (v) => <span className="wms-num">{fmtDate(v)}</span> },
                 {
                   title: '状态',

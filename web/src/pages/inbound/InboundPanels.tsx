@@ -338,17 +338,34 @@ export function DraftsCard({
           ),
         }}
         pagination={false}
-        scroll={{ x: 620 }}
+        scroll={{ x: 528 }}
         columns={[
-          { title: '单号', width: 120, render: (_, o) => <span className="wms-num">{o.orderNo}</span> },
-          { title: '类型', width: 100, render: (_, o) => INBOUND_TYPES[o.type]?.label ?? o.type },
+          {
+            // 这张卡在右栏（lg=8），容器只有 536px：单号 + 类型两行叠在一列里，
+            // 否则七列的表在这里必然出横向滚动条（1080p 是主要目标分辨率）
+            title: '单号 / 类型',
+            width: 134,
+            render: (_, o) => (
+              <Flex vertical gap={0}>
+                <span className="wms-num">{o.orderNo}</span>
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                  {INBOUND_TYPES[o.type]?.label ?? o.type}
+                </Typography.Text>
+              </Flex>
+            ),
+          },
           { title: '业务日期', width: 100, render: (_, o) => <span className="wms-num">{fmtDate(o.bizDate)}</span> },
-          { title: '数量', width: 70, align: 'right', render: (_, o) => <span className="wms-num">{o.totalQty}</span> },
-          { title: '金额', width: 110, align: 'right', render: (_, o) => <Money cents={o.totalAmountCents} /> },
-          { title: '仓库', width: 110, render: (_, o) => o.warehouse?.name ?? <EmptyCell /> },
+          { title: '数量', width: 46, align: 'right', render: (_, o) => <span className="wms-num">{o.totalQty}</span> },
+          { title: '金额', width: 86, align: 'right', render: (_, o) => <Money cents={o.totalAmountCents} /> },
+          {
+            title: '仓库',
+            width: 54,
+            ellipsis: { showTitle: false },
+            render: (_, o) => (o.warehouse?.name ? <Tooltip title={o.warehouse.name}>{o.warehouse.name}</Tooltip> : <EmptyCell />),
+          },
           {
             title: '操作',
-            width: 130,
+            width: 108,
             fixed: 'right',
             render: (_, o) =>
               canWrite ? (

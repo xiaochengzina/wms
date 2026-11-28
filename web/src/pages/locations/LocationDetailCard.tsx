@@ -132,7 +132,7 @@ export function LocationDetailCard({
           loading={loading}
           dataSource={rows}
           pagination={false}
-          scroll={{ x: 1210, y: 400 }}
+          scroll={{ x: 940, y: 400 }}
           footer={() =>
             total > rows.length ? (
               <Alert
@@ -148,8 +148,8 @@ export function LocationDetailCard({
           }}
           columns={[
             { title: '序列号', dataIndex: 'sn', width: 150, render: (v) => <SnText value={v} /> },
-            { title: '型号', width: 180, ellipsis: true, render: (_, r) => r.product?.name ?? <EmptyCell /> },
-            { title: '配置', width: 230, ellipsis: true, render: (_, r) => specLine(r.product) || <EmptyCell /> },
+            { title: '型号', width: 170, ellipsis: true, render: (_, r) => r.product?.name ?? <EmptyCell /> },
+            { title: '配置', width: 200, ellipsis: true, render: (_, r) => specLine(r.product) || <EmptyCell /> },
             {
               title: '入库日期',
               dataIndex: 'inboundAt',

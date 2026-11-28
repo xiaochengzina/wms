@@ -170,12 +170,12 @@ export function MoveBySnModal({
               ),
             }}
             columns={[
-              { title: '序列号', dataIndex: 'sn', width: 150, render: (v) => <SnText value={v} /> },
-              { title: '型号', width: 200, ellipsis: true, render: (_, r) => (r.found ? r.product?.name ?? <EmptyCell /> : <EmptyCell />) },
-              { title: '配置', width: 220, ellipsis: true, render: (_, r) => (r.found ? specLine(r.product) || <EmptyCell /> : <EmptyCell />) },
+              { title: '序列号', dataIndex: 'sn', width: 140, render: (v) => <SnText value={v} /> },
+              { title: '型号', width: 170, ellipsis: true, render: (_, r) => (r.found ? r.product?.name ?? <EmptyCell /> : <EmptyCell />) },
+              { title: '配置', width: 180, ellipsis: true, render: (_, r) => (r.found ? specLine(r.product) || <EmptyCell /> : <EmptyCell />) },
               {
                 title: '当前库位',
-                width: 120,
+                width: 100,
                 render: (_, r) => (r.found ? r.location?.code ?? <Tag color="warning">未归位</Tag> : <EmptyCell />),
               },
               {
