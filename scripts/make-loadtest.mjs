@@ -170,6 +170,12 @@ for (let i = 0; i < statuses.length; i++) {
     costCents: 100000 + rnd(1500000),
     inboundOrderNo: `RKL${String(Math.floor(i / 1) + 1).padStart(6, '0')}`,
     inboundAt: new Date(Date.now() - rnd(400) * 86400000),
+    // 已知且**决定不修**（AGENTS.md 第六节）：这里给每台已售/借出/送修的机器挂一个按序号造的
+    // 单号，而真实出库单只有 9000 张，于是约 999 台的 `outboundOrderNo` 指向不存在的单，
+    // `/api/stock/verify` 会长期报 `OUTBOUND_MISSING_ORDER`。演示/压测库里这是可接受的失真
+    // （他 2026-11-28 的原话：毕竟是测试数据）。**别顺手"修好"**：要修得把出库单的生成
+    // 与序列号状态改成同一趟事务，而收益只是让一份假数据的对账好看。
+    // 需要当真的一天：这份库被拿去演示对账结果、或被恢复进正式环境。
     outboundOrderNo: st === 'SOLD' || st === 'LOANED' || st === 'REPAIR' ? `CKL${String(i).padStart(6, '0')}` : null,
     outboundAt: st === 'SOLD' || st === 'LOANED' || st === 'REPAIR' ? new Date(Date.now() - rnd(120) * 86400000) : null,
     remark: Math.random() < 0.5 ? `入库人：仓管${1 + rnd(4)}；${['自提', '95新', '压条划', '全套'][rnd(4)]}` : null,
