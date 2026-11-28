@@ -22,7 +22,10 @@ import { fileURLToPath } from 'node:url';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const RELEASE = path.join(ROOT, 'release');
 const VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
-const SETUP = process.argv[2] ? path.resolve(process.argv[2]) : path.join(RELEASE, `wms-${VERSION}-setup.exe`);
+// 第一个不是开关的参数才是 setup.exe 路径（上一版直接把 argv[2] 当路径，
+// 于是 `--with-tasks` 被当成文件名，报的是"找不到安装程序"—— 一句把人往错方向带）
+const positional = process.argv.slice(2).find((a) => !a.startsWith('--'));
+const SETUP = positional ? path.resolve(positional) : path.join(RELEASE, `wms-${VERSION}-setup.exe`);
 
 let failed = 0;
 const ok = (name, cond, extra = '') => {
@@ -44,7 +47,10 @@ const APP = path.join(workDir, 'WMS');
 const SENTINEL = path.join(APP, 'data', 'sentinel.txt');
 fs.mkdirSync(workDir, { recursive: true });
 
-console.log(`\n安装程序真机自检（v${VERSION}）\n  装到临时目录：${APP}\n  排除的任务：自启 / 防火墙 / 桌面图标（那三条都会改这台机器的全局状态）\n`);
+console.log(`\n安装程序真机自检（v${VERSION}）${WITH_TASKS ? ' — 带任务模式' : ''}\n  装到临时目录：${APP}`);
+console.log(WITH_TASKS
+  ? '  本次会**真的**勾上「开机自动启动」与「允许局域网访问」（桌面图标仍排除）\n'
+  : '  排除的任务：自启 / 防火墙 / 桌面图标（那三条都会改这台机器的全局状态）\n');
 
 /**
  * 跑一次需要提权的进程。
@@ -56,10 +62,13 @@ console.log(`\n安装程序真机自检（v${VERSION}）\n  装到临时目录�
  * 一次调用最多等 12 分钟：授权窗口挂在屏幕上等人点是常态，掐早了会误报成失败。
  */
 function runElevated(file, args) {
+  // 空参数数组不能传给 -ArgumentList（PowerShell 的参数校验会直接拒绝："不能为 Null 或空"），
+  // 上一版带界面卸载就是这么没跑起来的 —— 而报的错看着像安装包坏了
+  const argList = args.length ? ` -ArgumentList @(${args.map((a) => `'${a.replace(/'/g, "''")}'`).join(',')})` : '';
   const ps = [
     `$ErrorActionPreference='Stop'`,
     `$p = $null`,
-    `$p = Start-Process -FilePath '${file.replace(/'/g, "''")}' -ArgumentList @(${args.map((a) => `'${a.replace(/'/g, "''")}'`).join(',')}) -Verb RunAs -WindowStyle Hidden -Wait -PassThru`,
+    `$p = Start-Process -FilePath '${file.replace(/'/g, "''")}'${argList} -Verb RunAs -WindowStyle Hidden -Wait -PassThru`,
     // 必须写成 Write-Output：裸的 `WRITE-DONE:$($p.ExitCode)` 会被 PowerShell 当成一条命令名，
     // 报 CommandNotFoundException —— 上一版就是这么把一次成功的安装读成"没跑起来"的
     `Write-Output ('WRITE-DONE:' + $(if ($null -ne $p) { $p.ExitCode } else { '-98' }))`,
@@ -82,7 +91,17 @@ function whyFailed(r) {
   return `安装程序退出码 ${r.code}${hint ? `（${hint}）` : ''}`;
 }
 
-const NO_TASKS = ['/MERGETASKS=!autostart,!firewall,!desktopicon'];
+// 默认模式刻意排除 autostart/firewall/desktopicon（那三条会改本机全局状态，日常自检不该动）。
+// 带 `--with-tasks` 时会**真的勾上 autostart + firewall** 装一次，用来验装机向导那两条路径
+// 到底生不生效 —— 它必须跑完就把改动的东西撤干净，见下面的回滚段。
+const WITH_TASKS = process.argv.includes('--with-tasks');
+const NO_TASKS = WITH_TASKS ? [] : ['/MERGETASKS=!autostart,!firewall,!desktopicon'];
+if (WITH_TASKS) {
+  console.log('  ⚠️ --with-tasks：这次会真写 HKLM 启动项、真加两条防火墙规则（桌面图标仍排除）');
+  console.log('     跑完这一段会逐项撤销并复核；中途失败也要手工检查这三样：');
+  console.log('       HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run 的 WMS-Tray 值');
+  console.log("       防火墙规则 'WMS 仓库管理系统 (TCP 80)' / '(TCP 443)'");
+}
 // /NOCLOSEAPPLICATIONS 现在是**保险**而不是必需：.iss 已经不用 AppMutex 了
 // （Inno 的 mutex 检测发生在 PrepareToInstall 之前，会先让用户关掉托盘而服务不会被停 ——
 //  那个顺序正好落回"服务占着查询引擎 DLL"的坑，详见 wms.iss 里 [Setup] 那段注释）。
@@ -91,6 +110,7 @@ const COMMON = ['/VERYSILENT', '/NORESTART', '/SUPPRESSMSGBOXES', '/NOCLOSEAPPLI
 /** 每一步单独一个日志，且写在临时目录**外面**：失败时整个 workDir 会被清掉，
  *  日志跟着一起没就等于什么都没查到（放 .artifacts\installer-logs\，每次覆盖） */
 const LOG_DIR = path.join(ROOT, '.artifacts', 'installer-logs');
+fs.rmSync(LOG_DIR, { recursive: true, force: true }); // 必须先清：否则失败时 dumpLog 会把**上一轮**的日志当成本轮的打出来（2026-11-29 实际误导过一次）
 fs.mkdirSync(LOG_DIR, { recursive: true });
 const logFor = (tag) => path.join(LOG_DIR, `${tag}.log`);
 
@@ -140,6 +160,21 @@ try {
     console.log('  · 镜像目录不在，跳过文件数比对（正常发版流程里 setup.exe 就是用它编的）');
   }
 
+  if (WITH_TASKS) {
+    console.log('\n【1b】装机向导的勾选框到底生不生效（默认模式跳过的就是这一段）');
+    const run = (s) => String(spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', s], { encoding: 'utf8' }).stdout || '').trim();
+    // 读启动项刻意**不用我们自己的实现**：同一份代码读写，bug 会一起错，测出来的是"我猜的和代码算的一样"
+    const b64 = (run(
+      `[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((Get-Item -LiteralPath 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run').GetValue('WMS-Tray','')))`,
+    ).match(/[A-Za-z0-9+/=]{8,}/) ?? [''])[0];
+    const val = b64 ? Buffer.from(b64, 'base64').toString('utf8') : '';
+    ok('勾了「开机自动启动」→ HKLM 里真有 WMS-Tray，且指向本次装的这一份', val === `"${APP}\\WMS-Tray.exe"`, JSON.stringify(val));
+    const fw = run("(@(Get-NetFirewallRule -DisplayName 'WMS 仓库管理系统 (TCP 80)','WMS 仓库管理系统 (TCP 443)' -ErrorAction SilentlyContinue).Count)");
+    ok('勾了「允许局域网访问」→ 两条防火墙规则真的加上了（复用的是 open-firewall.ps1）', Number(fw) >= 2, `命中 ${fw} 条`);
+    const acl = run(`(icacls ${JSON.stringify(APP + '\\data')}) -join ' '`);
+    ok('data 目录真给了 Users 修改权限（[Dirs] 的 users-modify，防"装完能打开、一入库就 500"）', /(UI|Users)[^)]*\(?M\)?/i.test(acl), acl.slice(0, 150) || '（icacls 没输出）');
+  }
+
   // ------------------------------------------------------------ 2) 放哨兵，再覆盖安装
   console.log('\n【2】覆盖安装（关键：现场数据一个字都不能动）');
   fs.writeFileSync(SENTINEL, '现场数据的替身：这一步之后它必须还在');
@@ -165,16 +200,43 @@ try {
     `大小 ${fs.statSync(dbPath).size} / 期望 ${dbLen}`,
   );
 
-  // ------------------------------------------------------------ 3) 静默卸载
-  console.log('\n【3】静默卸载（默认必须保留数据）');
+  // ------------------------------------------------------------ 3) 卸载
+  console.log(WITH_TASKS
+    ? '\n【3】带界面的卸载 —— 请在弹出的确认框里点「是」（连数据一起删）：这次验的是确认框那条分支'
+    : '\n【3】静默卸载（默认必须保留数据）');
   const unins = path.join(APP, 'unins000.exe');
   ok('卸载器在 {app} 根上（不在暂存目录、也不在 data\\）', fs.existsSync(unins));
-  const third = runElevated(unins, ['/SILENT', '/VERYSILENT', '/NORESTART', '/SUPPRESSMSGBOXES', `/LOG=${logFor('uninstall')}`]);
+  const third = runElevated(unins, WITH_TASKS ? [] : ['/SILENT', '/VERYSILENT', '/NORESTART', '/SUPPRESSMSGBOXES', `/LOG=${logFor('uninstall')}`]);
   ok('卸载退出码为 0', third.code === 0, whyFailed(third));
-  if (third.code !== 0) dumpLog('uninstall');
+  if (third.code !== 0 && !WITH_TASKS) dumpLog('uninstall');
   ok('程序文件被删掉了', !fs.existsSync(path.join(APP, 'WMS-Tray.exe')));
-  ok('data\\sentinel.txt 保留下来', fs.existsSync(SENTINEL));
-  ok('数据库也保留下来', fs.existsSync(dbPath));
+  if (WITH_TASKS) {
+    ok('点了「是」之后 data\\ 真被删（确认框那条分支不只是写着好看）', !fs.existsSync(path.join(APP, 'data')), fs.existsSync(path.join(APP, 'data')) ? 'data 还在' : '已删净');
+  } else {
+    ok('data\\sentinel.txt 保留下来', fs.existsSync(SENTINEL));
+    ok('数据库也保留下来', fs.existsSync(dbPath));
+  }
+
+  // ------------------------------------------------------------ 4) 撤销这次改的全局状态
+  // 卸载器**不会**替我们撤销 [Run] 做的事：HKLM 启动项与防火墙规则都得自己清。
+  // 清完再读一次确认，而不是相信"命令跑了"。
+  if (WITH_TASKS) {
+    console.log('\n【4】撤销本次改动的全局状态（启动项 + 防火墙规则）');
+    const cleanup = [
+      `Remove-ItemProperty -LiteralPath 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run' -Name 'WMS-Tray' -ErrorAction SilentlyContinue`,
+      `Remove-NetFirewallRule -DisplayName 'WMS 仓库管理系统 (TCP 80)','WMS 仓库管理系统 (TCP 443)' -ErrorAction SilentlyContinue`,
+      `$v = (Get-Item -LiteralPath 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run').GetValue('WMS-Tray','')`,
+      `if ($v -eq '' -and @(Get-NetFirewallRule -DisplayName 'WMS 仓库管理系统 (TCP 80)','WMS 仓库管理系统 (TCP 443)').Count -eq 0) { exit 0 } else { exit 9 }`,
+    ].join('; ');
+    const c = runElevated('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', cleanup]);
+    // 提权进程的 stdout 拿不到（Start-Process 没接管道），判据只能走**退出码**：
+    // 撤销在子进程里做完，它自己读回来、干净就 exit 0，否则 exit 9。
+    // 上一版是"跑完再解析子进程打印的 CLEAN-*"，于是永远读不到，把成功的撤销报成失败。
+    ok('撤销完成：HKLM 没有 WMS-Tray、两条防火墙规则都没了（提权进程自查后 exit 0）', c.code === 0, `退出码 ${c.code}（9 = 撤销后仍读到残留，-99 = 授权没点或 PS 报错）`);
+    // 非提权也能读这个键，再独立确认一次，免得只信子进程自己的话
+    const now = String(spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', "(Get-Item 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run').GetValue('WMS-Tray','')"], { encoding: 'utf8' }).stdout || '').trim();
+    ok('本机侧独立复核：启动项确实没有 WMS-Tray', now === '', JSON.stringify(now));
+  }
 } catch (err) {
   console.error('\n✗ ' + String(err?.message ?? err));
   failed++;

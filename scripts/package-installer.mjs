@@ -102,6 +102,8 @@ function buildInstallerMirror(srcDir) {
   fs.rmSync(out, { recursive: true, force: true });
   let linked = 0;
   let copied = 0;
+  const names = new Set();
+  fs.mkdirSync(out, { recursive: true });
   const walk = (rel) => {
     const from = rel ? path.join(srcDir, rel) : srcDir;
     for (const e of fs.readdirSync(from, { withFileTypes: true })) {
@@ -114,6 +116,7 @@ function buildInstallerMirror(srcDir) {
         walk(srcRel);
         continue;
       }
+      names.add(srcRel.split(path.sep).join('/'));
       try {
         fs.linkSync(src, dst);
         linked++;
@@ -123,13 +126,12 @@ function buildInstallerMirror(srcDir) {
       }
     }
   };
-  fs.mkdirSync(out, { recursive: true });
   walk('');
   console.log(`  镜像目录：${path.relative(ROOT, out)}（硬链 ${linked} 个${copied ? `，退回复制 ${copied} 个` : ''}，已排除 data/backups/logs）`);
   if (copied > 200) {
     console.warn(`⚠️  有 ${copied} 个文件没能硬链（多半跨卷）—— 镜像会占额外磁盘，但不影响产物正确性`);
   }
-  return { dir: out, files: linked + copied };
+  return { dir: out, files: names.size, names };
 }
 
 const mirror = buildInstallerMirror(STAGE);
@@ -189,16 +191,29 @@ if (st.size < 40 * 1024 * 1024) fail(`setup.exe 只有 ${mb}MB，不像装了整
 
 const total = (log.match(/Total \d+ file\(s\)/) ?? [])[0] || '';
 /**
- * 逐文件行必须和镜像里的文件数对得上。
- * 这条比"装完之后数文件"便宜得多（不用 UAC、不用一分多钟安装），抓的却是同一件事：
- * `Excludes` 写宽了一次，ISCC 照样退出码 0，而包静默少了 845 个文件。
+ * 逐文件行必须与镜像**精确等量**。
+ *
+ * 上一版这里写的是"≥ 镜像的 90%"，2026-11-29 拿变异试了一次就露馅：把
+ * `Excludes: "data\*"` 加回去（就是当初静默少装 845 个文件的那个写法），
+ * 它打印出"逐文件 13,994 条 / 镜像 14,835 个"照样放行 —— 一条抓不住目标 bug 的门禁，
+ * 比没有门禁更危险，因为它让人以为查过了。阈值松紧没有依据，等值才有。
+ *
+ * 取的是镜像目录**之后**那段相对路径，所以 Inno 自己的支持文件（Setup.e32 等）
+ * 不会被算进来；镜像里每个文件都该出现一次，多一次少一次都是问题。
  */
+const escSrc = SRC_DIR.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\\\\/g, '[\\\\/]');
 const seen = new Set();
-for (const m of log.matchAll(/^[ \t]+[A-Za-z][A-Za-z ]*:[ \t]*.+?[\\/]([\w.@[\- ][^\r\n]*?)\r?$/gm)) {
-  seen.add(m[1]);
+for (const m of log.matchAll(new RegExp('^[ \\t]+[A-Za-z][A-Za-z ]*:[ \\t]*' + escSrc + '[\\\\/]([^\\r\\n]+?)[ \\t]*$', 'gim'))) {
+  seen.add(m[1].trim().replace(/\\/g, '/'));
 }
 console.log(`  ✓ ${OUT_BASE}.exe  ${mb}MB  sha256 ${sha}…（ISCC 逐文件 ${seen.size} 条 / 镜像 ${mirror.files} 个，${total || '未打印总数'}）`);
-if (mirror.files > 0 && seen.size < mirror.files * 0.9) {
-  fail(`ISCC 只报告处理了 ${seen.size} 个文件，而镜像里有 ${mirror.files} 个 —— 有东西被静默排掉了，这个包不能用`);
+if (seen.size !== mirror.files) {
+  const missing = [...mirror.names].filter((f) => !seen.has(f));
+  const extra = [...seen].filter((f) => !mirror.names.has(f));
+  fail(
+    `ISCC 报告处理的文件数（${seen.size}）与镜像里的文件数（${mirror.files}）不相等 —— ` +
+      `少 ${missing.length} 个、多 ${extra.length} 个。少的前几个：${missing.slice(0, 5).join('、') || '（无）'}；` +
+      `多的前几个：${extra.slice(0, 5).join('、') || '（无）'}。这个包不要用`,
+  );
 }
 console.log(`    编译用时 ${((Date.now() - startedAt) / 1000).toFixed(0)} 秒`);

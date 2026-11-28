@@ -24,7 +24,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync, execSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { webIsStale } from './lib/instance.mjs';
 import { parseNodeMin } from '../src/shared/upgrade.ts';
 import { buildUpgradePackage, listMigrations } from '../src/server/services/upgrade-package.ts';
@@ -705,7 +705,9 @@ for (const target of TARGETS) {
   // 产物少 300~1500 个文件却仍然"看着像成功" —— 这类静默少文件比直接报错危险得多。
   const stageFiles = countFiles(stage);
   console.log('  压缩中…');
-  let packed = -1;
+  // 不写初值：两条分支各自都会赋值，而下面那句比较才是判据 ——
+  // 留个 -1 当哨兵反而会让"哪条分支没跑"这种问题被哨兵值掩盖成"少了一个文件"
+  let packed;
   if (linux) {
     const tar = gnuTar();
     // 全部用相对路径 + cwd：GNU tar 在 Git Bash 下拿到 `D:\...` 这种绝对路径会写失败
