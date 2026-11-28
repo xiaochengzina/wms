@@ -233,7 +233,7 @@ export default function Customers() {
         <Form form={filterForm} layout="vertical" onFinish={(v) => { setFilters(v); setPage(1); }}>
           <Flex gap={12} wrap style={{ marginBottom: 12 }}>
             <Form.Item name="q" label="关键字" style={{ marginBottom: 0 }}>
-              <Input
+              <Input autoComplete="off"
                 allowClear
                 placeholder="名称 / 编码 / 联系人 / 电话"
                 style={{ width: 280 }}
@@ -329,7 +329,7 @@ export default function Customers() {
             label="客户名称"
             rules={[{ required: true, message: '请填写客户名称' }, { max: 120, message: '名称最多 120 字' }]}
           >
-            <Input placeholder="如 城东数码 / 张三" onPressEnter={() => form.submit()} />
+            <Input autoComplete="off" placeholder="如 城东数码 / 张三" onPressEnter={() => form.submit()} />
           </Form.Item>
           {!editing && (
             <Typography.Text type="secondary" className="wms-num" style={{ fontSize: 12, marginBottom: 12, display: 'block' }}>
@@ -338,17 +338,17 @@ export default function Customers() {
           )}
           <Flex gap={12} wrap>
             <Form.Item name="contact" label="联系人" style={{ minWidth: 180 }}>
-              <Input placeholder="选填" />
+              <Input autoComplete="off" placeholder="选填" />
             </Form.Item>
             <Form.Item name="phone" label="电话" style={{ minWidth: 180 }}>
-              <Input placeholder="选填" />
+              <Input autoComplete="off" placeholder="选填" />
             </Form.Item>
           </Flex>
           <Form.Item name="address" label="地址">
-            <Input placeholder="选填" />
+            <Input autoComplete="off" placeholder="选填" />
           </Form.Item>
           <Form.Item name="remark" label="备注">
-            <Input.TextArea rows={2} placeholder="选填，如结算方式、常配机型" />
+            <Input.TextArea autoComplete="off" rows={2} placeholder="选填，如结算方式、常配机型" />
           </Form.Item>
           {editing && (
             <Form.Item name="active" label="启用" valuePropName="checked">

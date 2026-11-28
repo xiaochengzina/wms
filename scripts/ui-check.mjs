@@ -1427,7 +1427,7 @@ await step('query', async () => {
   await shot('15-query');
 
   // 按 CPU 缩小范围
-  await page.getByPlaceholder('如 i7-1365U').fill('i7');
+  await page.locator('#cpu').fill('i7');
   await page.getByRole('button', { name: /查\s*询/ }).click();
   await page.waitForTimeout(1000);
   await shot('16-query-cpu');
@@ -2136,6 +2136,122 @@ await step('users', async () => {
   await page.getByRole('button', { name: '新增用户' }).waitFor({ timeout: WAIT });
   await page.waitForTimeout(700);
   await shot('14-users');
+});
+
+// ---------------------------------------------------------------- 型号 / CPU / 显卡的下拉候选
+/**
+ * 这两个页的候选值来自 /options 的 specs，筛选是**服务端**筛的，所以断言看的是
+ * "界面自己发出的请求带了什么参数"以及"KPI 合计跟着筛选变了没"：
+ * 只验下拉能不能打开，等于没验筛选。
+ * 放在 pagination-size 之后：那一步也走库位查询页，不能被这里留下的筛选条件干扰。
+ */
+await step('spec-options', async () => {
+  const opts = await apiGet('/options');
+  const specs = opts?.specs;
+  if (!specs?.models?.length || !specs?.cpus?.length) {
+    throw new Error(`/options 没给候选值，这一条等于没测：${JSON.stringify(specs ?? null).slice(0, 90)}`);
+  }
+  const bad = [];
+  const DROPDOWN = '.ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option';
+
+  // ---- 库位查询：点开 → 有候选 → 选一条后界面发出的请求带上 model=
+  const seenSerials = [];
+  const onSerials = (res) => {
+    if (!res.url().includes('/api/stock/serials?')) return;
+    const u = new URL(res.url());
+    seenSerials.push({ model: u.searchParams.get('model'), cpu: u.searchParams.get('cpu') });
+  };
+  page.on('response', onSerials);
+  try {
+    await page.locator('.ant-menu-item', { hasText: '库位查询' }).first().click();
+    await page.getByText('按型号、配置或序列号查机器放在哪个库位').waitFor({ timeout: WAIT });
+    await page.waitForTimeout(1200);
+
+    await page.locator('#model').click();
+    await page.waitForTimeout(900);
+    const firstOpts = await page.locator(DROPDOWN).allInnerTexts();
+    if (firstOpts.length === 0) bad.push(`型号下拉点开是空的（接口给了 ${specs.models.length} 个候选）`);
+    else if (!specs.models.includes(firstOpts[0].trim())) bad.push(`下拉第一项「${firstOpts[0].trim()}」不在接口候选里`);
+
+    if (firstOpts.length) {
+      const picked = firstOpts[0].trim();
+      await page.locator(DROPDOWN).first().click();
+      await page.waitForTimeout(1200);
+      if (!seenSerials.some((s) => s.model === picked)) {
+        bad.push(`选了「${picked}」之后界面请求没带 model=（最近几次：${JSON.stringify(seenSerials.slice(-3))}）`);
+      }
+      const rowsAfter = await page.locator('.ant-table-tbody .ant-table-row').count();
+      const apiAfter = await apiGet(`/stock/serials?model=${encodeURIComponent(picked)}&status=IN_STOCK&pageSize=20`);
+      if (rowsAfter > 0 && (apiAfter.items ?? []).length === 0) bad.push(`界面筛出 ${rowsAfter} 行，接口说这个型号一台在库都没有`);
+    }
+
+    // 回车仍然要能查（改成 AutoComplete 后最容易悄悄丢掉的就是 onPressEnter）
+    await page.getByRole('button', { name: /重\s*置/ }).click();
+    await page.waitForTimeout(700);
+    const typed = specs.models[0].slice(0, 4);
+    seenSerials.length = 0;
+    await page.locator('#model').fill(typed);
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(1200);
+    if (!seenSerials.some((s) => s.model === typed)) {
+      bad.push(`在型号框里输入后按回车没有发请求（输入「${typed}」，最近：${JSON.stringify(seenSerials.slice(-3))}）`);
+    }
+
+    // ---- 在库机型：三个初步筛选框都在，输入 CPU 前缀防抖后发给服务端，KPI 合计跟着变
+    await page.locator('.ant-menu-item', { hasText: '在库机型' }).first().click();
+    await page.getByText('配置明细').first().waitFor({ timeout: WAIT });
+    await page.waitForTimeout(1200);
+    for (const id of ['ms-model', 'ms-cpu', 'ms-gpu']) {
+      if (!(await page.locator('#' + id).count())) bad.push(`在库机型页缺少初步筛选框 #${id}`);
+    }
+    const cpuSeed = specs.cpus[0];
+    const seenStats = [];
+    const onStats = (res) => {
+      if (!res.url().includes('/api/stock/model-stats?')) return;
+      seenStats.push(new URL(res.url()).searchParams.get('cpu'));
+    };
+    page.on('response', onStats);
+    try {
+      await page.locator('#ms-cpu').fill(cpuSeed);
+      // 防抖 300ms + 一次往返，给到 3 秒：机器忙时也不该把"还没发出去"读成"没发出去"
+      await page.waitForTimeout(3000);
+      if (!seenStats.includes(cpuSeed)) {
+        bad.push(`在库机型输入 CPU「${cpuSeed}」后没发出带 cpu= 的请求（抓到：${JSON.stringify(seenStats.slice(-4))}）`);
+      }
+      const filtered = await apiGet(`/stock/model-stats?cpu=${encodeURIComponent(cpuSeed)}`);
+      // KPI 卡的数字不是 antd Statistic（是 StatCard 自己排的 div.wms-num），
+      // 按卡片标题定位再取那格数字，别用 .ant-statistic-* 这种不存在的类名
+      const kpi = await page.evaluate(() => {
+        const card = [...document.querySelectorAll('.ant-card')].find((c) =>
+          (c.querySelector('.ant-card-body > span, .ant-typography')?.textContent || '').trim() === '在库台数'
+          || (c.textContent || '').trim().startsWith('在库台数'),
+        );
+        const cell = card?.querySelector('div.wms-num');
+        return cell ? (cell.textContent || '').trim() : null;
+      });
+      if (kpi === null) throw new Error('在库机型页找不到「在库台数」KPI 卡（选择器失效，这一条等于没测）');
+      const kpiNum = Number((kpi.match(/[\d,]+/g) ?? ['0'])[0].replace(/,/g, ''));
+      if (kpiNum !== filtered.totalQty) {
+        bad.push(`筛选后 KPI「在库台数」界面 ${kpiNum} / 接口 ${filtered.totalQty} —— 合计必须跟着筛选走`);
+      }
+      // 清空按钮出现并把条件清掉
+      const clearBtn = page.getByRole('button', { name: '清空初步筛选' });
+      if (!(await clearBtn.count())) bad.push('有初步筛选时没有出现「清空初步筛选」按钮');
+      else {
+        await clearBtn.click();
+        await page.waitForTimeout(2500);
+        const after = await page.locator('#ms-cpu').inputValue();
+        if (after) bad.push(`点了清空，CPU 框里还留着「${after}」`);
+      }
+    } finally {
+      page.off('response', onStats);
+    }
+  } finally {
+    page.off('response', onSerials);
+  }
+
+  if (bad.length) errors.push(`[spec-options] ${bad.slice(0, 6).join(' ; ')}`);
+  else console.log(`     型号/CPU/显卡候选来自接口、选中与回车都会发请求、KPI 合计跟着筛选变（候选 ${specs.models.length} 个型号）`);
 });
 
 // ---------------------------------------------------------------- 1080p 下表格不许出横向滚动条

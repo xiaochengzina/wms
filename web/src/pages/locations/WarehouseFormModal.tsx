@@ -42,16 +42,16 @@ export function WarehouseFormModal({
         onFinish={(v) => editing && onSave({ ...v, id: editing.id })}
       >
         <Form.Item name="code" label="仓库编码" rules={[{ required: true, message: '请输入编码' }]} extra="如 WH-01，全站唯一">
-          <Input placeholder="WH-01" onPressEnter={() => form.submit()} />
+          <Input autoComplete="off" placeholder="WH-01" onPressEnter={() => form.submit()} />
         </Form.Item>
         <Form.Item name="name" label="仓库名称" rules={[{ required: true, message: '请输入名称' }]}>
-          <Input placeholder="中心仓" onPressEnter={() => form.submit()} />
+          <Input autoComplete="off" placeholder="中心仓" onPressEnter={() => form.submit()} />
         </Form.Item>
         <Form.Item name="address" label="地址">
-          <Input placeholder="选填，如 高新区天府二街 88 号" />
+          <Input autoComplete="off" placeholder="选填，如 高新区天府二街 88 号" />
         </Form.Item>
         <Form.Item name="manager" label="负责人">
-          <Input placeholder="选填" />
+          <Input autoComplete="off" placeholder="选填" />
         </Form.Item>
       </Form>
     </Modal>

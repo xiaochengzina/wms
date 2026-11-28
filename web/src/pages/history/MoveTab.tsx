@@ -86,7 +86,7 @@ export function MoveTab() {
           <Row gutter={[16, 0]}>
             <Col xs={24} md={12} lg={7}>
               <Form.Item name="keyword" label="关键字">
-                <Input
+                <Input autoComplete="off"
                   allowClear
                   prefix={<SearchOutlined style={{ color: 'rgba(0,0,0,0.25)' }} />}
                   placeholder="按 SN 或操作人搜索"

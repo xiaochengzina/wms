@@ -579,7 +579,7 @@ export default function Stocktake() {
             label="备注"
             rules={[{ max: 200, message: '备注不能超过 200 字' }]}
           >
-            <Input placeholder="可选，如：月度盘点 / 抽盘" onPressEnter={() => createForm.submit()} />
+            <Input autoComplete="off" placeholder="可选，如：月度盘点 / 抽盘" onPressEnter={() => createForm.submit()} />
           </Form.Item>
         </Form>
       </Modal>

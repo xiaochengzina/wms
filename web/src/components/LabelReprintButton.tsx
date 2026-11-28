@@ -80,7 +80,7 @@ export default function LabelReprintButton() {
             <Typography.Text type="secondary" style={{ fontSize: 13 }}>
               序列号（扫码枪连续扫，或粘贴多个）
             </Typography.Text>
-            <Input.TextArea
+            <Input.TextArea autoComplete="off"
               autoFocus
               rows={3}
               className="wms-sn"

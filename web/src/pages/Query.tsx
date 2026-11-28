@@ -4,12 +4,13 @@ import { App as AntApp, Button, Card, Col, Empty, Flex, Form, Input, Row, Select
 import { ReloadOutlined, SearchOutlined } from '@ant-design/icons';
 import { useQuery } from '@tanstack/react-query';
 import { api, fmtDate } from '../api';
-import type { Paged, SerialItem } from '../types';
+import type { Options, Paged, SerialItem } from '../types';
 import { PAGINATION, SERIAL_STATUS } from '@shared/constants';
 import { BRAND } from '../theme';
 import PageContainer from '../ui/PageContainer';
-import { EmptyCell, Money, SerialStatusTag, SnText } from '../ui/Bits';
+import { EmptyCell, Money, SerialStatusTag, SnText, SpecsTruncatedHint } from '../ui/Bits';
 import { stockKey } from '../queryKeys';
+import { SpecAutoComplete } from '../ui/SpecAutoComplete';
 
 interface Filters {
   sn?: string;
@@ -28,6 +29,15 @@ export default function Query() {
   const [filters, setFilters] = useState<Filters>(INITIAL);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(PAGINATION.defaultPageSize);
+
+
+  /** 型号 / CPU / 显卡的候选值来自 /options 的 specs（去重后的字面值，含停用型号） */
+  const options = useQuery({
+    queryKey: stockKey('options'),
+    queryFn: () => api.get<Options>('/options').catch((err) => { message.error((err as Error).message); throw err; }),
+    retry: 0,
+  });
+  const specs = options.data?.specs;
 
   /** 「内存/硬盘」合写一栏：16+512 → 内存 16、硬盘 512 */
   const params = useMemo(() => {
@@ -85,27 +95,27 @@ export default function Query() {
           <Row gutter={[16, 0]}>
             <Col xs={24} md={12} lg={6}>
               <Form.Item name="model" label="型号">
-                <Input allowClear placeholder="如 ThinkPad X1 Carbon" onPressEnter={() => form.submit()} />
+                <SpecAutoComplete options={specs?.models} placeholder="如 ThinkPad X1 Carbon" onSubmit={() => form.submit()} />
               </Form.Item>
             </Col>
             <Col xs={12} md={5} lg={4}>
               <Form.Item name="cpu" label="CPU">
-                <Input allowClear placeholder="如 i7-1365U" onPressEnter={() => form.submit()} />
+                <SpecAutoComplete options={specs?.cpus} placeholder="如 i7-1365U" onSubmit={() => form.submit()} />
               </Form.Item>
             </Col>
             <Col xs={12} md={3} lg={3}>
               <Form.Item name="gpu" label="显卡">
-                <Input allowClear placeholder="如 核显" onPressEnter={() => form.submit()} />
+                <SpecAutoComplete options={specs?.gpus} placeholder="如 核显" onSubmit={() => form.submit()} />
               </Form.Item>
             </Col>
             <Col xs={12} md={4} lg={4}>
               <Form.Item name="memDisk" label="内存 / 硬盘" tooltip="可以只填一个，也可以填 16+512 同时匹配">
-                <Input allowClear placeholder="16+512" onPressEnter={() => form.submit()} />
+                <Input allowClear placeholder="16+512" autoComplete="off" onPressEnter={() => form.submit()} />
               </Form.Item>
             </Col>
             <Col xs={12} md={5} lg={4}>
               <Form.Item name="sn" label="序列号">
-                <Input allowClear placeholder="扫码或输入" onPressEnter={() => form.submit()} />
+                <Input allowClear placeholder="扫码或输入" autoComplete="off" onPressEnter={() => form.submit()} />
               </Form.Item>
             </Col>
             <Col xs={12} md={5} lg={3}>
@@ -129,6 +139,7 @@ export default function Query() {
             <Button icon={<ReloadOutlined />} onClick={reset}>
               重置
             </Button>
+            <SpecsTruncatedHint truncated={specs?.truncated} />
             {data && rows.length > 0 && (
               <Typography.Text type="secondary" style={{ fontSize: 13 }}>
                 本页涉及 <b style={{ color: BRAND.primary }}>{locCount}</b> 个库位

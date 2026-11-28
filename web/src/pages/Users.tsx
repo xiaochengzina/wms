@@ -306,7 +306,7 @@ export default function Users() {
           <Row gutter={[16, 0]}>
             <Col xs={24} md={10}>
               <Form.Item name="q" label="关键字">
-                <Input
+                <Input autoComplete="off"
                   allowClear
                   placeholder="用户名或姓名，如 zhangsan / 张三"
                   onPressEnter={() => filterForm.submit()}
@@ -423,7 +423,7 @@ export default function Users() {
           <Row gutter={12}>
             <Col xs={24} sm={12}>
               <Form.Item name="displayName" label="姓名" rules={[{ required: true, message: '请填写姓名' }]}>
-                <Input placeholder="真实姓名" />
+                <Input autoComplete="off" placeholder="真实姓名" />
               </Form.Item>
             </Col>
             <Col xs={24} sm={12}>

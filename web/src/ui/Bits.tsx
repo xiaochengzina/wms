@@ -174,6 +174,21 @@ export function OptionsLimitHint({
   );
 }
 
+/**
+ * 型号 / CPU / 显卡下拉候选被截断时的提示。
+ *
+ * 和 OptionsLimitHint 分开是因为它们说的是两件事：那个讲"档案加载了几条"，
+ * 这个讲"候选列表可能缺项、但输入框照样能自由输入"。
+ */
+export function SpecsTruncatedHint({ truncated }: { truncated?: boolean }) {
+  if (!truncated) return null;
+  return (
+    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+      型号候选一次只取 {LIMITS.optionsProducts} 个，下拉里没看到不等于系统里没有 —— 仍可直接输入完整名称再查。
+    </Typography.Text>
+  );
+}
+
 /** KPI 统计卡 */
 export function StatCard({
   title,

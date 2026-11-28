@@ -1626,6 +1626,76 @@ async function main() {
     '',
   );
 
+  // ---------------------------------------------------------------- 机型统计的初步筛选（型号 / CPU / 显卡）
+  // 这组断言守的是"合计跟着筛选走"：界面那三张 KPI 卡与导出的合计行都取 totalQty，
+  // 如果筛选只过滤明细而不过滤合计，用户看到的就是"筛完只剩 3 台、合计仍写 8000 台"。
+  const pickCpu = (stats?.items ?? []).find((i) => i.cpu)?.cpu ?? '';
+  const pickModel = (stats?.items ?? [])[0]?.name ?? '';
+  const pickGpu = (stats?.items ?? []).find((i) => i.gpu)?.gpu ?? '';
+  const cpuShort = pickCpu.slice(0, Math.max(2, Math.min(4, pickCpu.length)));
+  const statsCpu = (await call(`/stock/model-stats?cpu=${encodeURIComponent(cpuShort)}`)).data;
+  check('CPU 初步筛选能取到结果', Array.isArray(statsCpu?.items), String(statsCpu?.items?.length));
+  check(
+    `CPU 筛选后每一项都含「${cpuShort}」`,
+    (statsCpu?.items ?? []).every((i) => i.cpu.toLowerCase().includes(cpuShort.toLowerCase())),
+    (statsCpu?.items ?? []).map((i) => i.cpu).slice(0, 4).join(','),
+  );
+  check(
+    'CPU 筛选后合计 = 明细之和（合计跟着筛选走，不是全量）',
+    (statsCpu?.items ?? []).reduce((s, i) => s + i.qty, 0) === statsCpu?.totalQty,
+    `${(statsCpu?.items ?? []).reduce((s, i) => s + i.qty, 0)} / ${statsCpu?.totalQty}`,
+  );
+  check('CPU 筛选后台数 ≤ 全量', (statsCpu?.totalQty ?? 0) <= (stats?.totalQty ?? 0), `${statsCpu?.totalQty} / ${stats?.totalQty}`);
+  check(
+    'CPU 筛选大小写不敏感（与 /stock/serials 的 contains 同一口径）',
+    JSON.stringify((await call(`/stock/model-stats?cpu=${encodeURIComponent(cpuShort.toUpperCase())}`)).data?.items) ===
+      JSON.stringify(statsCpu?.items),
+    `${cpuShort} vs ${cpuShort.toUpperCase()}`,
+  );
+  const statsModel = (await call(`/stock/model-stats?model=${encodeURIComponent(pickModel.slice(0, 4))}`)).data;
+  check(
+    `型号筛选后每一项都含「${pickModel.slice(0, 4)}」`,
+    (statsModel?.items ?? []).every((i) => i.name.includes(pickModel.slice(0, 4))),
+    (statsModel?.items ?? []).map((i) => i.name).slice(0, 3).join(','),
+  );
+  const statsGpu = (await call(`/stock/model-stats?gpu=${encodeURIComponent(pickGpu)}`)).data;
+  check(
+    '显卡筛选只返回匹配该显卡的配置',
+    (statsGpu?.items ?? []).every((i) => i.gpu.toLowerCase().includes(pickGpu.toLowerCase())),
+    String(statsGpu?.groups),
+  );
+  const statsBoth = (await call(`/stock/model-stats?model=${encodeURIComponent(pickModel.slice(0, 4))}&cpu=${encodeURIComponent(cpuShort)}`)).data;
+  check(
+    '两个条件同时给时取交集（不多于任一单条件）',
+    (statsBoth?.totalQty ?? 0) <= Math.min(statsModel?.totalQty ?? 0, statsCpu?.totalQty ?? 0),
+    `${statsBoth?.totalQty} / ${statsModel?.totalQty} / ${statsCpu?.totalQty}`,
+  );
+  const statsNone = await call('/stock/model-stats?model=%24%24%E4%B8%8D%E5%AD%98%E5%9C%A8');
+  check(
+    '筛选无结果是 200 + 空数组，不是报错',
+    statsNone.status === 200 && (statsNone.data?.items ?? []).length === 0 && statsNone.data?.totalQty === 0,
+    `${statsNone.status} / ${JSON.stringify(statsNone.data)?.slice(0, 60)}`,
+  );
+
+  // /options 的候选值：界面那三个下拉框的数据源。缺了或掺空串，表现就是"下拉是空的"
+  const optsSpecs = (await call('/options')).data?.specs;
+  check(
+    '/options 带 specs 三组候选',
+    Array.isArray(optsSpecs?.models) && Array.isArray(optsSpecs?.cpus) && Array.isArray(optsSpecs?.gpus),
+    JSON.stringify(Object.keys(optsSpecs ?? {})),
+  );
+  check(
+    '候选值非空、已去重',
+    (optsSpecs?.models ?? []).length > 0 && (optsSpecs?.cpus ?? []).length > 0 && new Set(optsSpecs.models).size === optsSpecs.models.length,
+    `${optsSpecs?.models?.length} 个型号`,
+  );
+  check(
+    '候选值里没有空串与首尾空白',
+    (optsSpecs?.models ?? []).concat(optsSpecs?.cpus ?? [], optsSpecs?.gpus ?? []).every((v) => v && v === v.trim()),
+    JSON.stringify((optsSpecs?.models ?? []).slice(0, 2)),
+  );
+  check('候选值确实来自型号档案（拿统计里第一个型号回查）', (optsSpecs?.models ?? []).includes(pickModel), pickModel);
+
   check('大屏也按配置细分返回 models', Array.isArray(screenNow?.models) && screenNow.models.length > 0, '');
   check('大屏 models 条数不超过 8', (screenNow?.models ?? []).length <= 8, String(screenNow?.models?.length));
   check(
@@ -1888,6 +1958,30 @@ async function main() {
   check('机型统计可导出 CSV', modelsCsv.charCodeAt(0) === 0xfeff, String(modelsCsv.charCodeAt(0)));
   check('CSV 表头正确（不含品牌）', modelsCsv.includes('型号,CPU,显卡,在库数量'), modelsCsv.slice(1, 30));
   check('CSV 带合计行', modelsCsv.includes('合计'), '');
+
+  // 导出必须跟着初步筛选走：否则"屏幕上筛完 3 行、导出来 200 行"，
+  // 而用户拿导出当台账，差异不会报错，只会安静地错下去。
+  // 统计与导出**连着取**：中间那些用例会改库存，隔了 200 个用例再比，
+  // 差的就不是筛选逻辑而是两次取数之间的真实变动（第一版就是这样误红过 1 台）。
+  const statsCpuNow = (await call(`/stock/model-stats?cpu=${encodeURIComponent(cpuShort)}`)).data;
+  const filteredCsv = (await fetchFile(`/stock/model-stats/export?cpu=${encodeURIComponent(cpuShort)}`)).buf.toString('utf8');
+  const filteredLines = filteredCsv.trim().split('\n').length;
+  check(
+    '导出跟随初步筛选（行数 = 筛选后配置数 + 表头 + 合计行）',
+    filteredLines === (statsCpuNow?.items ?? []).length + 2,
+    `导出 ${filteredLines} 行，筛选后 ${statsCpuNow?.items?.length} 组`,
+  );
+  const filteredTotalLine = filteredCsv.split('\n').find((l) => l.replace(/^\uFEFF/, '').startsWith('合计'));
+  check(
+    '筛选后的导出合计行等于筛选后的台数',
+    (() => {
+      if (!filteredTotalLine) return false;
+      const cells = filteredTotalLine.split(',');
+      // 合计行里「在库数量」是倒数第三格（后面是占比与成本），别按固定列号取
+      return Number(cells[cells.length - 3]) === statsCpuNow?.totalQty;
+    })(),
+    `应为 ${statsCpuNow?.totalQty} 台，导出这一行：${JSON.stringify(filteredTotalLine)}`,
+  );
 
   const modelsDetail = (await fetchFile('/stock/model-stats/export.xlsx?byRam=1&byDisk=1')).buf;
   check('细分后导出文件更大（多了内存/硬盘列）', modelsDetail.length > modelsXlsx.buf.length, `${modelsDetail.length} / ${modelsXlsx.buf.length}`);

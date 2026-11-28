@@ -12,8 +12,18 @@ export async function buildModelSheet(opts: {
   byRam: boolean;
   byDisk: boolean;
   sort?: string;
+  model?: string;
+  cpu?: string;
+  gpu?: string;
 }): Promise<Sheet> {
-  const stats = await computeModelStats({ warehouseId: opts.warehouseId, byRam: opts.byRam, byDisk: opts.byDisk });
+  const stats = await computeModelStats({
+    warehouseId: opts.warehouseId,
+    byRam: opts.byRam,
+    byDisk: opts.byDisk,
+    model: opts.model,
+    cpu: opts.cpu,
+    gpu: opts.gpu,
+  });
   const items = [...stats.items].sort((a, b) =>
     opts.sort === 'asc' ? a.qty - b.qty || a.name.localeCompare(b.name) : b.qty - a.qty || a.name.localeCompare(b.name),
   );
@@ -61,7 +71,14 @@ export async function modelStatsHandler(req: FastifyRequest) {
   const byRam = q.byRam === '1' || q.byRam === 'true';
   const byDisk = q.byDisk === '1' || q.byDisk === 'true';
 
-  const stats = await computeModelStats({ warehouseId: q.warehouseId, byRam, byDisk });
+  const stats = await computeModelStats({
+    warehouseId: q.warehouseId,
+    byRam,
+    byDisk,
+    model: q.model?.trim() || undefined,
+    cpu: q.cpu?.trim() || undefined,
+    gpu: q.gpu?.trim() || undefined,
+  });
   const items = [...stats.items].sort((a, b) =>
     q.sort === 'asc' ? a.qty - b.qty || a.name.localeCompare(b.name) : b.qty - a.qty || a.name.localeCompare(b.name),
   );

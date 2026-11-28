@@ -622,7 +622,7 @@ function AuditSection() {
             </Col>
             <Col xs={12} md={8} lg={5}>
               <Form.Item name="username" label="操作人">
-                <Input allowClear placeholder="用户名" onPressEnter={() => form.submit()} />
+                <Input autoComplete="off" allowClear placeholder="用户名" onPressEnter={() => form.submit()} />
               </Form.Item>
             </Col>
             <Col xs={24} md={8} lg={8}>

@@ -80,7 +80,7 @@ export function ReturnModal({
       />
       <Form form={form} layout="vertical" onFinish={onSubmit} initialValues={{ warehouseId: defaultWarehouseId }}>
         <Form.Item name="sn" label="序列号" rules={[{ required: true, message: '请扫描或输入序列号' }]}>
-          <Input
+          <Input autoComplete="off"
             // 同主表单那条：带 suffix 后 wrapper 会被按钮撑高，锁回 controlHeight
             style={{ ...MONO, height: token.controlHeight }}
             placeholder="扫码枪扫一下，或手工输入，也可相机扫码"
@@ -130,10 +130,10 @@ export function ReturnModal({
           <InputNumber style={{ width: '100%' }} min={0} precision={2} placeholder="留空沿用这台机器当初的入库成本" />
         </Form.Item>
         <Form.Item name="handler" label="经手人">
-          <Input maxLength={60} placeholder="谁收的这台机器" />
+          <Input autoComplete="off" maxLength={60} placeholder="谁收的这台机器" />
         </Form.Item>
         <Form.Item name="remark" label="备注">
-          <Input maxLength={500} placeholder="退货原因、原单据号等" />
+          <Input autoComplete="off" maxLength={500} placeholder="退货原因、原单据号等" />
         </Form.Item>
       </Form>
     </Modal>

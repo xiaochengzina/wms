@@ -33,6 +33,8 @@
 | `web/src/labelPrint.tsx` | 全局打印队列（`LabelPrintProvider`、`labelOfSerial`），单据中心补打、批量补打与库位批量补打共用同一个引擎 |
 | `web/src/queryKeys.ts` | `stockKey(...)` —— **库存派生视图的 queryKey 必须用它起头**；`STOCK_VIEWS` 只是给人看的目录，不再参与刷新逻辑 |
 | `web/src/ui/pagination.ts` | `tablePagination({ page, pageSize, total, unit, setPage, setPageSize })` 与 `localPagination({ pageSize, unit })` —— **表格分页不许在页面里就地写**（`showSizeChanger` / `pageSizeOptions` / `showTotal` 三个键由 `test:conventions` 第 10 条拦）。量词留在调用方，行为收在这里 |
+| `web/src/ui/SpecAutoComplete.tsx` | `SpecAutoComplete` —— 型号 / CPU / 显卡这类「下拉候选 + 仍可自由输入」的筛选框**只用它**。三件事收在里面：候选来自 `/options.specs`、子串过滤口径与后端 `contains` 一致、**回车交还给表单提交**（antd AutoComplete 会在 bubble 阶段先把高亮候选写进输入框，"输了前缀按回车"会变成"按第一条候选查"，所以必须捕获阶段拦；按过方向键则放行给 `onSelect`）。可放进 `Form.Item` 当自定义控件 |
+| `web/src/hooks/useDebounced.ts` | `useDebounced(value, delay)` —— **边输边筛的框必须过它**（在库机型的初步筛选就是）。model-stats 每次要重算全部在库序列号，逐字符发请求等于自己给自己压测。只用于基本类型 |
 | `web/src/refresh.ts` | `refreshStockViews(qc)` —— 动过库存的写操作成功后必须调它，不要在页面里各写各的 `invalidateQueries`。它只失效 `['stock']` 前缀，所以**新页面不需要在这里登记任何东西**，只要 key 用了 `stockKey()` 就自动被覆盖 |
 | `web/src/ui/ExportButton.tsx` | `ExportButton` —— **所有导出入口只用它**（「导出 Excel」+ 小箭头选 CSV，菜单文案也在这里）。以前四个页面各写一遍，结果「在库机型」漂成蓝色主按钮 + 只写「导出」，用户看到的就是同一个功能长得不一样。`test:ui` 有断言盯着 |
 | `web/src/hooks/useIsMobile.ts` | 移动端判断 |
@@ -112,6 +114,17 @@
 
 - 布局对齐用 `Flex`（gap/wrap/align/justify），不要嵌套多层 div 手工 margin。
 - 响应式用 `Row gutter={[16,16]}` + `Col xs/sm/md/lg`；页面必须兼容手机（侧栏收起、表格横向滚动）。
+- **`Select` / `AutoComplete` 的 `placeholder` 不在 `<input>` 上**（v6 把占位符渲染成单独一层
+  `.ant-select-selection-placeholder`）。所以：
+  1. 界面自检**不要用 `getByPlaceholder` 定位这类框**，用 `id`（`Form.Item` 会自动把字段名给成 id，
+     页面里自己控制的框要显式写 `id`）—— 这条踩过一次：`query` 与 `spec-options` 两步都因为
+     换成 AutoComplete 而 30 秒超时，看着像页面坏了，其实只是选择器没了目标；
+  2. 占位符不是可访问名，读屏软件拿不到 —— 框旁边那个文字要用 `<label htmlFor>` 关联，
+     别用裸 `Typography.Text`。
+- **输入框一律 `autoComplete="off"`**（关掉浏览器的"记忆填充"下拉：共用工位时上一个人输的内容
+  会留给下一个人）。密码框例外，必须是 `current-password` / `new-password`（那是密码管理器语义）；
+  登录页的账号框用 `username` 与它配对。这条由 `test:conventions` 第 11 条按**起始标签的完整属性区间**
+  检查（属性换行写也认），漏写点名到文件行号。
 
 ## 视觉基调
 

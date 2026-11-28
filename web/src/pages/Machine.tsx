@@ -142,7 +142,7 @@ export default function Machine() {
       <Card className="wms-card">
         <Row gutter={[12, 12]} align="bottom">
           <Col xs={24} md={12} lg={8}>
-            <Input
+            <Input autoComplete="off"
               // 带 suffix 时 style 落在 affix wrapper 上，而 wrapper 会被按钮撑高，
               // 所以显式锁回 token.controlHeight（同入库页那条的坑）
               style={{ ...MONO, height: token.controlHeight }}

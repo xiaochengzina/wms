@@ -289,7 +289,7 @@ export default function Outbound() {
               </Flex>
             }
           >
-            <Input.TextArea
+            <Input.TextArea autoComplete="off"
               ref={snRef}
               autoFocus
               value={snText}
@@ -510,7 +510,7 @@ export default function Outbound() {
                 </div>
               )}
 
-              <Input
+              <Input autoComplete="off"
                 maxLength={500}
                 placeholder="备注（可选）：经手人、快递单号等"
                 value={remark}

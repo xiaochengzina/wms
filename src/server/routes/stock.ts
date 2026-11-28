@@ -56,6 +56,7 @@ export default async function stockRoutes(app: FastifyInstance) {
    * 在库机型统计（只统计，不改任何数据）。
    *
    * 默认按「型号 + CPU + 显卡」分组；byRam / byDisk 传 1 再按内存、硬盘细分。
+   * model / cpu / gpu 是初步筛选，子串匹配，合计与分组数都跟着筛选走。
    * 返回按数量从多到少排好的分组，前端可以自己再切换正序/倒序。
    */
   app.get('/model-stats', { preHandler: requirePermission('stock:read') }, modelStatsHandler);
@@ -75,7 +76,15 @@ export default async function stockRoutes(app: FastifyInstance) {
       const q = listQuery(req);
       const byRam = q.byRam === '1' || q.byRam === 'true';
       const byDisk = q.byDisk === '1' || q.byDisk === 'true';
-      const sheet = await buildModelSheet({ warehouseId: q.warehouseId, byRam, byDisk, sort: q.sort });
+      const sheet = await buildModelSheet({
+        warehouseId: q.warehouseId,
+        byRam,
+        byDisk,
+        sort: q.sort,
+        model: q.model?.trim() || undefined,
+        cpu: q.cpu?.trim() || undefined,
+        gpu: q.gpu?.trim() || undefined,
+      });
 
       if (ext === 'xlsx') {
         const buffer = await sheetToXlsx(sheet);

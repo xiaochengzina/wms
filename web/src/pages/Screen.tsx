@@ -226,7 +226,7 @@ export default function Screen() {
                 <div style={{ marginTop: 6, color: 'rgba(255,255,255,0.6)', fontSize: 13 }}>
                   扫码枪或输入序列号，立刻知道这台笔记本放在哪个库位
                 </div>
-                <Input.Search
+                <Input.Search autoComplete="off"
                   size="large"
                   allowClear
                   autoFocus

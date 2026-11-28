@@ -51,10 +51,10 @@ export function LocationFormModal({
           rules={[{ required: true, message: '请输入编码' }]}
           extra="建议用 区-架-层，如 A-03-01"
         >
-          <Input placeholder="A-03-01" onPressEnter={() => form.submit()} />
+          <Input autoComplete="off" placeholder="A-03-01" onPressEnter={() => form.submit()} />
         </Form.Item>
         <Form.Item name="name" label="库位名称" rules={[{ required: true, message: '请输入名称' }]}>
-          <Input placeholder="A区 3号架 1层" onPressEnter={() => form.submit()} />
+          <Input autoComplete="off" placeholder="A区 3号架 1层" onPressEnter={() => form.submit()} />
         </Form.Item>
         <Form.Item name="capacityMode" label="库位容量">
           <Radio.Group

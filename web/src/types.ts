@@ -276,6 +276,13 @@ export interface Options {
   products: Pick<Product, 'id' | 'sku' | 'name' | 'brand' | 'model' | 'costCents' | 'priceCents'>[];
   productsTotal: number;
   productsTruncated: boolean;
+  /**
+   * 型号 / CPU / 显卡的下拉候选（去重后的字面值，**含停用型号** ——
+   * 停用的型号在库里可能还有机器，按它查历史是正常操作）。
+   * `truncated` 为真表示候选只覆盖前 `LIMITS.optionsProducts` 个型号，
+   * 此时输入框仍允许自由输入，不能因为"下拉里没有"就断定系统里没这个值。
+   */
+  specs: { models: string[]; cpus: string[]; gpus: string[]; truncated: boolean };
 }
 
 /**

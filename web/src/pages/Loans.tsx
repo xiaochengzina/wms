@@ -343,7 +343,7 @@ export default function Loans() {
           <Row gutter={[16, 0]}>
             <Col xs={24} md={14} lg={10}>
               <Form.Item name="q" label="关键词">
-                <Input
+                <Input autoComplete="off"
                   // 带 suffix 时 style 落在 affix wrapper 上，会被按钮撑高，锁回 controlHeight
                   style={{ height: token.controlHeight }}
                   allowClear

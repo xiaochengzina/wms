@@ -108,14 +108,14 @@ npm run db:migrate     # 已经包含 generate，见下
 ## 四、自检命令
 
 ```bash
-npm run check          # 类型检查 + 解析 41 项 + 完整性模糊测试 + 接口回归 332 项 + queryKey 约定 6 项
+npm run check          # 类型检查 + 解析 41 项 + 完整性模糊测试 + 接口回归 347 项 + queryKey 约定 6 项
                        # + 并发自检（6 个会话同时入库，测 5xx、p95、账实相符）
                        # + 崩溃自愈自检（逼服务自杀，断言它会自己活回来 + PID 落在临时目录）
                        # + 文档漂移（实测 1 秒；上一版写 75 秒是旧的）
-npm run test:browser   # 界面自检：桌面全流程 / 手机端 15 页 / 标签 3 条 / 相机 / 二维码（实测 247 秒）
+npm run test:browser   # 界面自检：桌面全流程 / 手机端 15 页 / 标签 3 条 / 相机 / 二维码（实测 264 秒）
 npm run test:ui        # 单独跑某一条：桌面端全流程 + 截图
 npm run test:mobile    # 390×844 逐页查横向溢出（覆盖全部 15 页）
-npm run verify         # 发版前跑这个 = check + test:browser（实测约 4 分 57 秒 = 50 + 247 秒）
+npm run verify         # 发版前跑这个 = check + test:browser（实测约 5 分 14 秒 = 50 + 264 秒）
 ```
 
 **每条规矩由谁守着、分档可信度、哪些只有注释没有断言**，见 [docs/工程门禁.md](docs/工程门禁.md)

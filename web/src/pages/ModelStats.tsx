@@ -8,9 +8,6 @@ import {
   Empty,
   Flex,
   Row,
-  Segmented,
-  Select,
-  Switch,
   Table,
   Tag,
   theme,
@@ -25,9 +22,11 @@ import { api, downloadFile } from '../api';
 import type { Options } from '../types';
 import { BRAND } from '../theme';
 import { useIsMobile } from '../hooks/useIsMobile';
+import { useDebounced } from '../hooks/useDebounced';
+import { FilterCard, type ModelStatsValue } from './modelStats/FilterCard';
 import PageContainer from '../ui/PageContainer';
 import ExportButton, { type ExportKind } from '../ui/ExportButton';
-import { EmptyCell, OptionsLimitHint, Money, StatCard } from '../ui/Bits';
+import { EmptyCell, Money, StatCard } from '../ui/Bits';
 import { PAGINATION } from '@shared/constants';
 import { stockKey } from '../queryKeys';
 
@@ -67,7 +66,13 @@ export default function ModelStats() {
   const { token } = theme.useToken();
   const isMobile = useIsMobile();
 
-  const [warehouseId, setWarehouseId] = useState<string | undefined>();
+  // '' = 全部仓库。用空串而不是 undefined，是因为 changeDim 靠"键有没有出现"判断改动，
+  // Select 清空时给的是 undefined，用 undefined 当值就分不清"没改"还是"改成全部"
+  const [warehouseId, setWarehouseId] = useState('');
+  // 初步筛选：子串匹配，交给服务端（合计、分组数、导出都必须跟着筛选走，否则"所见非所得"）
+  const [model, setModel] = useState('');
+  const [cpu, setCpu] = useState('');
+  const [gpu, setGpu] = useState('');
   const [byRam, setByRam] = useState(false);
   const [byDisk, setByDisk] = useState(false);
   const [sort, setSort] = useState<SortDir>('desc');
@@ -75,15 +80,24 @@ export default function ModelStats() {
   const [pageSize, setPageSize] = useState(PAGINATION.defaultPageSize);
   const [exporting, setExporting] = useState<ExportKind | null>(null);
 
+  // 边输边筛，但值停 300ms 才发给服务端：model-stats 每次要过全部在库序列号，
+  // 逐字符发请求等于自己给自己压测（详见 hooks/useDebounced.ts）
+  const modelQ = useDebounced(model.trim());
+  const cpuQ = useDebounced(cpu.trim());
+  const gpuQ = useDebounced(gpu.trim());
+
   /** 筛选条件集中一处，查询与导出共用，保证「导出所见即所得」 */
   const params = useMemo(
     () => ({
       warehouseId: warehouseId || undefined,
+      model: modelQ || undefined,
+      cpu: cpuQ || undefined,
+      gpu: gpuQ || undefined,
       byRam: byRam ? 1 : undefined,
       byDisk: byDisk ? 1 : undefined,
       sort,
     }),
-    [warehouseId, byRam, byDisk, sort],
+    [warehouseId, modelQ, cpuQ, gpuQ, byRam, byDisk, sort],
   );
 
   const { data, isLoading, isFetching, refetch } = useQuery({
@@ -112,12 +126,18 @@ export default function ModelStats() {
   const isEmpty = !isLoading && items.length === 0;
 
   /** 改动任何细分/筛选条件都回到第一页，避免停在不存在的页码上 */
-  const changeDim = (next: { byRam?: boolean; byDisk?: boolean; warehouseId?: string }) => {
+  const changeDim = (next: Partial<ModelStatsValue>) => {
     if (next.byRam !== undefined) setByRam(next.byRam);
     if (next.byDisk !== undefined) setByDisk(next.byDisk);
     if (next.warehouseId !== undefined) setWarehouseId(next.warehouseId);
+    if (next.model !== undefined) setModel(next.model);
+    if (next.cpu !== undefined) setCpu(next.cpu);
+    if (next.gpu !== undefined) setGpu(next.gpu);
+    if (next.sort !== undefined) setSort(next.sort);
     setPage(1);
   };
+
+  const specActive = !!(model || cpu || gpu);
 
   /** 导出当前筛选条件下的统计（细分维度、排序、仓库都带过去） */
   const exportFile = async (kind: ExportKind) => {
@@ -126,6 +146,11 @@ export default function ModelStats() {
     try {
       const q = new URLSearchParams();
       if (warehouseId) q.set('warehouseId', warehouseId);
+      // 导出用**已应用**的筛选值（modelQ/cpuQ/gpuQ），和屏幕上那张表同源，
+      // 用输入框里的原始值会导出一个屏幕上看不到的中间态
+      if (modelQ) q.set('model', modelQ);
+      if (cpuQ) q.set('cpu', cpuQ);
+      if (gpuQ) q.set('gpu', gpuQ);
       if (byRam) q.set('byRam', '1');
       if (byDisk) q.set('byDisk', '1');
       q.set('sort', sort);
@@ -228,11 +253,6 @@ export default function ModelStats() {
     return cols;
   }, [byRam, byDisk, maxQty, totalQty, isMobile, token]);
 
-  const whOptions = useMemo(
-    () => (options.data?.warehouses ?? []).map((w) => ({ value: w.id, label: w.name })),
-    [options.data],
-  );
-
   const dimHint =
     byRam || byDisk
       ? `已按${[byRam && '内存', byDisk && '硬盘'].filter(Boolean).join('、')}进一步拆细`
@@ -291,73 +311,12 @@ export default function ModelStats() {
         </Col>
       </Row>
 
-      {/* 筛选条：仓库范围 + 细分维度 + 排序方向 */}
-      <Card className="wms-card" style={{ marginTop: 16 }} styles={{ body: { padding: 20 } }}>
-        {/* /options 的商品列表超过 LIMITS.optionsProducts 会被截断（后端置 productsTruncated）。
-            这一页正是"看看到底有哪些型号"的地方，缺项最容易被误读成"这个型号没建过"，
-            所以提示放在这里（以及入库页）。以前这个字段全仓没有任何界面读。 */}
-        <OptionsLimitHint
-          truncated={options.data?.productsTruncated}
-          total={options.data?.productsTotal}
-          shown={options.data?.products.length}
-        />
-        <Row gutter={[24, 16]} align="middle">
-          <Col xs={24} md={12} lg={8}>
-            <Flex align="center" gap={10}>
-              <Typography.Text type="secondary" style={{ fontSize: 13, whiteSpace: 'nowrap' }}>
-                仓库
-              </Typography.Text>
-              <Select
-                allowClear
-                showSearch
-                optionFilterProp="label"
-                placeholder="全部仓库"
-                style={{ flex: 1, minWidth: 140 }}
-                value={warehouseId}
-                loading={options.isLoading}
-                options={whOptions}
-                onChange={(v: string | undefined) => changeDim({ warehouseId: v })}
-              />
-            </Flex>
-          </Col>
-          <Col xs={24} md={12} lg={9}>
-            <Flex align="center" gap={16} wrap>
-              <Typography.Text type="secondary" style={{ fontSize: 13, whiteSpace: 'nowrap' }}>
-                细分维度
-              </Typography.Text>
-              <Flex align="center" gap={6}>
-                <Switch size="small" checked={byRam} onChange={(v) => changeDim({ byRam: v })} />
-                <Typography.Text style={{ fontSize: 13 }}>按内存</Typography.Text>
-              </Flex>
-              <Flex align="center" gap={6}>
-                <Switch size="small" checked={byDisk} onChange={(v) => changeDim({ byDisk: v })} />
-                <Typography.Text style={{ fontSize: 13 }}>按硬盘</Typography.Text>
-              </Flex>
-            </Flex>
-          </Col>
-          <Col xs={24} lg={7}>
-            <Flex align="center" gap={10}>
-              <Typography.Text type="secondary" style={{ fontSize: 13, whiteSpace: 'nowrap' }}>
-                数量排序
-              </Typography.Text>
-              <Segmented
-                value={sort}
-                onChange={(v) => {
-                  setSort(v as SortDir);
-                  setPage(1);
-                }}
-                options={[
-                  // 这里的「正序/倒序」按仓库的使用习惯定：**正序 = 数量由多到少**（默认，
-                  // 也就是统计报表的正常看法），倒序 = 由少到多。
-                  // 值本身是服务端排序方向：desc / asc，别把标签和值搞反。
-                  { value: 'desc', label: '正序' },
-                  { value: 'asc', label: '倒序' },
-                ]}
-              />
-            </Flex>
-          </Col>
-        </Row>
-      </Card>
+      <FilterCard
+        options={options.data}
+        optionsLoading={options.isLoading}
+        value={{ warehouseId, model, cpu, gpu, byRam, byDisk, sort }}
+        onChange={changeDim}
+      />
 
       {/* 配置明细表 */}
       <Card
@@ -383,9 +342,11 @@ export default function ModelStats() {
           <Empty
             image={Empty.PRESENTED_IMAGE_SIMPLE}
             description={
-              warehouseId
-                ? '所选仓库暂无在库机器，换个仓库或选「全部仓库」试试'
-                : '库里还没有在库机器（入库后这里会自动统计）'
+              specActive
+                ? '没有符合初步筛选（型号 / CPU / 显卡）的配置，清空筛选或改成更短的关键词试试'
+                : warehouseId
+                  ? '所选仓库暂无在库机器，换个仓库或选「全部仓库」试试'
+                  : '库里还没有在库机器（入库后这里会自动统计）'
             }
           />
         ) : (

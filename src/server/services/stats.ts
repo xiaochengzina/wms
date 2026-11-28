@@ -25,7 +25,15 @@ export interface ModelStatsOptions {
   warehouseId?: string;
   byRam?: boolean;
   byDisk?: boolean;
+  /** 初步筛选：子串匹配（与 /stock/serials 的 model/cpu/gpu 同一套口径，SQLite 下 ASCII 不分大小写） */
+  model?: string;
+  cpu?: string;
+  gpu?: string;
 }
+
+/** 与 Prisma `contains` 对齐的子串匹配：空值不匹配任何条件，比较前统一小写 */
+const has = (haystack: string, needle?: string) =>
+  !needle || haystack.toLowerCase().includes(needle.toLowerCase());
 
 export async function computeModelStats(opts: ModelStatsOptions = {}) {
   const rows = await prisma.serialItem.findMany({
@@ -46,6 +54,9 @@ export async function computeModelStats(opts: ModelStatsOptions = {}) {
     const name = p?.name ?? '未知型号';
     const cpu = p?.cpu ?? '';
     const gpu = p?.gpu ?? '';
+    // 筛选在分组之前做，所以 totalQty / totalCostCents / groups 都是"筛选后"的数 ——
+    // 界面上的合计与导出的合计行必须跟着筛选条件走，否则"所见非所得"
+    if (!has(name, opts.model) || !has(cpu, opts.cpu) || !has(gpu, opts.gpu)) continue;
     const ram = opts.byRam ? (p?.ram ?? '') : '';
     const disk = opts.byDisk ? (p?.disk ?? '') : '';
 

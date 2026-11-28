@@ -144,7 +144,7 @@ export function FlowTab() {
             </Col>
             <Col xs={12} md={6} lg={5}>
               <Form.Item name="keyword" label="关键字">
-                <Input
+                <Input autoComplete="off"
                   allowClear
                   prefix={<SearchOutlined style={{ color: 'rgba(0,0,0,0.25)' }} />}
                   placeholder="单号 / SN / 型号"

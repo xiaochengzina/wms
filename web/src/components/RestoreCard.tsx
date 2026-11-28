@@ -183,7 +183,7 @@ export default function RestoreCard({ files, onDone }: Props) {
             disabled={!isAdmin}
             autoComplete="current-password"
           />
-          <Input
+          <Input autoComplete="off"
             style={{ maxWidth: 200 }}
             placeholder={`逐字输入：${PHRASE}`}
             value={phrase}

@@ -339,7 +339,7 @@ export default function Inbound() {
               ) : null
             }
           >
-            <Input.TextArea
+            <Input.TextArea autoComplete="off"
               ref={pasteRef}
               autoFocus
               value={rawText}
@@ -380,27 +380,27 @@ export default function Inbound() {
                 </Col>
                 <Col xs={24} md={16} lg={18}>
                   <Form.Item name="model" label="型号" rules={[{ required: true, message: '型号不能为空' }]}>
-                    <Input placeholder="例如 ThinkPad X1 Carbon Gen 12" onPressEnter={submit} />
+                    <Input autoComplete="off" placeholder="例如 ThinkPad X1 Carbon Gen 12" onPressEnter={submit} />
                   </Form.Item>
                 </Col>
                 <Col xs={12} md={6}>
                   <Form.Item name="cpu" label="CPU">
-                    <Input placeholder="i7-1365U" />
+                    <Input autoComplete="off" placeholder="i7-1365U" />
                   </Form.Item>
                 </Col>
                 <Col xs={12} md={6}>
                   <Form.Item name="gpu" label="显卡" tooltip="留空即核显">
-                    <Input placeholder="核显" />
+                    <Input autoComplete="off" placeholder="核显" />
                   </Form.Item>
                 </Col>
                 <Col xs={8} md={4}>
                   <Form.Item name="ram" label="内存">
-                    <Input placeholder="16G" />
+                    <Input autoComplete="off" placeholder="16G" />
                   </Form.Item>
                 </Col>
                 <Col xs={8} md={4}>
                   <Form.Item name="disk" label="硬盘">
-                    <Input placeholder="512G" />
+                    <Input autoComplete="off" placeholder="512G" />
                   </Form.Item>
                 </Col>
                 <Col xs={8} md={4}>
@@ -417,7 +417,7 @@ export default function Inbound() {
                       { pattern: /^[A-Za-z0-9\-_.]+$/, message: '只允许字母数字和 - _ .' },
                     ]}
                   >
-                    <Input
+                    <Input autoComplete="off"
                       // 高度锁在 token.controlHeight：带 suffix 的 Input，style 落在 affix wrapper 上，
                       // 而 wrapper 默认由内容撑高 —— 相机按钮比文字行高，整框就变成 41px，
                       // 比同排其它 36px 的框高 5px，旁边两个框会被衬得"小了"。
@@ -448,12 +448,12 @@ export default function Inbound() {
                 </Col>
                 <Col xs={12} md={5}>
                   <Form.Item name="handler" label="入库人">
-                    <Input placeholder="从表格带入" />
+                    <Input autoComplete="off" placeholder="从表格带入" />
                   </Form.Item>
                 </Col>
                 <Col xs={12} md={5}>
                   <Form.Item name="remark" label="备注">
-                    <Input placeholder="可选" />
+                    <Input autoComplete="off" placeholder="可选" />
                   </Form.Item>
                 </Col>
               </Row>

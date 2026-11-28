@@ -246,7 +246,6 @@ const SIZE_BASELINE = {
   'web/src/pages/Locations.tsx': 490,
   'src/server/index.ts': 463,
   'src/server/routes/history.ts': 462,
-  'web/src/pages/ModelStats.tsx': 426,
 };
 {
   const hits = [];
@@ -318,6 +317,75 @@ const SIZE_BASELINE = {
       + '行为网是 `test:ui` 的 pagination-size 步骤（先造 24 台再翻页/换档位，档位从下拉文案里读、不写死数字）。',
   });
   else notes.push('✓ 表格分页只走 tablePagination()');
+}
+
+// ---------------------------------------------------------------- 11) 输入框不许留着浏览器的"记忆填充"
+// 用户报的是"搜索框里弹出一串以前输过的值"：那既不是本系统的历史，也没人清理过，
+// 还会把上一个人输的内容留给下一个人（共用工位时是真串味）。
+// 密码框不算这一类 —— 那是密码管理器该干的活，`current-password`/`new-password`
+// 是让浏览器能存/填凭据的语义，关掉等于把登录体验砸了。
+//
+// 属性经常换行写，所以按 JSX **起始标签的完整属性区间**读，不能逐行正则
+// （逐行正则会把 `<Input\n  placeholder=...>` 判成"没写 autoComplete"，也会漏掉写在第二行的）。
+{
+  /** 登录页的账号框与密码框配对，供密码管理器使用，不是"记忆填充" */
+  const CREDENTIAL_FILES = new Set(['web/src/pages/Login.tsx']);
+  const OFF_OK = new Set(['off']);
+  const PWD_OK = new Set(['current-password', 'new-password']);
+  const hits = [];
+
+  /** 从 `<` 处读到深度 0 的 `>`，返回起始标签原文（跳过字符串内的括号与尖括号） */
+  const openingTag = (src, start) => {
+    let depth = 0;
+    let quote = '';
+    for (let i = start; i < src.length; i++) {
+      const c = src[i];
+      if (quote) {
+        if (c === quote) quote = '';
+        continue;
+      }
+      if (c === '"' || c === "'") quote = c;
+      else if (c === '{' || c === '(' || c === '[') depth++;
+      else if (c === '}' || c === ')' || c === ']') depth--;
+      else if (c === '>' && depth === 0) return src.slice(start, i + 1);
+    }
+    return src.slice(start, start + 500);
+  };
+
+  walk('web/src', (p) => {
+    if (!/\.tsx$/.test(p)) return;
+    const rel = path.relative(ROOT, p).replace(/\\/g, '/');
+    const src = codeOnly(fs.readFileSync(p, 'utf8'));
+    const re = /<(Input|AutoComplete)(?:\.(TextArea|Search|Password))?\b/g;
+    let m;
+    while ((m = re.exec(src))) {
+      const [, base, sub] = m;
+      const tag = sub ? `${base}.${sub}` : base;
+      const line = src.slice(0, m.index).split('\n').length;
+      const open = openingTag(src, m.index);
+      const got = /autoComplete\s*=\s*(?:"([^"]*)"|'([^']*)')/.exec(open);
+      const val = got ? (got[1] ?? got[2]) : null;
+      if (sub === 'Password') {
+        if (!PWD_OK.has(val ?? '')) hits.push(`${rel}:${line} <${tag}> 的 autoComplete=${val === null ? '（没写）' : `"${val}"`}，密码框必须是 current-password/new-password`);
+        continue;
+      }
+      if (val === null) {
+        hits.push(`${rel}:${line} <${tag}> 没写 autoComplete → 浏览器会记忆填充以前输过的值`);
+      } else if (!OFF_OK.has(val) && !(CREDENTIAL_FILES.has(rel) && val === 'username')) {
+        hits.push(`${rel}:${line} <${tag}> 的 autoComplete="${val}"，记忆填充没关掉（非密码框只许 "off"）`);
+      }
+    }
+  });
+
+  if (hits.length) fails.push({
+    label: '输入框关掉浏览器记忆填充（非密码框 autoComplete="off"）',
+    hits,
+    hint:
+      '非密码的 Input / Input.TextArea / Input.Search / AutoComplete 一律 autoComplete="off"；'
+      + '密码框用 current-password / new-password（那是密码管理器语义，不许关）。'
+      + '登录页的账号框允许 username（与密码框配对）。新增输入框漏写会在这里点名到行。',
+  });
+  else notes.push('✓ 输入框关掉了浏览器记忆填充（非密码框一律 autoComplete="off"）');
 }
 
 for (const n of notes) console.log('  ' + n);
