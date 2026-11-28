@@ -237,6 +237,9 @@ const SIZE_SOFT = 400;
 // 2026-11-28 又降一刀：Settings.tsx 799→632 —— 「系统状态」那块（三个只读端点的表 + 对账标签）
 // 切进 web/src/components/SystemStatusCard.tsx（182 行）。切法仍是"按可见块"，
 // 这块的边界特别干净：它只读、不写、不碰表单。
+// 2026-11-29 删掉一行：routes/history.ts 462 → 108，按**依赖不同**切进 routes/history/ 三片
+// （query 取数 170 / sheets 表形状 77 / moves 原生 SQL 与批次折叠 141），
+// 端点注册全部留在原文件的字面量里 —— 挪走就会被 docs-drift 的静态扫描看不见，文档可以随便漂。
 const SIZE_BASELINE = {
   'web/src/pages/Inbound.tsx': 576,
   'web/src/pages/Screen.tsx': 683,
@@ -248,7 +251,6 @@ const SIZE_BASELINE = {
   'src/server/routes/inbound.ts': 500,
   'web/src/pages/Locations.tsx': 490,
   'src/server/index.ts': 463,
-  'src/server/routes/history.ts': 462,
 };
 {
   const hits = [];
