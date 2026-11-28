@@ -93,6 +93,15 @@
   `test:ui` 里就有这条（入 N 台必须正好调起 N 次 `window.print`）。
 - 错误处理：`catch (err) { message.error((err as ApiError).message) }`，不得吞掉。
 - 权限：写操作按钮用 `useAuth().can('xxx:write')` 隐藏或禁用；页面级守卫已由路由做，不要重复做。
+- **破坏性操作的确认口令只在 `src/shared` 定义一份**：`RESTORE_PHRASE`（「恢复数据」）在
+  `src/shared/constants.ts`，`UPGRADE_PHRASE` / `ROLLBACK_PHRASE`（「升级系统」/「回到上一版」）在
+  `src/shared/upgrade.ts`，前端一律 import，不许在组件里再打一遍中文。
+  界面文案和后端比对的是同一个字符串，抄两份的结果是"界面放开、后端 400"，
+  与 `LIMITS`、`specLine` 管的是同一类病。（以前 `RestoreCard` 里那句 `const PHRASE = '恢复数据'`
+  就是手抄的第二份 —— 改口令时它会静默变成"界面提示和后端要求不一致"。）
+  同理"能不能动手"也不要在前端重算：升级卡片读 `/system/upgrade/state` 里的
+  `rollback.canRollback` 与 `whyNot`，不可用时按钮灰掉并把原因显示在旁边 ——
+  前端自己编一套理由，就会和后端拒绝时的说法不一致。
 - 表单统一 `layout="vertical"`；必填规则给出中文 message；回车触发查询的输入框加 `onPressEnter={() => form.submit()}`。
 
 ## antd v6 API 规则（写代码前必读）

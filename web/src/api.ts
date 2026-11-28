@@ -57,12 +57,14 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
  * 原始文件名放 header（URL 会被访问日志整条记下来，不能放），header 只能是字节串，
  * 所以中文文件名先 encodeURIComponent。
  */
-async function uploadRaw<T>(path: string, file: File): Promise<T> {
+async function uploadRaw<T>(path: string, file: File, contentType = 'application/octet-stream'): Promise<T> {
   const res = await fetch(`/api${path}`, {
     method: 'POST',
     credentials: 'include',
     headers: {
-      'Content-Type': 'application/octet-stream',
+      // 备份与升级包各自绑定一个 Content-Type（服务端按它选解析器与体积上限），
+      // 所以这里必须能传，不能两条路都写死 octet-stream
+      'Content-Type': contentType,
       'X-File-Name': encodeURIComponent(file.name),
     },
     body: file,

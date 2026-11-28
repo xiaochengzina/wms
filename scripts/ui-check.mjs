@@ -1683,6 +1683,115 @@ await step('stocktake', async () => {
 });
 
 // ---------------------------------------------------------------- 系统设置
+await step('upgrade-card', async () => {
+  /**
+   * 升级卡片只测"看得懂 + 门槛在"，**绝不点「执行升级」**：
+   * 真换文件是 test:upgrade 在一台可以牺牲的临时安装目录里做的事（它会真的停服重启），
+   * 在这里点一下就会把自检临时实例的程序文件换成别的版本，后面每条步骤都在测那个坏环境。
+   */
+  await page.locator('.ant-menu-item', { hasText: '系统设置' }).first().click();
+  await page.getByText('自动备份').first().waitFor({ timeout: WAIT });
+
+  // 现造两份包：一份应当通过、一份应当被拒。指纹与迁移列表都取自现场，
+  // 免得这里写死一份"曾经匹配"的样本 —— 那种样本会在依赖变化后变成假失败。
+  const st = await (await context.request.get(`${BASE}/api/system/upgrade/state`)).json();
+  const { sha256Hex, tarCreate } = await import('../src/server/services/upgrade-tar.ts');
+  const nextVersion = (() => {
+    const [maj, min, pat] = String(st.version).split('.').map(Number);
+    return `${maj}.${min}.${(Number.isFinite(pat) ? pat : 0) + 1}`;
+  })();
+  const mk = (version, over = {}) => {
+    const data = Buffer.from('界面自检用的文件', 'utf8');
+    const manifest = {
+      kind: 'wms-upgrade',
+      version,
+      builtAt: new Date().toISOString(),
+      platform: st.platform,
+      node: { builtWith: st.nodeVersion, min: [22, 18] },
+      depsFingerprint: st.depsFingerprint,
+      migrations: st.appliedMigrations,
+      files: [{ path: 'src/ui-check-fixture.txt', size: data.length, sha256: sha256Hex(data) }],
+      ...over,
+    };
+    return tarCreate([
+      { name: 'manifest.json', data: Buffer.from(JSON.stringify(manifest), 'utf8'), mode: 0o644 },
+      { name: 'src/ui-check-fixture.txt', data },
+    ]);
+  };
+  const goodFile = path.join(OUT, 'ui-check-upgrade-good.tar');
+  const badFile = path.join(OUT, 'ui-check-upgrade-bad.tar');
+  fs.writeFileSync(goodFile, mk(nextVersion));
+  fs.writeFileSync(badFile, mk(st.version)); // 同版本 → 预检必须拒
+
+  const card = () =>
+    page.evaluate(() => {
+      const c = document.getElementById('wms-upgrade-card');
+      if (!c) return null;
+      const text = (c.innerText || '').replace(/\s+/g, ' ');
+      const btn = (id) => document.getElementById(id);
+      return {
+        text,
+        hasApply: !!btn('wms-upgrade-apply'),
+        applyDisabled: btn('wms-upgrade-apply')?.disabled ?? null,
+        rollbackDisabled: btn('wms-upgrade-rollback')?.disabled ?? null,
+      };
+    });
+
+  // 1) 通过预检的包：结论要写清"可以升级 + 升到哪一版"
+  // setInputFiles 之后要等一下：文件选择是 React 的 onChange，点太快会用**上一个包**去预检
+  // （第一版就是这么假绿：等待条件写成"卡片里有版本号"，而卡片平时就写着「当前版本 v0.1.4」）
+  await page.setInputFiles('#wms-upgrade-file', goodFile);
+  await page.waitForTimeout(400);
+  await page.getByRole('button', { name: '检查升级包' }).click();
+  // 等的是**结论本身**，不是"卡片里有版本号"—— 卡片平时就写着「当前版本 v0.1.4」，
+  // 拿那种字符串当等待条件会立刻通过，然后断言在结论渲染之前就跑完（第一版就这样假绿过一次）
+  await page.waitForFunction(
+    () => /可以升级/.test(document.getElementById('wms-upgrade-card')?.innerText || ''),
+    undefined,
+    { timeout: WAIT },
+  );
+  const good = await card();
+  if (!good) throw new Error('找不到 id=wms-upgrade-card 的升级卡片');
+  if (!/可以升级/.test(good.text)) errors.push(`[upgrade-card] 合格的包没给出"可以升级"结论：${good.text.slice(0, 160)}`);
+  if (!good.text.includes(nextVersion)) errors.push(`[upgrade-card] 结论里没写目标版本 v${nextVersion}`);
+  if (!good.hasApply) errors.push('[upgrade-card] 预检通过后没有出现「执行升级」按钮');
+  // 口令与密码没填 → 必须还是禁用的（门槛在界面上也要成立）
+  if (good.applyDisabled !== true) errors.push('[upgrade-card] 没填密码/口令时「执行升级」就可点，门槛失效');
+
+  // 2) 填上口令：按钮放开，但**不点**
+  await page.fill('#wms-upgrade-password', '123456');
+  await page.fill('#wms-upgrade-phrase', '升级系统');
+  await page.waitForTimeout(300);
+  const armed = await card();
+  if (armed.applyDisabled !== false) errors.push('[upgrade-card] 密码+逐字口令都填了还不让点（预检是通过的包）');
+
+  // 3) 同版本的包：必须被拒，且按钮不能因为上一次结论而留着放开
+  await page.setInputFiles('#wms-upgrade-file', badFile);
+  await page.waitForTimeout(400);
+  await page.getByRole('button', { name: '检查升级包' }).click();
+  await page.waitForFunction(
+    () => /不能用来升级/.test(document.getElementById('wms-upgrade-card')?.innerText || ''),
+    undefined,
+    { timeout: WAIT },
+  );
+  const bad = await card();
+  if (!/不能用来升级/.test(bad.text)) errors.push(`[upgrade-card] 同版本的包没被判拒：${bad.text.slice(0, 200)}`);
+  // 被拒之后"没有放开的按钮"和"按钮存在但是灰的"都算门槛在；只有"存在且可点"才是坏
+  if (bad.hasApply && bad.applyDisabled !== true) errors.push('[upgrade-card] 预检被拒之后「执行升级」仍可点 —— 红字成了装饰');
+  if (bad.hasApply === false && /可以升级/.test(bad.text)) errors.push('[upgrade-card] 结论说可以升级却没有执行按钮，界面自相矛盾');
+  await shot('30-upgrade-card');
+
+  // 4) 「回到上一版」：从没升过的机器上应该是灰的，而且要说清为什么
+  if (bad.rollbackDisabled !== true) errors.push('[upgrade-card] 没升级过时「回到上一版」竟然是可点的');
+  if (!/还没通过系统升级换过版本/.test(bad.text)) {
+    errors.push(`[upgrade-card] 「回到上一版」不可用时没说明原因：${bad.text.slice(-160)}`);
+  }
+
+  // 5) 临时文件清掉（.artifacts 是自检的临时区，不留残留）
+  fs.rmSync(goodFile, { force: true });
+  fs.rmSync(badFile, { force: true });
+});
+
 await step('settings', async () => {
   await page.locator('.ant-menu-item', { hasText: '系统设置' }).first().click();
   await page.getByText('自动备份').first().waitFor({ timeout: WAIT });

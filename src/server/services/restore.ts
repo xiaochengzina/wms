@@ -22,8 +22,9 @@ import { badRequest, notFound } from '../lib/http.ts';
 import { scheduleRelaunch } from './relaunch.ts';
 import { createBackup, listBackups, resolveBackupFile, verifySnapshot } from './backup.ts';
 
-/** 手动确认口令：要求逐字输入，不接受变体 */
-export const RESTORE_PHRASE = '恢复数据';
+// 确认口令的定义在 `src/shared/constants.ts`（界面也要用同一个值，不能各抄一份）
+import { RESTORE_PHRASE } from '../../shared/constants.ts';
+export { RESTORE_PHRASE };
 
 const SQLITE_HEADER = 'SQLite format 3\0';
 

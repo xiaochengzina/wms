@@ -335,6 +335,13 @@ export function yuanToCents(yuan: number | string | null | undefined): number {
   return Math.round(n * 100);
 }
 
+/**
+ * 破坏性操作的逐字确认口令。**只在这里定义一份**：界面文案与后端比对的是同一个字符串，
+ * 抄两份的结果是"界面放开、后端 400"（和 `LIMITS`、`specLine` 管的是同一类病）。
+ * 升级那两个住在 `src/shared/upgrade.ts`（那边还有判定逻辑，口令跟着逻辑走）。
+ */
+export const RESTORE_PHRASE = '恢复数据';
+
 export const PAGINATION = {
   defaultPageSize: 20,
   pageSizes: [20, 50, 100, 200],

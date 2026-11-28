@@ -17,7 +17,8 @@ import { api, type ApiError } from '../api';
 import type { BackupFile } from '../types';
 import { useAuth } from '../auth';
 
-const PHRASE = '恢复数据';
+
+import { RESTORE_PHRASE as PHRASE } from '@shared/constants';
 
 interface Props {
   files: BackupFile[];

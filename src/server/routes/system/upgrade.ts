@@ -133,7 +133,7 @@ export async function upgradeInspectHandler(req: FastifyRequest) {
  *      所以这里退出之后不需要再有人看着。
  */
 export async function upgradeApplyHandler(req: FastifyRequest) {
-  const body = await requireCommand(req, UPGRADE_PHRASE, '升级系统', 'UPGRADE_APPLY_DENIED', applySchema);
+  const body = await requireCommand(req, UPGRADE_PHRASE, '执行升级', 'UPGRADE_APPLY_DENIED', applySchema);
   const pending = prepareUpgradeApply(body.uploadId);
   const up = await startUpdater();
   if (!up.ok) {
@@ -164,7 +164,7 @@ export async function upgradeApplyHandler(req: FastifyRequest) {
  * （AGENTS.md 底线里 2026-11-26 那次事故的同一种形状）。
  */
 export async function upgradeRollbackHandler(req: FastifyRequest) {
-  await requireCommand(req, ROLLBACK_PHRASE, '回到上一版', 'UPGRADE_ROLLBACK_DENIED');
+  await requireCommand(req, ROLLBACK_PHRASE, '退回上一版', 'UPGRADE_ROLLBACK_DENIED');
   const pending = prepareRollback();
   const up = await startUpdater();
   if (!up.ok) {

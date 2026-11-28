@@ -388,6 +388,43 @@ const SIZE_BASELINE = {
   else notes.push('✓ 输入框关掉了浏览器记忆填充（非密码框一律 autoComplete="off"）');
 }
 
+// ---------------------------------------------------------------- 12) 破坏性操作的确认口令只许有一份定义
+// 界面上写的口令和后端比对的是同一个字符串。抄两份的下场是"界面写着 A、后端要 B"，
+// 而那种不一致不会报错，只会让人以为功能坏了。（`RestoreCard` 里原本就抄着
+// `const PHRASE = '恢复数据'` —— 这条规则上线时第一次跑就把它点出来了。）
+{
+  const PHRASES = ['恢复数据', '升级系统', '回到上一版'];
+  const ALLOWED = new Set(['src/shared/constants.ts', 'src/shared/upgrade.ts']);
+  const hits = [];
+  // 只扫 src（前后端都扫）；scripts/ 里的自检**本来就该把期望口令写出来**，那是断言不是定义
+  for (const dir of ['src', 'web']) {
+    walk(dir, (p) => {
+      if (!/\.(ts|tsx)$/.test(p)) return;
+      const rel = path.relative(ROOT, p).replace(/\\/g, '/');
+      if (ALLOWED.has(rel)) return;
+      const src = codeOnly(fs.readFileSync(p, 'utf8'));
+      src.split('\n').forEach((line, i) => {
+        for (const ph of PHRASES) {
+          // 只认"整段字面量就是口令"的写法：`'恢复数据'`。
+          // 提示文案里那种「逐字输入『恢复数据』」是长字符串的一部分，不该被抓
+          if (new RegExp(`(['"\`])${ph}\\1`).test(line)) {
+            hits.push(`${rel}:${i + 1} 把确认口令「${ph}」又抄了一份：请 import 共享定义（${[...ALLOWED].join(' / ')}）`);
+          }
+        }
+      });
+    });
+  }
+  if (hits.length) {
+    fails.push({
+      label: '破坏性操作的确认口令只许在 src/shared 定义一份',
+      hits,
+      hint:
+        '「恢复数据」在 src/shared/constants.ts，「升级系统」/「回到上一版」在 src/shared/upgrade.ts。'
+        + '界面提示与后端比对必须是同一个字符串 —— 抄两份时改一处不会报错，只会变成界面写着 A、后端要 B。',
+    });
+  } else notes.push('✓ 破坏性操作的确认口令只有一份定义');
+}
+
 for (const n of notes) console.log('  ' + n);
 if (fails.length) {
   console.log(`\n✗ 工程约定自检：${fails.length} 条规则不通过`);

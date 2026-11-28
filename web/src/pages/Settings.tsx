@@ -45,6 +45,7 @@ import { useVersion } from '../version';
 import PageContainer from '../ui/PageContainer';
 import { EmptyCell } from '../ui/Bits';
 import RestoreCard from '../components/RestoreCard';
+import UpgradeCard from '../components/UpgradeCard';
 
 // ------------------------------------------------------------------ 类型（对齐服务端 DTO）
 // BackupFile 提到 types.ts 了 —— 恢复卡片也要用它，定义在两处就会漂。
@@ -335,6 +336,8 @@ function BackupSection() {
       </Card>
 
       <RestoreCard files={files} onDone={() => qc.invalidateQueries({ queryKey: ['system', 'backups'] })} />
+
+      <UpgradeCard />
 
       <Card
         className="wms-card"

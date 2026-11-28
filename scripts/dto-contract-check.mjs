@@ -160,6 +160,7 @@ const machineProbes = serialSns.slice(0, 6).map((sn) => [`/stock/serial/${sn}`, 
  */
 const PROBES = {
   CurrentUser: [['/auth/me', (d) => d.user]],
+  UpgradeState: [['/system/upgrade/state', (d) => d]],
   BackupFile: [['/system/backups', (d) => d.files?.[0]]],
   Product: [
     ['/products?pageSize=5', (d) => d.items?.[0]],
@@ -205,6 +206,9 @@ const PROBES = {
 
 /** 这些 interface 探不到不是遗漏而是决定 —— 每条都要写理由，理由为空即失败。 */
 const NOT_PROBED = {
+  // 升级这一族里另外两个类型探不到，原因不一样，分开写清：
+  UpgradePending: '只有真做过一次升级/回退才不是 null，临时实例里没有；它的字段由 test:upgrade 直接读 pending.json 核对',
+  UpgradeInspect: '要先上传一份升级包才有响应；它的字段由接口回归那批断言逐条打到（problems/warnings/pendingMigrations 都被断言过）',
   Paged: '泛型包装层。探针取的是 items[0]，比 Paged 自己那四个键没有意义——它们由列表端点现场给出',
 };
 

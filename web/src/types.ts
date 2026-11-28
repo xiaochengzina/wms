@@ -291,6 +291,48 @@ export interface Options {
  * `timeline` 来自流水（唯一真相），`moves` 来自 LocationMove 业务表：
  * 库位移动不是库存变动，所以它**不在流水里**，两块必须都展示才叫"经历了什么"。
  */
+export interface UpgradeState {
+  version: string;
+  platform: 'win32' | 'linux';
+  nodeVersion: string;
+  depsFingerprint: string;
+  appliedMigrations: string[];
+  hasMigrationHistory: boolean;
+  maxUploadBytes: number;
+  /** 上一次升级/回退做到哪了；从没做过是 null */
+  pending: UpgradePending | null;
+  rollback: { canRollback: boolean; prevVersion: string | null; whyNot: string | null };
+}
+
+export interface UpgradePending {
+  mode: 'upgrade' | 'rollback';
+  phase: 'staged' | 'backed-up' | 'swapping' | 'migrating' | 'verifying' | 'done' | 'failed-rolled-back' | 'failed-needs-human';
+  uploadId?: string;
+  from: string;
+  to: string;
+  pendingMigrations: string[];
+  createdAt: string;
+  updatedAt: string;
+  log: string[];
+  error?: string;
+  snapshot?: string;
+}
+
+export interface UpgradeInspect {
+  ok: boolean;
+  problems: string[];
+  warnings: string[];
+  summary: string;
+  from: string;
+  to: string;
+  pendingMigrations: string[];
+  extraMigrations: string[];
+  files: number;
+  bytes: number;
+  manifest: { version: string; builtAt: string; platform: string; migrations: string[]; files: number; bytes: number; nodeMin: [number, number] };
+  source: string;
+}
+
 export interface MachineRecord extends SerialItem {
   /**
    * 这台机器的型号投影：`/stock/serial/:sn` 只 select 认机要展示的 9 列，
