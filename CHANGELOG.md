@@ -15,6 +15,43 @@
 过程记录（按批次、含每一次实测与踩坑）在 [docs/审查发现.md](docs/审查发现.md) 的附录里，
 本文只留按主题压缩的结果。
 
+### 表格分页收成一份（十处就地配置 → `ui/pagination.ts`），并补它原本**零覆盖**的三条断言
+
+九个页面各写过同样的九行 antd 分页配置，只有两处不同：`total` 取哪、量词是什么。
+`showSizeChanger` / `pageSizeOptions` / "换每页条数要连着把页码改掉"这些**真规则**被抄了十份。
+
+- 现在的写法：`pagination={tablePagination({ page, pageSize, total, unit: '台', setPage, setPageSize })}`。
+  本地小表（数据在手里、没有页码 state）另给一档 `localPagination({ pageSize: 50, unit: '行' })` ——
+  它不是同一个东西（没有 `current`/`onChange`），但仍要走进来，因为**「共 N <量词>」这个文案格式只能有一份**。
+  量词留在调用方是刻意的：那是业务话；分页行为收在这里。
+- 新增 `test:conventions` 第 10 条：页面里就地出现 `showSizeChanger` / `pageSizeOptions` / `showTotal`
+  就点名到文件行号。**这条上线当场抓到第十处**（`Stocktake.tsx` 一张本地表），而我先前只数到九处 ——
+  "同一个概念抄了几份"这件事，靠数是不准的，得让它不会新增。
+  变异测试：注入一行 `showSizeChanger: true` → 红（`web/src/pages/Query.tsx:26`）；撤掉 → 绿。
+- 新增 `test:ui` 步骤 `pagination-size`，验三条**过去零覆盖**的规则：界面行数 == 界面自己那次请求
+  实际取回的条数、点下一页确实带 `page=2` 重新取数、换档位时 `pageSize` 变了而页码回到第 1 页。
+  三个刻意之处：
+  1. **先造 24 台**。演示库只有 14 台在库、每页 20，任何档位都只有一页，翻页断言必然空转。
+     造数据用「建草稿 + 确认」而不是 `/inbound/quick`（后者一次只处理一台）。
+  2. **盯着界面自己发出的请求**（`page`/`pageSize` 从 `response` 的 URL 里取），不是我另猜一组参数
+     去调接口 —— 后者会把"界面到底带没带筛选条件"糊过去。
+  3. **档位数字从下拉文案里读**，不写死 20：写死就是 `PAGINATION.defaultPageSize` 的第二份。
+  变异测试：把 `onChange` 里的 `setPage(p)` 摘掉 → 三条 complaints 一起红（页码高亮不动、请求仍 page=1、
+  第一行没换）。目标表格选在**库位查询**：出入库记录是按单聚合的，24 台只多一条流水，翻不了页。
+- 顺手登记一条旧断言的实情：`history-truth` 用 `pageSize=10` 去比界面行数，而界面用 20 ——
+  它以前一直绿，只是因为演示库恰好 ≤10 条流水，两边都返回全部。**数据一多它就会假红。**
+  已改成不依赖档位的比较，档位一致性由 `pagination-size` 负责。
+- 两份库位热力面板**决定不合**（这是决定，不是遗漏）：`screen/LocationHeatPanel` 与
+  `locations/LocationTiles` 在分组方式、布局引擎（grid vs flex wrap）、瓦片尺寸、是否显示库位名、
+  选中态、Tooltip、hover 动效、图例尺寸、空态动作这九个轴上全不同；而真正该共享的东西
+  （色阶、归一区间、图例数据）本来就已经在 `utils.ts` 一份。凑一个带六七个开关的共享组件
+  只会让两边开始互相迁就。判断依据写在提交说明里，下一个人不必重新撞。
+- 规矩出处同步：`DESIGN.md` 的固定基建表加了 `web/src/ui/pagination.ts`；
+  `docs/工程门禁.md` 的第 10 条与 `pagination-size` 的可信度（A：断言 + 变异双向验过）。
+- 验证：typecheck 0 错、ESLint 0 error、`npm run check` 退出码 0（接口回归 332 项全过、八条不变量成立）、
+  `test:ui` 退出码 0（`分页三条规则 OK（共 33 台：20/页行数对上、翻页带 page=2、换 50/页时回到第 1 页）`）、
+  `test:mobile` 退出码 0（窄屏下分页控件不溢出）。
+
 ### 巨页拆分（第七步：`Screen.tsx` 805 → 683，**超 800 硬线的文件归零**）
 
 把大屏中部左卡「库位分布」整块（原文件 441–568 行，128 行）摘成
