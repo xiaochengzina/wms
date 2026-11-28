@@ -13,12 +13,10 @@ import {
   Skeleton,
   Table,
   Tag,
-  Tooltip,
   Typography,
   theme,
 } from 'antd';
 import {
-  AppstoreOutlined,
   ArrowRightOutlined,
   CloseCircleFilled,
   DatabaseOutlined,
@@ -38,12 +36,13 @@ import { api, fmtDate, fmtDateTime } from '../api';
 import type { LedgerRow, ScreenData, SerialItem } from '../types';
 import { LIMITS, SERIAL_STATUS } from '@shared/constants';
 import { BRAND, CHART_COLORS } from '../theme';
-import { heatColor, heatRange, HEAT_LEGEND } from '../utils';
+import { heatRange } from '../utils';
 import { specLine } from '@shared/spec';
 import PageContainer from '../ui/PageContainer';
 import { EmptyCell, LoadError, Money, SnText } from '../ui/Bits';
 import { stockKey } from '../queryKeys';
 import { TREND_IN, TREND_OUT, dayLabel, niceCeil, TrendCard } from './screen/Trend';
+import LocationHeatPanel from './screen/LocationHeatPanel';
 
 interface ActiveLoc {
   id: string;
@@ -438,134 +437,13 @@ export default function Screen() {
       {/* 中部：库位分布 + 机型 TOP */}
       <Row gutter={[16, 16]} style={{ marginTop: 16 }}>
         <Col xs={24} lg={15}>
-          <Card
-            className="wms-card"
-            style={{ height: PANEL_H, display: 'flex', flexDirection: 'column' }}
-            title={
-              <Flex align="center" gap={8}>
-                <AppstoreOutlined style={{ color: BRAND.primary }} />
-                库位分布
-                <Typography.Text type="secondary" style={{ fontSize: 13, fontWeight: 400 }}>
-                  {totals?.locationCount ?? '-'} 个库位
-                </Typography.Text>
-              </Flex>
-            }
-            extra={
-              <Flex align="center" gap={12} wrap style={{ rowGap: 6, justifyContent: 'flex-end' }}>
-                {(totals?.unassigned ?? 0) > 0 && (
-                  <Tag color="error" style={{ marginInlineEnd: 0 }}>
-                    未归位 {totals?.unassigned} 台 · 请入库时指定库位
-                  </Tag>
-                )}
-                {/* 色阶图例 + 实际区间：光说"越深越多"看不出这批库位到底差在哪 */}
-                <Flex align="center" gap={5}>
-                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                    少
-                  </Typography.Text>
-                  {HEAT_LEGEND.map((c) => (
-                    <span
-                      key={c.bg}
-                      style={{ width: 18, height: 12, borderRadius: 3, background: c.bg, border: `1px solid ${c.border}` }}
-                    />
-                  ))}
-                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                    多
-                  </Typography.Text>
-                  <Typography.Text type="secondary" className="wms-num" style={{ fontSize: 12, marginLeft: 4 }}>
-                    {heatAll.min}~{heatAll.max} 台/库位
-                  </Typography.Text>
-                </Flex>
-              </Flex>
-            }
-            styles={{
-              header: { flex: 'none' },
-              body: { flex: 1, minHeight: 0, overflowY: 'auto', paddingBottom: 16 },
-            }}
-          >
-            {totals === undefined ? (
-              <Skeleton active paragraph={{ rows: 5 }} />
-            ) : byWarehouse.length === 0 ? (
-              <Empty description="还没有仓库和库位，先去「库位管理」创建" />
-            ) : (
-              byWarehouse.map((g) => (
-                <div key={g.id} style={{ marginBottom: 18 }}>
-                  <Typography.Text type="secondary" style={{ fontSize: 13 }}>
-                    {g.name} ·{' '}
-                    <b className="wms-num" style={{ color: 'rgba(0,0,0,0.65)' }}>
-                      {g.items.reduce((s, x) => s + x.qty, 0)}
-                    </b>{' '}
-                    台
-                  </Typography.Text>
-                  <div
-                    style={{
-                      display: 'grid',
-                      gridTemplateColumns: 'repeat(auto-fill, minmax(132px, 1fr))',
-                      gridAutoRows: 92,
-                      gap: 10,
-                      marginTop: 8,
-                    }}
-                  >
-                    {g.items.map((l) => {
-                      const st = heatColor(l.qty, heatAll);
-                      return (
-                        <Tooltip key={l.id} title={`${l.code} ${l.name} · ${l.qty} 台`}>
-                          <div
-                            role="button"
-                            tabIndex={0}
-                            aria-label={`库位 ${l.code} ${l.name}，${l.qty} 台`}
-                            onClick={() => setActiveLoc(l)}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter' || e.key === ' ') {
-                                e.preventDefault();
-                                setActiveLoc(l);
-                              }
-                            }}
-                            style={{
-                              background: st.bg,
-                              border: `1px solid ${st.border}`,
-                              color: st.text,
-                              borderRadius: 10,
-                              padding: '10px 14px',
-                              cursor: 'pointer',
-                              display: 'flex',
-                              flexDirection: 'column',
-                              justifyContent: 'center',
-                              transition: 'transform .15s ease, box-shadow .15s ease',
-                            }}
-                            onMouseEnter={(e) => {
-                              e.currentTarget.style.transform = 'translateY(-2px)';
-                              e.currentTarget.style.boxShadow = '0 6px 14px rgba(22,119,255,0.18)';
-                            }}
-                            onMouseLeave={(e) => {
-                              e.currentTarget.style.transform = '';
-                              e.currentTarget.style.boxShadow = '';
-                            }}
-                          >
-                            <div style={{ fontSize: 12, fontWeight: 500 }}>{l.code}</div>
-                            <div className="wms-num" style={{ fontSize: 26, fontWeight: 700, lineHeight: 1.2 }}>
-                              {l.qty}
-                              <span style={{ fontSize: 11, fontWeight: 400, marginLeft: 3 }}>台</span>
-                            </div>
-                            <div
-                              style={{
-                                fontSize: 11,
-                                opacity: 0.72,
-                                whiteSpace: 'nowrap',
-                                overflow: 'hidden',
-                                textOverflow: 'ellipsis',
-                              }}
-                            >
-                              {l.name || '未命名库位'}
-                            </div>
-                          </div>
-                        </Tooltip>
-                      );
-                    })}
-                  </div>
-                </div>
-              ))
-            )}
-          </Card>
+          <LocationHeatPanel
+            groups={byWarehouse}
+            heatAll={heatAll}
+            totals={totals}
+            onSelect={setActiveLoc}
+            panelHeight={PANEL_H}
+          />
         </Col>
 
         <Col xs={24} lg={9}>

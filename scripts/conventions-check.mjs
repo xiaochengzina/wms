@@ -236,7 +236,7 @@ const SIZE_SOFT = 400;
 // routes/stock.ts 807 按端点切进 routes/stock/ 五片，最大 331 行，注册语句仍留在原文件）。
 const SIZE_BASELINE = {
   'web/src/pages/Inbound.tsx': 576,
-  'web/src/pages/Screen.tsx': 805,
+  'web/src/pages/Screen.tsx': 683,
   'web/src/pages/Settings.tsx': 799,
   'web/src/pages/Stocktake.tsx': 775,
   'web/src/pages/Loans.tsx': 692,

@@ -15,6 +15,26 @@
 过程记录（按批次、含每一次实测与踩坑）在 [docs/审查发现.md](docs/审查发现.md) 的附录里，
 本文只留按主题压缩的结果。
 
+### 巨页拆分（第七步：`Screen.tsx` 805 → 683，**超 800 硬线的文件归零**）
+
+把大屏中部左卡「库位分布」整块（原文件 441–568 行，128 行）摘成
+`web/src/pages/screen/LocationHeatPanel.tsx`(165 行)，props 四个：`groups / heatAll / totals / onSelect / panelHeight`。
+
+- 刻意改的只有三处名字：`byWarehouse→groups`、`setActiveLoc(l)→onSelect(l)`、`PANEL_H→panelHeight`
+  —— 不改就得让组件反向够到页面的状态和常量。逐行守恒脚本三条全绿：摘出的每一行都逐字在组件里、
+  组件里没有一行原文之外的逻辑代码、页面侧除摘走那段外一行没丢。
+- **色值没顺手改**：`rgba(0,0,0,0.65)` 与那块阴影色是原页面就写死的（审计记过 `Screen.tsx` 12 处魔法色值）。
+  把它们换成 token 会混进这次 diff，diff 就不能当"纯搬运"的证据用了 —— 单独一轮做，别搭车。
+- 这一刀顺带把"前端第二份实现"那笔债变成可比对的东西：现在有两个具名组件
+  （`screen/LocationHeatPanel.tsx` 按仓库分组、只到台数；`locations/LocationTiles.tsx` 可选中、下面跟明细卡）。
+  **要不要合成一份，本轮没决定也没动手** —— 之前那个判断是在 805 行页面里隔空做的，
+  现在才具备"逐行对比两个组件"的条件。硬凑共享组件的风险是：大屏要固定卡高 + 不滚动 + 字号给 3 米外看，
+  库位管理要选中即出明细，两边一旦合并就会开始互相迁就。
+- 复测（同一算法、同一口径）：**0 个文件超 800 硬线**，`SIZE_BASELINE` 那一行从 805 调到 683（不删，
+  因为它还在 400 以上），登记名单仍是 12 行。
+- 验证：typecheck 0 错、ESLint 0 error、`test:conventions` 绿、**`test:browser` 退出码 0 / 53 条 ✓**
+  （含"12 个库位卡片台数逐个和接口真值核对"那类内容级断言 —— 这正是摘 JSX 块要的那张网）。
+
 ### 巨页拆分（第六步：`routes/stock.ts` 807 → 102，形状被门禁限制过一次）
 
 按端点切成 `src/server/routes/stock/` 五片：`query.ts` 331（/summary /serials /serial/:sn /ledger
