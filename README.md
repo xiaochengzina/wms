@@ -585,7 +585,7 @@ D:\WMS
 
 ## 九、版本与发版
 
-**当前版本：v0.1.3**（测试版，尚未打 tag 发布）。版本号只在 `package.json` 的 `version` 里写一次，服务端启动时读它，前端通过 `/api/health` 拿，所以三处永远一致：
+**当前版本：v0.1.4**（测试版，尚未打 tag 发布）。版本号只在 `package.json` 的 `version` 里写一次，服务端启动时读它，前端通过 `/api/health` 拿，所以三处永远一致：
 
 - 页面左下角（侧边栏底部）
 - 登录页底部
@@ -628,10 +628,11 @@ prisma CLI 等约 200MB —— 要么已经打进 `dist`，要么只在开发期
 
 发版流程：
 
-1. 改 `package.json` 的 `version`
-2. `npm run release`（两个包一起出）
-3. 提交并打标签：`git tag v0.1.3 && git push --tags`
-4. 把 `release/wms-0.1.3-green.zip` 和 `release/wms-0.1.3-linux.tar.gz` 一起传到 Gitee 的「发行版」，
+1. 改 `package.json` 的 `version`，并把 `CHANGELOG.md` 里属于这一轮的段落归到新版本号下
+2. `npm run verify`（= `check` + `test:browser`，全绿才往下走）
+3. `npm run release`（两个包一起出：`wms-<版本>-green.zip` 与 `wms-<版本>-linux.tar.gz`）
+4. 提交并打标签：`git tag v0.1.4 && git push --tags`
+5. 把 `release/wms-0.1.4-green.zip` 和 `release/wms-0.1.4-linux.tar.gz` 一起传到 Gitee 的「发行版」，
    或直接拷给要部署的机器
 
 ---
