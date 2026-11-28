@@ -42,6 +42,7 @@
     "db:sync": "node scripts/sync-schema.mjs",
     "db:studio": "npm run prisma -- studio",
     "db:seed": "node prisma/seed.ts",
+    "data:demo": "node scripts/make-demo-data.mjs",
     "db:seed:demo": "node prisma/seed.ts --demo",
     "db:clear": "node prisma/clear.ts",
     "db:backup": "node scripts/backup.mjs",

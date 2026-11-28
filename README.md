@@ -472,6 +472,9 @@ node scripts/stop-server.mjs     # 停止后台服务（优先走优雅关闭端
 > 不要直接复制 `wms.db` 当备份。系统用了 WAL 模式，运行中直接复制可能拿到不完整数据，必须用系统内的备份功能（它用的是 SQLite 一致性快照）。
 
 **演示数据**：现在库里有 5 个型号、11 台机器（3 个库位都有货，含 1 台已售、1 台逾期借出），方便直接体验。
+
+> 觉得 11 台太少、想看真实量级下的界面表现？双击 `生成一万台数据.bat`（或 `npm run data:demo`）——
+> 它造一份独立库并起一个独立端口的演示实例，正式库与正在跑的服务都不受影响；细节见第十二节前的自检命令说明。
 正式开账前清空业务数据（账号、仓库、库位都保留）：
 
 ```bash
@@ -664,8 +667,13 @@ npm run test:qr     # 扫码端到端：12 个二维码喂给假摄像头，验�
 npm run test:integrity  # 完整性模糊测试（下面详述）
 npm run test:docs   # 接口文档与代码对账（见 AGENTS.md 的硬性规定）
 npm run test:bench  # 扫码识别耗时基准
-node scripts/make-loadtest.mjs && node scripts/load-bench.mjs  # 万级规模压测（需要独立大库，仍不自带环境）
+npm run data:demo        # 一键"打满"：一万台机器 + 独立演示实例 + 自动开浏览器（约 9 秒）
+                    # 也可以直接双击仓库根的「生成一万台数据.bat」，等价
+                    # 换规模或换库：npm run data:demo -- --machines=5000 --db=D:	mp\demo.db
+                    # 它**拒绝**把目标指向正在用的 data/wms.db（生成器开头会清掉全部单据与流水）
+node scripts/make-loadtest.mjs && node scripts/load-bench.mjs  # 压测：只用大库跑基准（make-loadtest 亦可单独跑）
                     # 想造小一点的库：WMS_LT_MACHINES=1000（型号/库位/单据/流水同比例缩）
+                    # 部署包里没有 data:demo —— 见下面"这个工具为什么不进发布包"
 ```
 
 ### 可靠性设计（v0.1.0 起）
