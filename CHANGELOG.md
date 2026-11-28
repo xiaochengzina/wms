@@ -15,6 +15,20 @@
 过程记录（按批次、含每一次实测与踩坑）在 [docs/审查发现.md](docs/审查发现.md) 的附录里，
 本文只留按主题压缩的结果。
 
+### 巨页拆分（第一步，已交付）
+
+- **`Screen.tsx` 1021 → 806 行**：把「近 7 日出入库趋势」整块（`niceCeil` / `dayLabel` /
+  `TREND_IN`/`TREND_OUT` / `TrendSpark` / `TrendCard`）摘到 `web/src/pages/screen/Trend.tsx`。
+  这是**纯搬运**：逻辑、文案、样式数值一字未改，只把 `TrendCard` 等改成导出。
+  挑它先动是因为这一块只依赖入参和自己的 hover/宽度状态，不碰 `Screen` 的任何业务状态。
+- 为什么现在敢搬：上一轮先给 `test:ui` 补了**内容级**断言（12 个库位的台数逐个和接口真值核对、
+  空库位必须出现在热力块、取数失败必须走 LoadError 而不是显示成空），
+  并且验证过这些断言会红（把接口真值 +1 → 套件退出码 1 并点名库位）。
+  没有这张网时搬 1000 行属于裸奔——props 接错的表现只是"那一块数据空着"，流程断言照样全绿。
+- 验证：`tsc -p tsconfig.web.json` 0 错、ESLint 0 error、`npm run test:ui` 全绿（27 条）。
+- **`Locations.tsx`(1259) 尚未拆**，`web` 侧 `noUncheckedIndexedAccess` 与
+  `types.ts` 的 DTO 派生也未做——理由写在下面的回复里。
+
 ### 清掉最后几条 P2，并补上 ESLint 与两项运维缺口
 
 - **同一秒重复备份不再变成 500**：`backup.ts` 改抛 `AppError(409, 'BACKUP_TOO_FAST')`。
