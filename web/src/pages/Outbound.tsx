@@ -31,7 +31,7 @@ import { useIsMobile } from '../hooks/useIsMobile';
 import { useSnResolve, type ResolvedSn } from '../hooks/useSnResolve';
 import CameraScanner from '../components/CameraScanner';
 import PageContainer from '../ui/PageContainer';
-import { EmptyCell, Money, SerialStatusTag, SnText } from '../ui/Bits';
+import { EmptyCell, Money, ResolveErrorAlert, SerialStatusTag, SnText } from '../ui/Bits';
 import { stockKey } from '../queryKeys';
 
 /**
@@ -332,22 +332,7 @@ export default function Outbound() {
               )}
 
               {!tooMany && resolve.isError && (
-                <Alert
-                  type="error"
-                  showIcon
-                  title="序列号核对失败"
-                  description={
-                    <Flex vertical gap={6}>
-                      <Typography.Text style={{ fontSize: 12 }}>
-                        {(resolve.error as Error)?.message ?? '网络或服务异常'} —— 表里没有东西
-                        <b>不代表这些机器不存在</b>，是这次核对没成功，请重试。
-                      </Typography.Text>
-                      <Button size="small" loading={resolve.isFetching} onClick={() => resolve.refetch()}>
-                        重试
-                      </Button>
-                    </Flex>
-                  }
-                />
+                <ResolveErrorAlert error={resolve.error} retrying={resolve.isFetching} onRetry={() => resolve.refetch()} />
               )}
 
               {!tooMany && problemLines.length > 0 && (

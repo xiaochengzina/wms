@@ -5,13 +5,13 @@
  * 跨页共享的只有"移完之后刷新库存视图"，那用 `onMoved` 回调交回父组件。
  */
 import { useState } from 'react';
-import { App as AntApp, Alert, Button, Flex, Input, Modal, Select, Table, Tag, Typography } from 'antd';
+import { App as AntApp, Alert, Flex, Input, Modal, Select, Table, Tag, Typography } from 'antd';
 import { useMutation } from '@tanstack/react-query';
 import { api, ApiError } from '../../api';
 import type { ScreenLocation, SerialItem } from '../../types';
 import { SERIAL_STATUS } from '@shared/constants';
 import { specLine } from '@shared/spec';
-import { EmptyCell, SerialStatusTag, SnText, TableEmpty } from '../../ui/Bits';
+import { EmptyCell, ResolveErrorAlert, SerialStatusTag, SnText, TableEmpty } from '../../ui/Bits';
 import { useSnResolve, type ResolvedSn } from '../../hooks/useSnResolve';
 
 export function MoveBySnModal({
@@ -143,21 +143,7 @@ export function MoveBySnModal({
           />
         )}
         {!snTooMany && snResolve.isError && (
-          <Alert
-            type="error"
-            showIcon
-            title="序列号核对失败"
-            description={
-              <Flex vertical gap={6}>
-                <Typography.Text style={{ fontSize: 12 }}>
-                  {(snResolve.error as Error)?.message ?? '网络或服务异常'} —— 下面这张表是空的<b>不代表这些机器不存在</b>，请重试。
-                </Typography.Text>
-                <Button size="small" loading={snResolve.isFetching} onClick={() => snResolve.refetch()}>
-                  重试
-                </Button>
-              </Flex>
-            }
-          />
+          <ResolveErrorAlert error={snResolve.error} retrying={snResolve.isFetching} onRetry={() => snResolve.refetch()} />
         )}
         {snList.length > 0 && (
           <Table<ResolvedSn>

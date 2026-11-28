@@ -83,8 +83,44 @@ export function LoadError({
   );
 }
 
-/** 表格空态：失败给 LoadError + 重试，真的没数据才说"是空的" */
-export function TableEmpty({
+/**
+ * 序列号核对失败的提示条 —— 出库页与库位页「按序列号移位」共用一份。
+ *
+ * 为什么不各写各的：这条分支的全部内容就是两句话 —— "这次没成功"和"空表不代表机器不存在"，
+ * 外加一条重试的路。2026-11-28 逐行对比两页时发现出库页**只写了第一句、没有重试按钮**，
+ * 而缺第二句的后果很具体：操作员看到空表会以为这批机器没建档，跑去新建档案。
+ * 断言在 `test:ui` 的 `resolve-error` 步骤（注入 500，两页各查三点）。
+ */
+export function ResolveErrorAlert({
+  error,
+  onRetry,
+  retrying,
+}: {
+  error?: unknown;
+  onRetry: () => void;
+  retrying?: boolean;
+}) {
+  return (
+    <Alert
+      type="error"
+      showIcon
+      title="序列号核对失败"
+      description={
+        <Flex vertical gap={6}>
+          <Typography.Text style={{ fontSize: 12 }}>
+            {(error as Error)?.message ?? '网络或服务异常'} —— 表里没有东西<b>不代表这些机器不存在</b>，
+            是这次核对没成功，请重试。
+          </Typography.Text>
+          <Button size="small" loading={retrying} onClick={onRetry}>
+            重试
+          </Button>
+        </Flex>
+      }
+    />
+  );
+}
+
+/** 表格空态：失败给 LoadError + 重试，真的没数据才说"是空的" */export function TableEmpty({
   isError,
   error,
   onRetry,

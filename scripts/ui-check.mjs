@@ -1042,6 +1042,78 @@ if (!READONLY) await step('locations-loaderror', async () => {
   }
 });
 
+/**
+ * 核对失败这条分支：两个页面都必须"说清这次没成功" + 给一条重试的路。
+ *
+ * 为什么值得单独一条：空表格单独出现时，会被读成"这批机器没建档"，于是有人去新建档案 ——
+ * 这是这条断言存在的全部理由。而它以前**两页都没有**（`grep 核对失败 scripts/ui-check.mjs` 为空），
+ * 出库页还只有一句 `error.message`、没有重试按钮（resolve 面板逐行对比时查出来的不等价）。
+ *
+ * 三条都真的会失败：注入 500 之后分别断言
+ *   ① 提示里有"不代表这些机器不存在"这句话；
+ *   ② 有「重试」按钮（antd 两字按钮中间会有空隙，所以按 `/重\s*试/` 匹配）；
+ *   ③ 点它确实又发了一次 `/stock/resolve`（数请求次数，不看界面文字 —— 文字可以是上一次留下的）。
+ */
+if (!READONLY) await step('resolve-error', async () => {
+  const bad = [];
+  let calls = 0;
+  const onRequest = (req) => {
+    if (req.url().includes('/api/stock/resolve')) calls += 1;
+  };
+  page.on('request', onRequest);
+  // 这批 500 是我自己造的：登记进 plannedFail，否则全局监听器会把它
+  // 当成真实故障报几十条（第一次跑就是这样报了 32 条），而那会让人想去关掉断言。
+  plannedFail = /\/api\/stock\/resolve/;
+  await page.route('**/api/stock/resolve*', (route) =>
+    route.fulfill({
+      status: 500,
+      contentType: 'application/json',
+      body: JSON.stringify({ message: '自检故意注入的 500' }),
+    }),
+  );
+  try {
+    const checkPanel = async (where, scope) => {
+      await page.getByText('序列号核对失败').first().waitFor({ timeout: WAIT });
+      const box = page.locator(scope || 'body');
+      const text = (await box.innerText()).replace(/\s+/g, '');
+      if (!text.includes('不代表这些机器不存在')) bad.push(`${where}：失败提示没说"空表不代表机器不存在"`);
+      const retry = box.getByRole('button', { name: /重\s*试/ }).first();
+      if (!(await retry.count())) {
+        bad.push(`${where}：失败提示里没有「重试」按钮`);
+        return;
+      }
+      const before = calls;
+      await retry.click();
+      await page.waitForTimeout(1600);
+      if (calls <= before) bad.push(`${where}：点「重试」没有重新发起核对（请求数仍是 ${calls}）`);
+    };
+
+    // ① 出库页（常驻面板）
+    await page.locator('.ant-menu-item', { hasText: '出库' }).first().click();
+    await page.getByText('扫描要出库的机器').waitFor({ timeout: WAIT });
+    await page.locator('textarea').first().fill(`${SN_A}\n${SN_B}`);
+    await checkPanel('出库页', '');
+
+    // ② 库位页的「按序列号移位」弹窗
+    await page.locator('.ant-menu-item', { hasText: '库位管理' }).first().click();
+    await page.getByText('库位分布').first().waitFor({ timeout: WAIT });
+    await page.getByRole('button', { name: '按序列号移位' }).click();
+    await page.waitForTimeout(700);
+    await page.locator('.ant-modal textarea').first().fill(`${SN_A}\n${SN_B}`);
+    await checkPanel('库位移位弹窗', '.ant-modal');
+  } finally {
+    // 一定要撤掉拦截：留着它，后面每一步的核对请求都会收到这个假 500
+    await page.unroute('**/api/stock/resolve*');
+    page.off('request', onRequest);
+    // 必须关弹窗：这一步开着「按序列号移位」就退出去，遮罩会把后面每一步的
+    // 菜单点击全吃掉（第一次跑就是这样连环 16 条 30 秒超时）
+    await closeLeftoverOverlays();
+    plannedFail = null;
+  }
+  if (bad.length) errors.push(`[resolve-error] ${bad.slice(0, 6).join(' ; ')}`);
+  else console.log('     核对失败分支两页都齐：说了"空表不代表机器不存在"、有「重试」、点它确实重新发起核对');
+});
+
 // 按序列号移位弹窗：这一块的 props 最多（型号/配置/当前库位/状态四列 + 问题清单 + ok 按钮台数），
 // 拆成 MoveBySnTab/Modal 时最容易接错，而它错了不会让任何流程断言变红。
 if (!READONLY) await step('locations-snmove', async () => {
