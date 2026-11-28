@@ -231,11 +231,11 @@ scan(
 const SIZE_SOFT = 400;
 // 上调任何一行都必须在提交说明里写清为什么（2026-11-28 唯一一次上调：Stocktake 765→775，
 // 给 web 开 noUncheckedIndexedAccess 时把 `Record<string, …>` 的状态字典换成具名键 + 取值助手）。
-// 拆完就把那一行删掉，别留着当"已处理"的假凭证（2026-11-28 删了 services/stock.ts 1051，
-// 它按业务动作切进 services/stock/ 六片，最大的那片 199 行）。
+// 拆完就把那一行删掉，别留着当"已处理"的假凭证（2026-11-28 删了两行：
+// services/stock.ts 1051 按业务动作切进 services/stock/ 六片，最大 199 行；
+// routes/stock.ts 807 按端点切进 routes/stock/ 五片，最大 331 行，注册语句仍留在原文件）。
 const SIZE_BASELINE = {
   'web/src/pages/Inbound.tsx': 576,
-  'src/server/routes/stock.ts': 807,
   'web/src/pages/Screen.tsx': 805,
   'web/src/pages/Settings.tsx': 799,
   'web/src/pages/Stocktake.tsx': 775,

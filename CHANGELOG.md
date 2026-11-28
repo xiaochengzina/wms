@@ -15,6 +15,26 @@
 过程记录（按批次、含每一次实测与踩坑）在 [docs/审查发现.md](docs/审查发现.md) 的附录里，
 本文只留按主题压缩的结果。
 
+### 巨页拆分（第六步：`routes/stock.ts` 807 → 102，形状被门禁限制过一次）
+
+按端点切成 `src/server/routes/stock/` 五片：`query.ts` 331（/summary /serials /serial/:sn /ledger
+/resolve + `attachHandler`）、`screen.ts` 209（/stats /screen + 趋势助手）、`movement.ts` 112
+（/move-location）、`modelStats.ts` 76（/model-stats + `buildModelSheet`）、`options.ts` 42。
+
+- **形状不是自由的**：`app.<method>('<路径>')` 这句注册必须留在 `routes/stock.ts`，能搬的只有
+  handler 函数体。上一轮给 `test:docs` 补的**扫描器盲点守卫**正好拦住"把注册搬进子目录"
+  （它只扫顶层路由文件），所以这不是选择，是门禁定的。
+- `docs-endpoints` 标记和那段循环注册（`/model-stats/export.xlsx`、`/model-stats/export`）
+  留在原文件没动 —— 静态扫描本来看不见循环里的注册。
+- `/verify` 的函数体只有 `return verifyBalances();` 一行，留成内联不搬。为对称再包一层具名函数
+  不叫一致，叫噪声。
+- 守恒证明（脚本按行范围搬，不手抄）：原文每一行非注释语句都逐字出现在新文件里，预期差异只有
+  **10 行注册改写 + import 重算**；新文件里没有一行原文之外的新增代码；11 个路径字面量一个没少。
+  中途我的检查脚本报过两类假阳（把 import 行与加了 `export` 前缀的声明当成丢失的行），修的是脚本。
+- `buildModelSheet` 加了 `export`（原文件的导出循环要调它），这是唯一的签名变化。
+- `SIZE_BASELINE` 里 `routes/stock.ts` 那行删掉（名单 13→12）。实测现在超 800 硬线的
+  **只剩 `web/src/pages/Screen.tsx`(805) 一个**。
+
 ### 拆 `routes/stock.ts` 之前先把门修了两处（否则下一步一定踩）
 
 按"库存引擎那套办法"去试路由层，先撞出两个门禁自己的问题：
