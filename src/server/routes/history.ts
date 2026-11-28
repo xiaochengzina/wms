@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { prisma } from '../db.ts';
-import { listQuery, pageParams, paged, parse, toDate } from '../lib/http.ts';
+import { endOfDay, listQuery, pageParams, paged, parse, toDate } from '../lib/http.ts';
 import { requirePermission } from '../lib/auth.ts';
 import { lineSns } from '../services/orderSerials.ts';
 import { INBOUND_TYPES, LIMITS, OUTBOUND_TYPES, ORDER_STATUS, SERIAL_STATUS } from '../../shared/constants.ts';
@@ -61,7 +61,7 @@ function buildWhere(f: HistoryFilter) {
   if (f.from || f.to) {
     common.bizDate = {};
     if (f.from) common.bizDate.gte = toDate(f.from, '起始日期');
-    if (f.to) common.bizDate.lte = toDate(`${f.to} 23:59:59`, '截止日期');
+    if (f.to) common.bizDate.lte = endOfDay(f.to);
   }
 
   const status = (f.status ?? '').trim();
@@ -366,7 +366,7 @@ function buildMoveFilter(q: Record<string, string>): MoveFilter {
   }
   if (q.to) {
     parts.push('"at" <= ?');
-    params.push(toDate(`${q.to} 23:59:59`, '截止日期').getTime());
+    params.push(endOfDay(q.to).getTime());
   }
   return { sql: parts.length ? ` WHERE ${parts.join(' AND ')}` : '', params };
 }

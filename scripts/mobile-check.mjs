@@ -20,6 +20,9 @@ fs.mkdirSync(OUT, { recursive: true });
 
 const errors = [];
 const problems = [];
+// 弹窗探测的实际覆盖量。最后一条断言靠它判定"这条检查到底有没有跑到东西"——
+// 没有这个计数器，`checkDialogs` 一个弹窗都没开也会安静地返回 0、整条自检照样全绿。
+let dialogsOpened = 0;
 const shots = [];
 
 const browser = await launchBrowser();
@@ -40,7 +43,17 @@ await context.addInitScript(() => {
 
 const page = await context.newPage();
 page.on('console', (m) => {
-  if (m.type() === 'error') errors.push(`[console] ${m.text()}`);
+  if (m.type() !== 'error') return;
+  // 带上是哪个地址：一条"500 了"而不说 500 的是什么的报错，等于把排查工作原样退回给人。
+  // 本轮就撞上过——移动端自检报了一句 `[console] ... status of 500`，
+  // 没有任何线索指向是哪个接口，只能自己加监听去复现。
+  const loc = m.location?.() ?? {};
+  const where = loc.url ? ` @${String(loc.url).replace(inst.base, '').slice(0, 90)}` : '';
+  errors.push(`[console] ${m.text()}${where}`);
+});
+// 直接记非 2xx 的响应，比从 console 里猜可靠
+page.on('response', (r) => {
+  if (r.status() >= 500) errors.push(`[http ${r.status()}] ${r.url().replace(inst.base, '')}`);
 });
 page.on('pageerror', (e) => errors.push(`[pageerror] ${e.message}`));
 
@@ -121,6 +134,8 @@ await step('inbound', async () => {
   await page.waitForTimeout(600);
   await measure('入库');
   await shot('04-inbound');
+  await checkDialogs("入库", ["新增入库单","客户退货入库"].map((x)=>new RegExp(x)));
+  await checkTapTargets("入库");
 });
 
 await step('outbound', async () => {
@@ -137,6 +152,8 @@ await step('outbound', async () => {
   }
   await measure('出库');
   await shot('05-outbound');
+  await checkDialogs("出库", ["新建出库单","确认出库"].map((x)=>new RegExp(x)));
+  await checkTapTargets("出库");
 });
 
 await step('query', async () => {
@@ -160,6 +177,8 @@ await step('loans', async () => {
   await page.waitForTimeout(800);
   await measure('待还清单');
   await shot('07-loans');
+  await checkDialogs("待还", ["新增借出"].map((x)=>new RegExp(x)));
+  await checkTapTargets("待还");
 });
 
 await step('locations', async () => {
@@ -168,6 +187,8 @@ await step('locations', async () => {
   await page.waitForTimeout(800);
   await measure('库位管理');
   await shot('08-locations');
+  await checkDialogs("库位", ["新增库位","编辑"].map((x)=>new RegExp(x)));
+  await checkTapTargets("库位");
 });
 
 await step('stocktake', async () => {
@@ -176,6 +197,8 @@ await step('stocktake', async () => {
   await page.waitForTimeout(700);
   await measure('库存盘点');
   await shot('09-stocktake');
+  await checkDialogs("盘点", ["新建盘点单","开始盘点"].map((x)=>new RegExp(x)));
+  await checkTapTargets("盘点");
 });
 
 await step('history', async () => {
@@ -200,6 +223,8 @@ await step('customers', async () => {
   await page.waitForTimeout(700);
   await measure('客户管理');
   await shot('12-customers');
+  await checkDialogs("客户", ["新增客户","新建单位"].map((x)=>new RegExp(x)));
+  await checkTapTargets("客户");
 });
 
 await step('users', async () => {
@@ -208,6 +233,8 @@ await step('users', async () => {
   await page.waitForTimeout(700);
   await measure('账号管理');
   await shot('13-users');
+  await checkDialogs("账号", ["新增账号","新建用户"].map((x)=>new RegExp(x)));
+  await checkTapTargets("账号");
 });
 
 await step('settings', async () => {
@@ -216,7 +243,118 @@ await step('settings', async () => {
   await page.waitForTimeout(900);
   await measure('系统设置');
   await shot('14-settings');
+  await checkDialogs("设置", ["立即备份","备份"].map((x)=>new RegExp(x)));
+  await checkTapTargets("设置");
 });
+
+/**
+ * 打开当前页面上能打开的**每一个弹窗/抽屉**，进去之后再量一次横向溢出。
+ *
+ * 为什么必须量弹窗里面：页面级的溢出检查只覆盖默认态，而系统里最宽的界面元素恰恰都在弹窗里
+ * （`width={520/720/760}` 的新建/编辑框、里面的表格还带横向滚动）。
+ * 它们以前只靠 antd 的 `max-width: calc(100vw - 32px)` 兜着，从没被量过——
+ * 真溢出时表现为"弹窗里右边一列看不见"，而页面级检查全绿。
+ *
+ * 实现刻意不写死按钮文案：扫页面上的按钮逐个试点，出现 `.ant-modal` / `.ant-drawer`
+ * 就算一个弹窗。写死文案的话，界面改个词这条检查就静默少测（本项目真发生过）。
+ */
+async function checkDialogs(pageName, openers = []) {
+  let opened = 0;
+  try {
+    // 用显式入口名而不是"扫前 N 个按钮挨个点"。
+    // 扫按钮那版连续两回都是 0 个弹窗：库位页前 30 个可见按钮里没有打开弹窗的那个，
+    // 而点到"移动"类按钮又会把页面推进到下一步、反而量不到弹窗。
+    // 显式名单会被界面改词弄失效——所以末尾有 dialogsOpened 的覆盖面断言兜着，
+    // 一旦全都点不到就会红，不会安静地绿着。
+    for (const label of openers) {
+      const btn = page.getByRole('button', { name: label }).first();
+      if (!(await btn.count())) continue;
+      await btn.click({ timeout: 2500 }).catch(() => {});
+      await page.waitForTimeout(600);
+      const dlg = page.locator('.ant-modal-content, .ant-drawer-content, .ant-modal').first();
+      if (!(await dlg.count())) continue;
+      opened++;
+      dialogsOpened++;
+      const m = await dlg.evaluate((el) => ({
+        wrap: el.scrollWidth - el.clientWidth,
+        win: window.innerWidth,
+        wide: el.scrollWidth,
+      }));
+      const bad = m.wrap > 1 || m.wide > m.win;
+      console.log(`     ${bad ? '✗' : '✓'} ${pageName} 弹窗「${label}」内容宽 ${m.wide} / 屏 ${m.win}，容器溢出 ${m.wrap}px`);
+      if (bad) problems.push(`${pageName} 弹窗「${label}」溢出（内容 ${m.wide} > 屏 ${m.win}）`);
+      await shot(`${pageName}-dlg-${opened}`);
+      await page.keyboard.press('Escape').catch(() => {});
+      await page.waitForTimeout(300);
+      const closeBtn = page.locator('.ant-modal-close, .ant-drawer-close').first();
+      if (await closeBtn.count()) await closeBtn.click({ timeout: 1500 }).catch(() => {});
+      await page.waitForTimeout(250);
+    }
+  } finally {
+    for (let k = 0; k < 2; k++) {
+      const leftover = await page.locator('.ant-modal-wrap:visible, .ant-drawer-open:visible').count();
+      if (!leftover) break;
+      await page.keyboard.press('Escape').catch(() => {});
+      const close = page.locator('.ant-modal-close, .ant-drawer-close').first();
+      if (await close.count()) await close.click({ timeout: 1500 }).catch(() => {});
+      await page.waitForTimeout(300);
+    }
+    if (await page.locator('.ant-modal-wrap:visible, .ant-drawer-open:visible').count()) {
+      await page.reload({ waitUntil: 'networkidle' }).catch(() => {});
+      await page.waitForTimeout(500);
+    }
+  }
+  return opened;
+}
+
+/**
+ * 触控目标尺寸。390×844 是给手机用的，手指点不准的按钮等于没有。
+ *
+ * 阈值分两级，是有意的：
+ *   · 硬失败 `< 24px`——这是连"最小可点"都达不到的尺寸（antd 的 small 控件高 24px，
+ *     比这还小说明是被 padding 挤过）；
+ *   · 只报告 `24 ~ 32px`——本项目大量用 `Button size="small"`（主题 `controlHeightSM` 就是 24），
+ *     一次性把它们全改成 middle 属于界面改版，不该由布局自检来逼。
+ *     把已知的设计选择伪装成 bug，只会让人学会忽略这条检查。
+ */
+async function checkTapTargets(pageName) {
+  const stat = await page.evaluate(() => {
+    // 只量**控件本身**，并去掉被别的控件包住的内部件。
+    // 这里踩过三次：量装饰图标（svg/.anticon）会把不可点的 13×11 报成问题；
+    // 用 cursor:pointer 又会把按钮内部的 span 全算一遍（一个按钮报出 35 个"热区"）。
+    // 结论是别猜语义，直接列出控件标签 + 按 DOM 包含关系去重，最笨但最稳。
+    const CTL = 'button, a[href], [role="button"], [role="combobox"], .ant-select, .ant-switch, .ant-input-number, .ant-radio-button-wrapper';
+    // 勾选框 / 单选框**不进硬失败清单**：antd 的方框本体就是 16px，这是组件设计而不是本项目的 bug。
+    // 把它算成违规的后果是"检查报一堆你不打算改的东西"，几次之后人就学会忽略这条检查了。
+    const els = [...document.querySelectorAll(CTL)].filter((e) => {
+      const r = e.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 && r.top < window.innerHeight;
+    });
+    const picked = els.filter((e) => !els.some((o) => o !== e && o.contains(e)));
+    const tiny = [];
+    let small = 0;
+    for (const e of picked) {
+      const r = e.getBoundingClientRect();
+      const min = Math.min(r.width, r.height);
+      if (min < 24) {
+        const cls = (e.className || '').toString().split(' ').filter(Boolean).slice(0, 2).join('.');
+        const name = `${e.tagName.toLowerCase()}${cls ? '.' + cls : ''}`.slice(0, 34);
+        tiny.push(`${name} ${Math.round(r.width)}×${Math.round(r.height)}`);
+      } else if (min < 32) small++;
+    }
+    return { total: picked.length, tiny, small };
+  });
+  if (stat.tiny.length) {
+    problems.push(`${pageName}：${stat.tiny.length} 个控件小于 24px（${stat.tiny.slice(0, 3).join(' ; ')}）`);
+  }
+  console.log(`     ${stat.tiny.length ? '✗' : '✓'} ${pageName} 控件 ${stat.total} 个：<24px 的 ${stat.tiny.length} 个，24–32px 的 ${stat.small} 个（后者是 antd small 控件，属已知取舍）`);
+}
+
+// 覆盖面断言：弹窗检查必须真的开到过弹窗，否则它等于没跑（本项目栽过好几次"绿着的空检查"）
+if (dialogsOpened < 4) {
+  problems.push(`弹窗溢出检查只开到 ${dialogsOpened} 个弹窗（<4），说明入口选择器或页面结构变了，这条等于没测`);
+}
+console.log(`\n弹窗探测：共开到 ${dialogsOpened} 个弹窗/抽屉`);
 
 await browser.close();
 

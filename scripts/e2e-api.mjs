@@ -1075,6 +1075,9 @@ async function main() {
   // 退货入库：已售出的机器要能收回库（以前界面上根本没有这条路）
   const rtBack = await call('/inbound/return', 'POST', { sn: SN_RETURN, warehouseId, locationId, handler: '回归' });
   check('已售机器可通过「退货入库」收回库', rtBack.status === 200, JSON.stringify(rtBack.data));
+  // /return 以前只回 orderNo，没有 id：前端想接着确认/撤销就得先按单号查一次。
+  // 三个建单入口的返回形状本来就不同，这里先把"能不能接着操作"这点钉住。
+  check('退货入库返回体带 id（不必再按单号反查才能接着操作）', !!rtBack.data?.id, JSON.stringify(Object.keys(rtBack.data ?? {})));
   const rtInStock = await call(`/stock/serials?sn=${SN_RETURN}`);
   check('退货入库后状态回到在库并占上库位', rtInStock.data?.items?.[0]?.status === 'IN_STOCK' && !!rtInStock.data?.items?.[0]?.location, JSON.stringify(rtInStock.data?.items?.[0]?.status));
 
@@ -1942,13 +1945,64 @@ async function main() {
   const single = await call('/stock/serials?q=C02&pageSize=5', 'GET');
   check('单次查询参数照常工作（新校验没有误伤）', single.status === 200, `${single.status} ${JSON.stringify(single.data?.message ?? '')}`);
 
-  // 配置组合查重：同「型号+CPU+显卡+内存+硬盘」不允许再建一个型号（库存会裂成两条）
+  // ---------------------------------------------------------------- 本轮契约修复的回锁
+  {
+    const snA = `E2EC${Date.now().toString(36).toUpperCase()}`;
+    const draft = await call('/inbound', 'POST', {
+      type: 'PURCHASE', warehouseId,
+      lines: [{ productId, qty: 1, unitCostCents: 100000, snList: [snA] }],
+    });
+    check(
+      '建单响应的明细带 sns（以前只有 GET /:id 有，界面建完单看不到号、要再查一次）',
+      Array.isArray(draft.data?.lines?.[0]?.sns) && draft.data.lines[0].sns.includes(snA),
+      JSON.stringify(draft.data?.lines?.[0]?.sns ?? null),
+    );
+    if (draft.data?.id) await call(`/inbound/${draft.data.id}/cancel`, 'POST');
+
+    // 造一台真在库的机器（走 /quick：建单 + 确认同一个事务）
+    const raw = ['2026-11-28', 'E2E 契约机型', 'i7-1365U', '', '16+512', '6000', snA, '', '', '', ''].join('\t');
+    const quick = await call('/inbound/quick', 'POST', { raw, warehouseId, locationId });
+    check('/quick 粘贴入库成功（后面两条断言依赖这台机器）', quick.status === 200, JSON.stringify(quick.data?.message ?? quick.status));
+
+    // 借出/退货的返回形状在上面的退货用例里已经钉住，这里只留"详情载荷"这一条
+    const one = await call(`/stock/serial/${snA}`);
+    const p = one.data?.product ?? one.data?.serial?.product;
+    check(
+      '单台详情的 product 与列表同字段集，不再整表外泄（specKey / active / remark 不该出现）',
+      !!p && p.specKey === undefined && p.active === undefined && p.remark === undefined,
+      JSON.stringify(Object.keys(p ?? {})),
+    );
+
+    const dupIds = await call('/stock/move-location', 'POST', { serialIds: [s1.id, s1.id], locationId });
+    check(
+      '重复传同一个机器 id 不再被误报成「部分机器不存在」（真实原因是去重后本来就只有一台）',
+      !String(dupIds.data?.message ?? '').includes('部分机器不存在'),
+      JSON.stringify(dupIds.data?.message ?? dupIds.status),
+    );
+  }
+
+  // ---------------------------------------------------------------- 盘点：结束之后再扫必须被拒
+  {
+    const st = await call('/stocktakes', 'POST', { warehouseId, locationId, code: null });
+    const stId = st.data?.id;
+    if (stId) {
+      await call(`/stocktakes/${stId}/scan`, 'POST', { sns: [s1?.sn ?? SN1] });
+      await call(`/stocktakes/${stId}/finish`, 'POST');
+      const after = await call(`/stocktakes/${stId}/scan`, 'POST', { sns: [s1?.sn ?? SN1] });
+      check('已结束的盘点单不能再扫码（状态判据已移进事务）', after.status >= 400 && String(after.data?.message ?? '').includes('结束'), JSON.stringify(after.data?.message ?? after.status));
+      await call(`/stocktakes/${stId}/cancel`, 'POST');
+    } else {
+      check('已结束的盘点单不能再扫码（状态判据已移进事务）', false, `建盘点单失败：${JSON.stringify(st.data?.message ?? st.status)}`);
+    }
+  }
+
+  // 配置组合查重：同「型号+CPU+显卡+内存+硬盘」不允许再建一个型号（库存会混，不能保存）
   const dupCfg = await call('/products', 'POST', { name: 'E2E 自动化测试机', brand: 'TEST2', costCents: 1 });
   check('相同配置组合不能重复建档', expectFail(dupCfg, '相同配置'), JSON.stringify(dupCfg.data?.message ?? dupCfg.status));
 
   console.log(`\n通过 ${pass} 项，失败 ${fail} 项`);
   // 把运行期的断言条数落到一个文件里，让 `test:docs` 拿去比对文档正文——
-  // "接口回归 307 项"这种话写在 README / AGENTS / 自检脚本注释里，改一条断言就漂一次
+  // "接口回归 332 项"这种话写在 README / AGENTS / 自检脚本注释里，改一条断言就漂一次
   // （本轮就漂过：文档写 251、实际 307；我修完 307 之后自己又把它变成了 326）。
   // 数字必须由跑出来的一方提供，而不是靠人记得改。
   try {

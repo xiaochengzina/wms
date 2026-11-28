@@ -209,4 +209,44 @@ body {
   .wms-header {
     padding: 0 8px !important;
   }
+
+  /*
+   * 触控目标最小尺寸。`npm run test:mobile` 会量页面上每个控件的实际尺寸，
+   * 下面两处是它第一次跑就抓出来的真实问题（不是理论风险）：
+   *
+   * 1) 输入框的「清除」按钮实测 **12×12px**（`button.ant-input-clear-icon`）——
+   *    它就是个 button，手指基本点不中，用户只能全选删掉重打；
+   * 2) 密码框的「显示/隐藏」实测 **14×14px**（`span.ant-input-password-icon`）。
+   *
+   * 做法是**放大点击热区而不是放大图标**：盒子撑到 28px，图标字号保持 14px，视觉不变脏。
+   *
+   * 选择器别猜：第一版我按 `.ant-select-clear` 写，规则完全没用上
+   * （这些清空来自 Input 的 allowClear，类名不同），报错原样留着。
+   * 所以 Input 和 Select 两种清空图标一起覆盖。
+   * `!important` 是被迫的——要覆盖 antd 组件内部的高优先级尺寸。
+   */
+  .ant-input-clear-icon,
+  .ant-input-password-icon,
+  .ant-select-clear,
+  .ant-input-number-handler {
+    min-width: 28px;
+    min-height: 28px;
+    display: inline-flex !important;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .ant-input-clear-icon .anticon,
+  .ant-input-password-icon .anticon,
+  .ant-select-clear .anticon {
+    font-size: 14px;
+  }
+
+  .ant-input-number-handler-wrap {
+    min-width: 32px;
+  }
+
+  .ant-switch {
+    min-height: 24px;
+  }
 }

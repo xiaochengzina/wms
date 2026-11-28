@@ -139,3 +139,29 @@ async function refreshCost(
   }
   return { product, created: false };
 }
+
+/**
+ * 生成人类可读的单据号：RK20261124-0001。
+ *
+ * 从 `lib/http.ts` 搬到这里是有原因的：它是**数据层的发号**（走 Sequence 表、必须在外层事务里执行），
+ * 和 HTTP 翻译、分页、错误类没有任何关系。放在 http 工具里的后果是"想找个发号函数得去翻 HTTP 助手"，
+ * 也让路由对 lib/http.ts 的依赖里混进了一条不该有的数据职责。
+ *
+ * 必须接收调用方的事务句柄：SQLite 上嵌套 $transaction 既拿不到原子性，又会自己跟自己抢写锁。
+ */
+export async function nextOrderNo(
+  tx: { sequence: { upsert: (args: any) => Promise<{ value: number }> } },
+  prefix: string,
+  date = new Date(),
+): Promise<string> {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  const key = `${prefix}:${y}${m}${d}`;
+  const seq = await tx.sequence.upsert({
+    where: { key },
+    create: { key, value: 1 },
+    update: { value: { increment: 1 } },
+  });
+  return `${prefix}${y}${m}${d}-${String(seq.value).padStart(4, '0')}`;
+}

@@ -29,6 +29,26 @@ export function lineSns(line?: { serials?: { sn: string }[] } | null): string[] 
 }
 
 /**
+ * 把单据返回体统一成"明细带 `sns` 数组、不带 `serials` 子对象"的形状。
+ *
+ * 为什么要显式包一层：`POST /inbound`、`PUT /:id` 以前只 `include: { lines: true }`，
+ * 于是**建单接口的明细里没有 `sns`**，而 `GET /:id` 有 —— 同一个概念两种形状，
+ * 界面建完单想显示这台机器是什么号，只能再打一次详情。
+ * 幂等性：已经处理过的 `lines`（`sns` 已填、`serials` 已删）再包一次不会变空，
+ * 因为 `lineSns` 遇到没有 `serials` 的行时保留原有 `sns`。
+ */
+export function withSns<T extends { lines?: any[] }>(order: T): T {
+  return {
+    ...order,
+    lines: (order.lines ?? []).map((l) => ({
+      ...l,
+      serials: undefined,
+      sns: l.serials ? l.serials.map((s: { sn: string }) => s.sn) : (l.sns ?? []),
+    })),
+  };
+}
+
+/**
  * 查这些序列号是否已被**同方向**的其它草稿占用，返回可以拼进错误信息的那一条。
  *
  * 先查再写不是为了省掉唯一索引 —— 索引仍然是并发下的最终防线（`P2002` 会被路由翻成 409）。

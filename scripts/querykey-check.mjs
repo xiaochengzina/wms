@@ -16,7 +16,19 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SRC = path.join(ROOT, 'web', 'src');
 
 /** 与库存无关、允许保持自己前缀的域（它们不该在每次入库时被重拉） */
-const NON_STOCK_DOMAINS = ['system', 'users', 'partners', 'partners-next-code', 'health', 'label-reprint', 'auth'];
+// 确实与库存无关的域：加进来等于声明"这个前缀不该被 refreshStockViews 扫到"。
+// **每一项都必须带行尾注释说明为什么**——下面的断言会查。
+// 没有这条强制的话，清单只会越加越长，而没人记得某一项当初是为什么进来的，
+// "排除库存域"就从审慎决定退化成习惯性绕过。
+const NON_STOCK_DOMAINS = [
+  'system', // 备份/健康/维护状态，和库存数量无关；入库完不该重拉备份列表
+  'users', // 账号管理
+  'partners', // 往来单位档案本身（出库页用的下拉是 options，那个是库存域）
+  'partners-next-code', // 编码预览，纯取号提示
+  'health', // 体检报告
+  'label-reprint', // 标签补打记录，不随库存变化
+  'auth', // 当前登录态
+];
 
 function walk(dir) {
   const out = [];
@@ -94,6 +106,21 @@ check(
 
 // 5) 每个 stockKey 视图至少被一个页面使用，且 refresh 不需要改动 —— 这条是"约定即防线"的说明性断言
 check('stockKey 覆盖的视图数与目录一致', used.size === STOCK_VIEWS.length, `用到 ${used.size}，目录 ${STOCK_VIEWS.length}`);
+
+// 6) 白名单本身要能被审计：每一项都必须带"为什么排除"的注释。
+// 这条检查读的是**自己的源码**——听起来奇怪，但白名单是唯一会随时间悄悄膨胀的东西：
+// 加一项不需要理由，等于把"绕过 stockKey 前缀"的口子越挖越宽，而没人知道哪条是为了什么。
+{
+  const self = fs.readFileSync(path.join(ROOT, 'scripts', 'querykey-check.mjs'), 'utf8');
+  const block = self.match(/const NON_STOCK_DOMAINS = \[([\s\S]*?)\n\]/);
+  const entries = block ? [...block[1].matchAll(/'([^']+)'\s*,?\s*(\/\/.*)?/g)] : [];
+  const withoutReason = entries.filter(([, , c]) => !c || c.replace(/\/\/\s*/, '').length < 4).map(([, v]) => v);
+  check(
+    'NON_STOCK_DOMAINS 每一项都写了排除理由',
+    !!block && entries.length > 0 && withoutReason.length === 0,
+    withoutReason.length ? `缺理由：${withoutReason.join('/')}` : '没解析到清单（改结构时记得同步这条检查）',
+  );
+}
 
 console.log(`queryKey 约定自检：通过 ${pass} 项，失败 ${failures.length} 项`);
 for (const line of [...bare, ...unknown].slice(0, 8)) console.log(`  - ${line}`);

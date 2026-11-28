@@ -5,7 +5,7 @@ import { computeModelStats } from '../services/stats.ts';
 import { assertLocationCapacity } from '../services/capacity.ts';
 import { sheetToCsv, sheetToXlsx, sendSheet, type Sheet } from '../lib/sheet.ts';
 import { prisma, writeTx } from '../db.ts';
-import { badRequest, conflict, listQuery, notFound, pageParams, paged, parse, toDate } from '../lib/http.ts';
+import { badRequest, conflict, endOfDay, listQuery, notFound, pageParams, paged, parse, toDate } from '../lib/http.ts';
 import { requirePermission } from '../lib/auth.ts';
 import { writeAudit } from '../lib/audit.ts';
 import { verifyBalances } from '../services/stock.ts';
@@ -189,7 +189,12 @@ export default async function stockRoutes(app: FastifyInstance) {
     const serial = await prisma.serialItem.findUnique({
       where: { sn },
       include: {
-        product: true,
+        // 显式列出，和 `/serials` 用**同一份字段集**（见上面 select）。
+        // 以前这里写 `product: true`，同名字段在两个接口里装着不同的东西：
+        // 列表给子集、详情给整张表（含 specKey / active / remark / 内部成本价），
+        // 于是"详情比列表多几个字段"这件事只在某台机器点开时才暴露，
+        // 而前端 types.ts 是手抄 DTO、少字段不会报错、多字段没人用。
+        product: { select: { id: true, sku: true, name: true, brand: true, model: true, cpu: true, gpu: true, ram: true, disk: true } },
         warehouse: { select: { id: true, name: true } },
         location: { select: { id: true, code: true, name: true } },
         ledgers: {
@@ -304,7 +309,7 @@ export default async function stockRoutes(app: FastifyInstance) {
     if (q.from || q.to) {
       where.occurredAt = {};
       if (q.from) where.occurredAt.gte = toDate(q.from, '起始日期');
-      if (q.to) where.occurredAt.lte = toDate(`${q.to} 23:59:59`, '截止日期');
+      if (q.to) where.occurredAt.lte = endOfDay(q.to);
     }
     if (q.q) {
       // 以前这里是 `{ serialId: { contains: q.q } }` —— `serialId` 是 cuid，操作员输入的是机身上
@@ -398,13 +403,17 @@ export default async function stockRoutes(app: FastifyInstance) {
     // 校验与写入放进同一个事务，并且写入带条件：
     // 原来先 for 循环校验、再 updateMany({where:{id}}) —— 校验与写入之间若并发出库，
     // 会把一台刚变成「已售」的机器悄悄改了库位（与确认/撤销那两处是同一类问题）。
+    // 先去重：界面理论上不给重复项，但一旦给了（连点、脚本重放），原来的
+    // `serials.length !== body.serialIds.length` 会把"重复 id"报成「部分机器不存在」——
+    // 一个和真实原因完全无关的提示，人只会以为是数据坏了。
+    const wanted = [...new Set(body.serialIds)];
     const moved = await writeTx(
       async (tx) => {
         const serials = await tx.serialItem.findMany({
-          where: { id: { in: body.serialIds } },
+          where: { id: { in: wanted } },
           include: { location: { select: { code: true } }, warehouse: { select: { id: true } } },
         });
-        if (serials.length !== body.serialIds.length) throw badRequest('部分机器不存在，请刷新后重试');
+        if (serials.length !== wanted.length) throw badRequest('部分机器不存在，请刷新后重试');
 
         for (const s of serials) {
           if (s.status !== 'IN_STOCK') {
@@ -432,7 +441,7 @@ export default async function stockRoutes(app: FastifyInstance) {
           },
           data: { locationId: target.id },
         });
-        if (res.count !== body.serialIds.length) {
+        if (res.count !== wanted.length) {
           // 条件没全命中说明中途状态变了；抛错让上面已写的部分一起回滚
           throw conflict('部分机器的状态或仓库在这期间发生了变化，请刷新后重试');
         }

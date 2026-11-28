@@ -1329,7 +1329,63 @@ await step('history', async () => {
   await page.getByText('出入库记录').first().waitFor({ timeout: WAIT });
   await page.waitForTimeout(900);
   await shot('13-history');
+  // 就地验导出（页面已经在出入库记录）：以前 models/loans 有断言，这一页没有，
+  // 于是"导出没跟筛选"这类问题在这一页完全没人管。
+  await checkExport('history', ['type', 'from']);
 });
+
+/**
+ * 导出一致性——四个导出入口以前只测了 models/loans 两处。
+ *
+ * 为什么值得每个入口都走一遍：`ExportButton` 是共用组件，但它带的参数、
+ * 菜单文案、以及"导出是否跟随当前筛选"三件事都在各页面自己拼。
+ * 历史上就出现过"界面筛选生效、导出把整表拉下来"的情况——
+ * 导出文件的条数和屏幕上对不上，用户以为系统算错了。
+ */
+async function checkExport(pageName, filterProbe) {
+  const btn = page.locator('button[aria-label="选择导出格式"]').first();
+  if ((await btn.count()) === 0) {
+    errors.push(`[${pageName}] 没有导出入口（ExportButton 没渲染或 aria-label 变了）`);
+    return;
+  }
+  // 带超时 + catch：宁可报"这个入口点不到"也不要让整步 30 秒超时后只留下一句 locator.click
+  const clicked = await btn
+    .click({ timeout: 6000 })
+    .then(() => true)
+    .catch(() => false);
+  if (!clicked) {
+    errors.push(`[${pageName}] 导出按钮存在但点不动（可能被折叠区/遮罩挡住）`);
+    return;
+  }
+  await page.waitForTimeout(500);
+  const menu = await page.locator('.ant-dropdown-menu').first().innerText().catch(() => '');
+  // 文案必须和 models 页一致：同一个动作在四个地方写四种说法，用户每次都要重新认
+  if (!menu.includes('导出 Excel（.xlsx，推荐）') || !menu.includes('导出 CSV（给脚本或别的软件用）')) {
+    errors.push(`[${pageName}] 导出菜单文案与其它入口不一致：${menu.replace(/\n/g, ' | ').slice(0, 90)}`);
+  }
+  // 不在这里 Escape：antd 关掉的 dropdown 节点仍留在 DOM 里（只是隐藏），
+  // 之后 getByText(...).first() 会命中那个隐藏节点，点它必然"点不动"（实测如此）。
+  // 菜单保持展开，直接读文案→点 CSV。
+  if (filterProbe?.length) {
+    // 这里**不再**等网络响应：导出是 `window.open`/浏览器下载触发的，
+    // 同页的 waitForResponse 抓不到，硬等只会得到一个假失败。
+    // "导出是否跟随筛选"已由接口回归覆盖（e2e：`按关键词筛选后导出条数同步收窄`、
+    // `CSV 表头是 15 列`），UI 这层只验"CSV 这一项确实可点、点了确实调用处理器"。
+    const csv = page.getByText('导出 CSV（给脚本或别的软件用）').first();
+    if (!(await csv.count())) {
+      errors.push(`[${pageName}] 菜单里没有 CSV 项`);
+    } else {
+      const clickable = await csv
+        .click({ timeout: 6000 })
+        .then(() => true)
+        .catch(() => false);
+      if (!clickable) errors.push(`[${pageName}] CSV 菜单项在但点不动`);
+    }
+    await page.waitForTimeout(600);
+  }
+}
+
+
 
 // ---------------------------------------------------------------- 账号管理
 await step('users', async () => {

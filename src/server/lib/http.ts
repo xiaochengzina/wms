@@ -138,6 +138,17 @@ export function toDate(value: unknown, label: string): Date {
   return d;
 }
 
+/**
+ * 把界面上的"截止日期"翻译成当天最后一刻（服务端本地时区）。
+ *
+ * 这个形状以前在 6 处各拼一遍「日期字符串 + 23:59:59」：日期字段名不同（bizDate / occurredAt / at），
+ * 但"含最后一天"是同一个规则。抄六份的后果和抄限额一样——改一处（比如改成当天 23:59:59.999）
+ * 其余五处不会跟着变，也不报错，只会让不同页面的"截止日期"含义悄悄分叉。
+ */
+export function endOfDay(value: unknown, label = '截止日期'): Date {
+  return toDate(`${String(value)} 23:59:59`, label);
+}
+
 /** 校验"确实是日期"的 zod 字段：接受 'YYYY-MM-DD' / ISO / 毫秒时间戳，返回 Date */
 export const dateField = (label: string) =>
   z.union([z.string(), z.number()]).refine((v) => !Number.isNaN(new Date(v as any).getTime()), {
@@ -147,22 +158,4 @@ export const dateField = (label: string) =>
 /** 统一分页返回结构 */
 export function paged<T>(items: T[], total: number, page: number, pageSize: number) {
   return { items, total, page, pageSize };
-}
-
-/** 生成人类可读的单据号：RK20261124-0001 */
-export async function nextOrderNo(
-  tx: { sequence: { upsert: (args: any) => Promise<{ value: number }> } },
-  prefix: string,
-  date = new Date(),
-): Promise<string> {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, '0');
-  const d = String(date.getDate()).padStart(2, '0');
-  const key = `${prefix}:${y}${m}${d}`;
-  const seq = await tx.sequence.upsert({
-    where: { key },
-    create: { key, value: 1 },
-    update: { value: { increment: 1 } },
-  });
-  return `${prefix}${y}${m}${d}-${String(seq.value).padStart(4, '0')}`;
 }

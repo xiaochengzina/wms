@@ -1,13 +1,14 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { prisma, writeTx } from '../db.ts';
-import { badRequest, conflict, forbidden, listQuery, nextOrderNo, notFound, pageParams, paged, parse, toDate } from '../lib/http.ts';
+import { badRequest, conflict, endOfDay, forbidden, listQuery, notFound, pageParams, paged, parse, toDate } from '../lib/http.ts';
+import { nextOrderNo } from '../lib/sku.ts';
 import { readExtra } from '../lib/extra.ts';
 import { currentUser, requirePermission } from '../lib/auth.ts';
 import { writeAudit } from '../lib/audit.ts';
 import { cancelOutboundOrder, confirmOutboundOrder, parseSnList } from '../services/stock.ts';
 import { OUTBOUND_TYPE_KEYS, OUTBOUND_TYPES, hasPermission, outboundRequiresPartner, outboundRequiresTargetWarehouse } from '../../shared/constants.ts';
-import { claimDraft, findDraftHold, lineSns, serialCreates } from '../services/orderSerials.ts';
+import { claimDraft, findDraftHold, lineSns, serialCreates, withSns } from '../services/orderSerials.ts';
 
 const lineSchema = z.object({
   productId: z.string().min(1, '请选择商品'),
@@ -128,7 +129,7 @@ export default async function outboundRoutes(app: FastifyInstance) {
     if (q.from || q.to) {
       where.bizDate = {};
       if (q.from) where.bizDate.gte = toDate(q.from, '起始日期');
-      if (q.to) where.bizDate.lte = toDate(`${q.to} 23:59:59`, '截止日期');
+      if (q.to) where.bizDate.lte = endOfDay(q.to);
     }
 
     const [items, total] = await Promise.all([
@@ -211,7 +212,7 @@ export default async function outboundRoutes(app: FastifyInstance) {
           totalAmountCents: totalAmount,
           lines: { create: rows },
         },
-        include: { lines: true },
+        include: { lines: { include: { serials: true } } },
       });
 
       // confirm=true：建单与确认放进同一个事务，中途失败整体回滚。
@@ -219,13 +220,13 @@ export default async function outboundRoutes(app: FastifyInstance) {
       // 后一步失败就留下一张"机器没动、单据却挂着"的孤儿草稿，界面上还看不见。
       if (body.confirm) {
         await confirmOutboundOrder(created.id, { userId: user.id, username: user.username }, tx);
-        return tx.outboundOrder.findUniqueOrThrow({ where: { id: created.id }, include: { lines: true } });
+        return tx.outboundOrder.findUniqueOrThrow({ where: { id: created.id }, include: { lines: { include: { serials: true } } } });
       }
       return created;
     });
 
     await writeAudit(req, { action: 'OUTBOUND_CREATE', targetType: 'OutboundOrder', targetId: order.id, detail: { orderNo: order.orderNo, totalQty } });
-    return order;
+    return withSns(order);
   });
 
   app.put('/:id', { preHandler: requirePermission('outbound:write') }, async (req) => {
@@ -261,12 +262,12 @@ export default async function outboundRoutes(app: FastifyInstance) {
           totalAmountCents: totalAmount,
           lines: { create: rows },
         },
-        include: { lines: true },
+        include: { lines: { include: { serials: true } } },
       });
     });
 
     await writeAudit(req, { action: 'OUTBOUND_UPDATE', targetType: 'OutboundOrder', targetId: id, detail: { orderNo: order.orderNo } });
-    return order;
+    return withSns(order);
   });
 
   app.post('/:id/confirm', { preHandler: requirePermission('outbound:write') }, async (req) => {

@@ -2,7 +2,9 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { prisma, writeTx } from '../db.ts';
 import { queuedWrite } from '../services/writeQueue.ts';
-import { badRequest, listQuery, nextOrderNo, notFound, pageParams, paged, parse } from '../lib/http.ts';
+import { badRequest, listQuery, notFound, pageParams, paged, parse } from '../lib/http.ts';
+import { nextOrderNo } from '../lib/sku.ts';
+import { claimDraft } from '../services/orderSerials.ts';
 import { currentUser, requirePermission } from '../lib/auth.ts';
 import { writeAudit } from '../lib/audit.ts';
 import { parseSnList } from '../services/stock.ts';
@@ -228,6 +230,12 @@ export default async function stocktakeRoutes(app: FastifyInstance) {
 
     const now = new Date();
     const result = await writeTx(async (tx) => {
+      // 上面那句 `st.status !== 'DRAFT'` 读在事务外，挡不住"我扫的同时别人点了结束"：
+      // 真到这一步，一张已 DONE 的单会被追加明细、`scannedCount` 也不再等于明细行数，
+      // 导出的差异表与实际记录就对不上了。事务内用条件 UPDATE 再抢一次状态。
+      if (!(await claimDraft(tx, 'stocktake', id))) {
+        throw badRequest('这单在这期间已结束或作废，不能再登记扫码');
+      }
       const existing = await tx.stocktakeItem.findMany({ where: { stocktakeId: id, sn: { in: sns } } });
       const bySn = new Map(existing.map((i) => [i.sn, i]));
 

@@ -1,15 +1,15 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { prisma, writeTx } from '../db.ts';
-import { badRequest, conflict, forbidden, listQuery, nextOrderNo, notFound, pageParams, paged, parse, toDate } from '../lib/http.ts';
+import { badRequest, conflict, endOfDay, forbidden, listQuery, notFound, pageParams, paged, parse, toDate } from '../lib/http.ts';
 import { currentUser, requirePermission } from '../lib/auth.ts';
 import { writeAudit } from '../lib/audit.ts';
 import { cancelInboundOrder, confirmInboundOrder, parseSnList, TX_OPTIONS } from '../services/stock.ts';
-import { findOrCreateProduct } from '../lib/sku.ts';
+import { findOrCreateProduct, nextOrderNo } from '../lib/sku.ts';
 import { parsePastedRow } from '../../shared/pastedRow.ts';
 import { INBOUND_TYPE_KEYS, INBOUND_TYPES, SERIAL_STATUS, hasPermission } from '../../shared/constants.ts';
 import { handlerFromRemark, orderHandler } from '../../shared/remark.ts';
-import { claimDraft, findDraftHold, lineSns, serialCreates } from '../services/orderSerials.ts';
+import { claimDraft, findDraftHold, lineSns, serialCreates, withSns } from '../services/orderSerials.ts';
 import { writeExtra } from '../lib/extra.ts';
 import { originalInboundHandler } from '../services/inboundHandler.ts';
 
@@ -128,7 +128,7 @@ export default async function inboundRoutes(app: FastifyInstance) {
     if (q.from || q.to) {
       where.bizDate = {};
       if (q.from) where.bizDate.gte = toDate(q.from, '起始日期');
-      if (q.to) where.bizDate.lte = toDate(`${q.to} 23:59:59`, '截止日期');
+      if (q.to) where.bizDate.lte = endOfDay(q.to);
     }
 
     const [items, total] = await Promise.all([
@@ -200,12 +200,12 @@ export default async function inboundRoutes(app: FastifyInstance) {
           totalAmountCents: totalAmount,
           lines: { create: rows },
         },
-        include: { lines: true },
+        include: { lines: { include: { serials: true } } },
       });
     });
 
     await writeAudit(req, { action: 'INBOUND_CREATE', targetType: 'InboundOrder', targetId: order.id, detail: { orderNo: order.orderNo, totalQty } });
-    return order;
+    return withSns(order);
   });
 
   /**
@@ -418,6 +418,9 @@ export default async function inboundRoutes(app: FastifyInstance) {
     });
 
     return {
+      // 补 id：以前这里只回 orderNo，前端想接着操作这张单还得按单号再查一次。
+      // 三个建单入口（/、/quick、/return）的返回形状本来就不一致，先把"能不能接着操作"这点统一掉。
+      id: order.id,
       orderNo: order.orderNo,
       sn,
       model: serial.product.name,
@@ -461,12 +464,12 @@ export default async function inboundRoutes(app: FastifyInstance) {
           totalAmountCents: totalAmount,
           lines: { create: rows },
         },
-        include: { lines: true },
+        include: { lines: { include: { serials: true } } },
       });
     });
 
     await writeAudit(req, { action: 'INBOUND_UPDATE', targetType: 'InboundOrder', targetId: id, detail: { orderNo: order.orderNo } });
-    return order;
+    return withSns(order);
   });
 
   app.post('/:id/confirm', { preHandler: requirePermission('inbound:write') }, async (req) => {

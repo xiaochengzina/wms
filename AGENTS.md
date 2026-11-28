@@ -108,7 +108,7 @@ npm run db:migrate     # 已经包含 generate，见下
 ## 四、自检命令
 
 ```bash
-npm run check          # 类型检查 + 解析 41 项 + 完整性模糊测试 + 接口回归 326 项 + queryKey 约定 5 项
+npm run check          # 类型检查 + 解析 41 项 + 完整性模糊测试 + 接口回归 332 项 + queryKey 约定 5 项
                        # + 并发自检（6 个会话同时入库，测 5xx、p95、账实相符）
                        # + 崩溃自愈自检（逼服务自杀，断言它会自己活回来 + PID 落在临时目录）
                        # + 文档漂移（约 75 秒）
@@ -150,10 +150,13 @@ npm run verify         # 发版前跑这个 = check + test:browser（约 2 分�
 - 发版固定**两个包**：`npm run release` 一次出 `release/wms-<版本>-green.zip`（Windows，零安装）
   和 `release/wms-<版本>-linux.tar.gz`（Linux 服务器，机器自己装 Node）。只想打一个用 `--green` / `--linux`。
   **别再恢复成"小包 / 含依赖 / 绿色版"三种模式** —— 多一条路只是让"这次发哪些文件"每次都要重新想一遍。
-- 发版：改 `version` → `npm run release` → 提交并打 tag → 两个包一起传到 Gitee 发行版。
-- 打包机需要：Git Bash 的 GNU tar（打 tar.gz；Windows 自带的 bsdtar 会段错误并静默少文件）、
-  能访问 npm registry（Linux 包要取 `@esbuild/linux-x64`）、以及跑过 `npx prisma generate`
+- 发版：改 `version` → `npm run verify`（= `check` + `test:browser`）→ `npm run release` → 提交并打 tag → 两个包一起传到 Gitee 发行版。
+  发版细节与升级/回滚步骤以 [README.md 第九节](README.md) 和 [docs/运维手册.md](docs/运维手册.md) 为准，本文件不复述。
+- 打包机需要：Git Bash 的 **GNU tar**（Windows 自带的 bsdtar 会段错误并静默少文件）、
+  能访问 npm registry、以及跑过 `npm run prisma -- generate`
   （`schema.prisma` 的 `binaryTargets` 里要有 Linux 目标，否则服务器上 PrismaClient 连不上库）。
+  **跑 generate 之前必须先停服务**——运行中的进程占着查询引擎 DLL，替换会 `EPERM`，
+  结果是"库是新 schema、Client 是旧的"，每个接口 500（见第四节）。
 - **打 tag 和发版是单独的决定**，不要和日常代码提交混在一起做。
 
 ## 六、明确不处理的项（决定，不是遗漏）

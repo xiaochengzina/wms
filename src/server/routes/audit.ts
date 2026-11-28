@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { prisma } from '../db.ts';
-import { listQuery, pageParams, paged, toDate } from '../lib/http.ts';
+import { endOfDay, listQuery, pageParams, paged, toDate } from '../lib/http.ts';
 import { requirePermission } from '../lib/auth.ts';
 
 export default async function auditRoutes(app: FastifyInstance) {
@@ -14,7 +14,7 @@ export default async function auditRoutes(app: FastifyInstance) {
     if (q.from || q.to) {
       where.at = {};
       if (q.from) where.at.gte = toDate(q.from, '起始日期');
-      if (q.to) where.at.lte = toDate(`${q.to} 23:59:59`, '截止日期');
+      if (q.to) where.at.lte = endOfDay(q.to);
     }
 
     const [items, total] = await Promise.all([
