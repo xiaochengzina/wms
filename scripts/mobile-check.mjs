@@ -243,7 +243,10 @@ await step('settings', async () => {
   await page.waitForTimeout(900);
   await measure('系统设置');
   await shot('14-settings');
-  await checkDialogs("设置", ["立即备份","备份"].map((x)=>new RegExp(x)));
+  // 设置页没有弹窗入口：<Modal>/<Drawer> 一个都没有，唯一的 modal.confirm 是"删除某个备份文件"，
+  // 需要先有备份文件才出现。原来这里传的是 /立即备份/ 和 /备份/，两条正则命中同一个按钮，
+  // 于是把"立即备份"连点两次 —— 第二次是真实提交，撞上服务端"同一秒内已经备份过一次"的 409，
+  // 自检红在浏览器控制台上，看起来像界面坏了。这条调用只产生副作用、开不到任何弹窗，删掉。
   await checkTapTargets("设置");
 });
 
@@ -266,9 +269,16 @@ async function checkDialogs(pageName, openers = []) {
     // 而点到"移动"类按钮又会把页面推进到下一步、反而量不到弹窗。
     // 显式名单会被界面改词弄失效——所以末尾有 dialogsOpened 的覆盖面断言兜着，
     // 一旦全都点不到就会红，不会安静地绿着。
+    const clicked = new Set();
     for (const label of openers) {
       const btn = page.getByRole('button', { name: label }).first();
       if (!(await btn.count())) continue;
+      // 两条正则命中同一个按钮时只点一次：这个函数的职责是"打开弹窗量溢出"，
+      // 重复点同一个入口不是"多测一个弹窗"，而是把那个按钮的动作**再做一遍**
+      // （对"立即备份""确认出库"这类写操作，就是重复提交）。
+      const key = ((await btn.textContent()) || '').trim();
+      if (clicked.has(key)) continue;
+      clicked.add(key);
       await btn.click({ timeout: 2500 }).catch(() => {});
       await page.waitForTimeout(600);
       const dlg = page.locator('.ant-modal-content, .ant-drawer-content, .ant-modal').first();

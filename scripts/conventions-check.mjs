@@ -222,6 +222,70 @@ scan(
   else notes.push('✓ 业务查询不读 AuditLog（它有保留期清理）');
 }
 
+// ---------------------------------------------------------------- 9) 文件行数棘轮
+// docs/审查标准.md 写了"400 行软上限 / 800 行硬上限"，但一直只有这句话、没有断言，
+// 所以它只会朝一个方向漂：巨页越滚越大，而拆分永远是"以后再说"。
+// 做成**棘轮**而不是硬阈值：现存超标文件逐个登记当前行数，只许降不许升；
+// 硬阈值会把 Inbound/History 这种历史巨页直接判红，等于宣布自检永远不可能绿。
+// 新文件超过 400 行则直接失败 —— 要么拆开，要么显式登记并说明理由。
+const SIZE_SOFT = 400;
+const SIZE_BASELINE = {
+  'src/server/services/stock.ts': 1051,
+  'web/src/pages/Inbound.tsx': 868,
+  'web/src/pages/History.tsx': 832,
+  'src/server/routes/stock.ts': 807,
+  'web/src/pages/Screen.tsx': 805,
+  'web/src/pages/Settings.tsx': 799,
+  'web/src/pages/Stocktake.tsx': 765,
+  'web/src/pages/Loans.tsx': 692,
+  'web/src/pages/Outbound.tsx': 592,
+  'web/src/pages/Users.tsx': 500,
+  'src/server/routes/inbound.ts': 500,
+  'web/src/pages/Locations.tsx': 490,
+  'src/server/index.ts': 463,
+  'src/server/routes/history.ts': 462,
+  'web/src/pages/ModelStats.tsx': 426,
+};
+{
+  const hits = [];
+  const shrunk = [];
+  const lineCount = (p) => fs.readFileSync(p, 'utf8').split('\n').length;
+  for (const dir of ['web/src', path.join('src', 'server'), 'src/shared']) {
+    walk(dir, (p) => {
+      if (!/\.(ts|tsx)$/.test(p)) return;
+      const rel = path.relative(ROOT, p).replace(/\\/g, '/');
+      const lines = lineCount(p);
+      const cap = SIZE_BASELINE[rel];
+      if (cap === undefined) {
+        if (lines > SIZE_SOFT) {
+          hits.push(`${rel}：${lines} 行，超过 ${SIZE_SOFT} 行软上限。要么拆开，要么在 SIZE_BASELINE 登记并说明为什么`);
+        }
+      } else if (lines > cap) {
+        hits.push(`${rel}：${lines} 行 > 登记的 ${cap} 行（棘轮只许降不许升）`);
+      }
+    });
+  }
+  for (const [rel, cap] of Object.entries(SIZE_BASELINE)) {
+    const p = path.join(ROOT, rel);
+    if (!fs.existsSync(p)) {
+      hits.push(`SIZE_BASELINE 登记的 ${rel} 已经不存在了，从名单里删掉`);
+      continue;
+    }
+    const lines = lineCount(p);
+    if (lines <= SIZE_SOFT) shrunk.push(`${rel} 已降到 ${lines} 行（登记的 ${cap}），可以从 SIZE_BASELINE 删掉`);
+  }
+  if (hits.length) fails.push({
+    label: `文件行数棘轮（超过 ${SIZE_SOFT} 行的文件必须登记，且只许变短）`,
+    hits,
+    hint:
+      '巨页的问题是"改一处要在两个 Tab 和四个弹窗之间滚上滚下"，而它只会自己变大，不会自己变小。'
+      + '拆的时候按可见块切（一页 → 状态层 + 每块一个组件），拆完把 SIZE_BASELINE 里那一行删掉或调低。'
+      + '参考 web/src/pages/locations/ 的拆法与回归网（scripts/ui-check.mjs 的 locations-* 步骤）。',
+  });
+  else notes.push(`✓ 文件行数棘轮（登记 ${Object.keys(SIZE_BASELINE).length} 个历史巨页，只许降不许升）`);
+  for (const s of shrunk) notes.push(`  · ${s}`);
+}
+
 // ---------------------------------------------------------------- 输出
 for (const n of notes) console.log('  ' + n);
 if (fails.length) {

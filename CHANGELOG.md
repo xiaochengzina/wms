@@ -26,8 +26,44 @@
   并且验证过这些断言会红（把接口真值 +1 → 套件退出码 1 并点名库位）。
   没有这张网时搬 1000 行属于裸奔——props 接错的表现只是"那一块数据空着"，流程断言照样全绿。
 - 验证：`tsc -p tsconfig.web.json` 0 错、ESLint 0 error、`npm run test:ui` 全绿（27 条）。
-- **`Locations.tsx`(1259) 尚未拆**，`web` 侧 `noUncheckedIndexedAccess` 与
-  `types.ts` 的 DTO 派生也未做——理由写在下面的回复里。
+- 剩下的两件：`web` 侧 `noUncheckedIndexedAccess` 与 `types.ts` 的 DTO 派生（下一步）。
+
+### 巨页拆分（第二步：Locations，已交付）
+
+- **`Locations.tsx` 1259 → 490 行**，拆出 `web/src/pages/locations/` 十个文件：
+  `LedgerTab`（Tab2）、`LocationTiles`（库位分布卡）、`LocationDetailCard`（库位明细卡）、
+  `MoveModal` / `MoveBySnModal` / `LocationFormModal` / `WarehouseFormModal`（四个弹窗）、
+  `WarehouseLocations`（档案展开行）、`types`（表单值与 `LOCATION_ROWS`）。
+  根文件只留"状态 + 取数 + 变更 + 危险操作确认"这一层。
+- 仍然是**纯搬运**，并且用脚本核对过守恒：把原文件与拆分后所有文件的字符串字面量、JSX 文本、
+  控件属性名取集合差 —— 文案零丢失、属性零丢失，唯一两处差异是同一句模板里的变量名
+  （`machines.data?.total` → `total`、`selected.length` → `count`），那是传 props 的必然结果。
+- **先补网再动刀**，补的两条都是原来完全没有断言的：
+  - `test:ui` 新增 `warehouses-crud`：仓库这一支（新建 / 编辑回填 / 改名 / 停用 / 启用）以前
+    一次都没被界面断言过。它专防拆分最容易接错又最不会红的三处——`Form` 的 `key` 接错会让
+    编辑 B 仓时表单里还是 A 仓的值（保存就把别的仓改了）；`open` 接错是点「新建仓库」没反应；
+    停用后缓存没刷会让停用仓还留在库位总览的下拉里。自检建的仓库由收尾的 Prisma 段删掉
+    （仓库没有删除接口，只有停用，否则会越跑越多）。
+  - `test:conventions` 新增第 9 条**行数棘轮**：那条 400/800 红线一直只有话、没有断言，
+    所以只会朝"越来越大"的方向漂。做成棘轮而不是硬阈值是因为硬阈值会被现存巨页当场判红，
+    而"门禁不可能绿"的下场就是被人关掉。变异测试：给已登记文件加一行 → 红；
+    新建 406 行的文件 → 红；改回去 → 绿。
+- 拆分过程中类型检查抓到一件真事：`/stock/screen` 返回的库位**不是** `Location` 档案形状
+  （带 `qty`、没有 `active`/`capacity`），原来挤在一个文件里靠结构推断一直没暴露。
+  现在起名 `ScreenLocation` 放进 `web/src/types.ts`，并把"能打开编辑弹窗的最小信息"抽成
+  `LocEditable`（总览的热力块和档案的表格行都满足）。这正是 DTO 那件欠账的具体样子。
+- 顺手抓到两条**一直绿着的死断言**（`.ant-select-selector` 是 antd v5 的类名，v6 改成了
+  `.ant-select-content`，所以 `querySelector` 恒为 `null`，而判断写成 `if (a && b)`）：
+  退货弹窗"SN 框与仓库下拉是否齐高"、待还清单"关键词框与下拉是否齐高"这两条**从写下起没跑过一次**。
+  改成量外层 `.ant-select` 并让"量不到"直接报错。现在两条都真的在跑并且是绿的。
+- 还抓到一处自检自己的 bug：`mobile-check` 的设置步骤传了两条正则 `[/立即备份/, /备份/]`，
+  它们命中同一个按钮，于是把"立即备份"连点两次——第二次是真实提交，撞上服务端
+  "同一秒内已经备份过一次"的 409，界面自检红在浏览器控制台上，看着像界面坏了。
+  应用侧行为是对的（按钮本来就 `loading={runMut.isPending}`，真人点不出这一下），
+  错在工装：`checkDialogs` 现在按按钮文本去重，且设置页那两条入口整个删掉
+  （那页没有任何 `<Modal>`，唯一确认框是"删除某个备份文件"，点了也开不到弹窗、只会真备份一次）。
+- 验证：`tsc -p tsconfig.web.json` 0 错、ESLint 0 error、`npm run test:browser` 退出码 0
+  （52 项 ✓，弹窗覆盖面仍是 4 个）。
 
 ### 清掉最后几条 P2，并补上 ESLint 与两项运维缺口
 

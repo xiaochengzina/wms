@@ -432,7 +432,9 @@ await step('return-modal', async () => {
     };
     const cam = card.querySelector('button[aria-label="相机扫码（退货入库）"]');
     const sn = card.querySelector('.ant-input-affix-wrapper');
-    const sel = card.querySelector('.ant-select-selector');
+    // 量外层 `.ant-select`，不量内层 `.ant-select-content`：内层只有文字行高（22px），
+    // 控件实际高度是外层含 padding 的 32px —— 拿内层比会造出一条"不齐"的假缺陷。
+    const sel = card.querySelector('.ant-select');
     return {
       cam: box(cam),
       snH: sn ? +sn.getBoundingClientRect().height.toFixed(1) : null,
@@ -449,7 +451,12 @@ await step('return-modal', async () => {
     }
     if (!m.alert.includes('配置已经变')) errors.push('[return-modal] 提示里没有"配置变了请走收货入库"的说明');
     if (!m.alert.includes('沿用')) errors.push('[return-modal] 提示里没说清留空会沿用旧值');
-    if (m.snH && m.selH && Math.abs(m.snH - m.selH) > 1) {
+    // 量不到就是量不到，不能当成"通过"：这里原本写的是 `if (m.snH && m.selH && …)`，
+    // 而 v6 的下拉类名是 `.ant-select-content` 不是 `.ant-select-selector`，
+    // 于是 selH 恒为 null、这条对齐断言从写下起一次都没跑过（假绿）。
+    if (!m.snH || !m.selH) {
+      errors.push(`[return-modal] 量不到 SN 框或仓库下拉的高度（sn=${m.snH} sel=${m.selH}），对齐这条等于没测`);
+    } else if (Math.abs(m.snH - m.selH) > 1) {
       errors.push(`[return-modal] SN 框 ${m.snH}px 与仓库下拉 ${m.selH}px 不齐`);
     }
   }
@@ -1014,6 +1021,142 @@ if (!READONLY) await step('locations-overcap', async () => {
   }
 });
 
+// ---------------------------------------------------------------- 仓库档案这一支的回归网
+// 拆 Locations.tsx 之前必须补的一条：上面 location-crud 只走**库位**弹窗，而
+// 「新建仓库 / 编辑回填 / 停用」这一整支从来没有界面断言。
+// 把 whModal 摘成独立组件后，最容易接错又最不会红的正是这三处：
+//   · Form 的 `key` 接错 → 编辑 B 仓时表单里还是 A 仓的值（不报错，保存就把别的仓改了）；
+//   · `open={!!whModal}` 接错 → 弹窗根本不出现，用户点「新建仓库」没反应；
+//   · 停用后没刷新缓存 → 已停用的仓库还留在库位总览的下拉里，能往一个停用仓里建库位。
+// 所以这里逐条断言，而不是只截一张图。
+if (!READONLY) await step('warehouses-crud', async () => {
+  const CODE = `TW${stamp.slice(-4)}`;
+  const NAME = `UITEST 自检仓 ${stamp}`;
+  const NAME2 = `UITEST 自检仓改名 ${stamp}`;
+  const bad = [];
+  const whRow = (text) =>
+    page.evaluate((t) => {
+      const row = [...document.querySelectorAll('.ant-table-tbody .ant-table-row')].find((r) =>
+        (r.textContent || '').includes(t),
+      );
+      if (!row) return null;
+      return {
+        cells: [...row.querySelectorAll('td')].map((td) => (td.innerText || '').replace(/\s+/g, ' ').trim()),
+        // antd 给"两个汉字且无图标"的按钮加了两字之间的间距，取文本时统一剥掉空白再比，
+        // 否则「启 用」永远匹配不上「启用」。
+        btns: [...row.querySelectorAll('button')].map((b) => (b.textContent || '').replace(/\s/g, '')),
+      };
+    }, text);
+  const modalInputs = () =>
+    page.locator('.ant-modal input').evaluateAll((els) => els.map((e) => e.value));
+  const selectOptions = async () => {
+    // antd v6 的可点击区是 `.ant-select-content`（`.ant-select-selector` 是 v5 的类名，
+    // 在这里根本匹配不到，会一直等到 30 秒超时）。
+    await page.locator('.ant-select-content').first().click();
+    await page.waitForTimeout(500);
+    const out = await page
+      .locator('.ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option-content')
+      .evaluateAll((els) => els.map((e) => (e.textContent || '').trim()));
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(300);
+    return out;
+  };
+
+  try {
+    await page.locator('.ant-tabs-tab', { hasText: '仓库与库位档案' }).click();
+    await page.waitForTimeout(700);
+
+    // ---- 新建
+    await page.getByRole('button', { name: '新建仓库' }).click();
+    await page.waitForTimeout(500);
+    const blank = await modalInputs();
+    if (blank.some((v) => v)) bad.push(`「新建仓库」弹窗不是空的，残留了上次的值：${JSON.stringify(blank)}`);
+    await page.getByPlaceholder('WH-01').fill(CODE);
+    await page.getByPlaceholder('中心仓').fill(NAME);
+    // 负责人用 nth 而不是 getByPlaceholder('选填')：地址的 placeholder 也以「选填」开头，
+    // Playwright 的字符串匹配是子串匹配，会同时命中两个输入框（严格模式下直接报错）。
+    await page.getByPlaceholder('高新区天府二街').fill('天府二街 88 号');
+    await page.locator('.ant-modal input').nth(3).fill('自检员');
+    await page.locator('.ant-modal-footer button.ant-btn-primary').click();
+    await page.getByText(`仓库 ${NAME} 已创建`).first().waitFor({ timeout: WAIT }).catch(() => {
+      bad.push('新建仓库后没有出现「仓库 … 已创建」提示');
+    });
+    await page.waitForTimeout(900);
+    const created = await whRow(CODE);
+    if (!created) bad.push(`新建的仓库 ${CODE} 没出现在档案表里（列表没刷新或编码没保存）`);
+    else {
+      const joined = created.cells.join(' | ');
+      if (!joined.includes(NAME)) bad.push(`档案行的名称不是「${NAME}」：${joined.slice(0, 90)}`);
+      if (!joined.includes('自检员')) bad.push(`负责人没存进档案表（PUT/POST 的 body 漏了 manager）：${joined.slice(0, 90)}`);
+      if (!joined.includes('天府二街')) bad.push(`地址没存进档案表（body 漏了 address）：${joined.slice(0, 90)}`);
+    }
+
+    // ---- 编辑回填：这一条专防 key / initialValues 接错
+    const rowLoc = page.locator('.ant-table-tbody .ant-table-row').filter({ hasText: CODE });
+    const editBtns = await rowLoc.locator('button', { hasText: /编\s*辑/ }).all();
+    if (!editBtns.length) bad.push(`${CODE} 那一行找不到「编辑」按钮`);
+    else {
+      await editBtns[0].click();
+      await page.waitForTimeout(600);
+      const filled = await modalInputs();
+      if (filled[0] !== CODE || filled[1] !== NAME) {
+        bad.push(`编辑弹窗回填错了：编码「${filled[0]}」名称「${filled[1]}」，应为 ${CODE} / ${NAME}`);
+      }
+      await page.getByPlaceholder('中心仓').fill(NAME2);
+      await page.locator('.ant-modal-footer button.ant-btn-primary').click();
+      await page.getByText(`仓库 ${NAME2} 已保存`).first().waitFor({ timeout: WAIT }).catch(() => {
+        bad.push('改名保存后没有出现「仓库 … 已保存」提示');
+      });
+      await page.waitForTimeout(900);
+      const renamed = await whRow(CODE);
+      if (!renamed || !renamed.cells.join(' ').includes(NAME2)) {
+        bad.push(`保存后档案行仍显示旧名：${(renamed?.cells ?? []).join(' ').slice(0, 90)}`);
+      }
+    }
+
+    // ---- 停用 → 库位总览的下拉里不该再有它 → 启用
+    await page.locator('.ant-table-tbody .ant-table-row').filter({ hasText: CODE }).locator('button', { hasText: /停\s*用/ }).first().click();
+    await page.waitForTimeout(500);
+    await page.getByRole('button', { name: '确定停用' }).click();
+    await page.getByText(`已停用仓库 ${NAME2}`).first().waitFor({ timeout: WAIT }).catch(() => {
+      bad.push('停用后没有出现「已停用仓库 …」提示');
+    });
+    await page.waitForTimeout(900);
+    const off = await whRow(CODE);
+    if (!off || !off.cells.join(' ').includes('停用')) bad.push(`停用后状态列没写成「停用」：${(off?.cells ?? []).join(' ').slice(0, 80)}`);
+    if (off && !off.btns.some((b) => b.includes('启用'))) bad.push(`停用后操作列没换成「启用」，用户没法恢复：${off.btns.join('/')}`);
+
+    await page.locator('.ant-tabs-tab', { hasText: '库位总览' }).click();
+    await page.waitForTimeout(700);
+    const optsOff = await selectOptions();
+    if (optsOff.includes(NAME2)) bad.push(`仓库已停用，却还出现在库位总览的仓库下拉里`);
+    if (!optsOff.length) bad.push('库位总览的仓库下拉一个选项都没有（拆分后 options 传丢了）');
+
+    await page.locator('.ant-tabs-tab', { hasText: '仓库与库位档案' }).click();
+    await page.waitForTimeout(600);
+    await rowLoc.locator('button', { hasText: /启\s*用/ }).first().click();
+    await page.getByText(`已启用仓库 ${NAME2}`).first().waitFor({ timeout: WAIT }).catch(() => {
+      bad.push('重新启用后没有出现「已启用仓库 …」提示');
+    });
+    await page.waitForTimeout(800);
+    await page.locator('.ant-tabs-tab', { hasText: '库位总览' }).click();
+    await page.waitForTimeout(700);
+    const optsOn = await selectOptions();
+    if (!optsOn.includes(`${NAME2}（0 台）`) && !optsOn.some((t) => t.startsWith(NAME2))) {
+      bad.push(`重新启用后仍不在下拉里：${optsOn.slice(0, 5).join(' / ')}`);
+    }
+
+    if (bad.length) errors.push(`[warehouses-crud] ${bad.slice(0, 6).join(' ; ')}`);
+    else console.log(`     仓库档案全链 OK（新建 / 回填 ${CODE} / 改名 / 停用隐藏 / 启用恢复）`);
+    await shot('11d-warehouses-crud');
+  } finally {
+    // 停用态留给后面的步骤会改变仓库下拉口径，恢复成启用再走
+    await page.locator('.ant-tabs-tab', { hasText: '库位总览' }).click().catch(() => {});
+    await page.getByRole('button', { name: '刷新' }).click().catch(() => {});
+    await page.waitForTimeout(600);
+  }
+});
+
 // ---------------------------------------------------------------- 库位查询
 await step('query', async () => {
   await page.locator('.ant-menu-item', { hasText: '库位查询' }).first().click();
@@ -1181,13 +1324,16 @@ await step('loans', async () => {
   const heights = await page.evaluate(() => {
     const form = document.querySelector('.ant-card form');
     const q = form?.querySelector('.ant-input-affix-wrapper');
-    const sel = form?.querySelector('.ant-select-selector');
+    const sel = form?.querySelector('.ant-select');
     return {
       q: q ? +q.getBoundingClientRect().height.toFixed(1) : null,
       sel: sel ? +sel.getBoundingClientRect().height.toFixed(1) : null,
     };
   });
-  if (heights.q && heights.sel && Math.abs(heights.q - heights.sel) > 1) {
+  // 同上：量不到就报错，别让这条断言悄悄变成"永远不跑"
+  if (!heights.q || !heights.sel) {
+    errors.push(`[loans] 量不到关键词框或下拉的高度（${heights.q} / ${heights.sel}），对齐这条等于没测`);
+  } else if (Math.abs(heights.q - heights.sel) > 1) {
     errors.push(`[loans] 关键词框 ${heights.q}px 与旁边下拉 ${heights.sel}px 不齐`);
   }
 
@@ -1429,6 +1575,20 @@ if (!READONLY) {
       removed += 1;
     }
     if (removed) console.log(`  已清理测试型号 ${removed} 个`);
+
+    // 仓库没有删除接口（档案页只有停用），所以自检建的仓库只能从库里收掉，
+    // 否则对着开发实例跑一次就多留一行。有库位或有机器的不动，避免砍到真数据。
+    const whs = await prisma.warehouse.findMany({
+      where: { name: { startsWith: 'UITEST' } },
+      include: { _count: { select: { locations: true, serials: true } } },
+    });
+    let whRemoved = 0;
+    for (const w of whs) {
+      if (w._count.locations > 0 || w._count.serials > 0) continue;
+      await prisma.warehouse.delete({ where: { id: w.id } }).catch(() => undefined);
+      whRemoved += 1;
+    }
+    if (whRemoved) console.log(`  已清理测试仓库 ${whRemoved} 个`);
   } catch (e) {
     console.log('  清理测试型号失败：', e.message);
   } finally {

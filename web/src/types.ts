@@ -193,6 +193,20 @@ export interface TrendPoint {
 }
 
 /** 库存大屏的聚合数据 */
+/**
+ * `/stock/screen` 的库位投影：**带实时台数，但不含档案字段**（没有 active / capacity）。
+ * 和 `Location`（库位档案）是两个形状，别混用 —— 把台数当档案传，编译不过；
+ * 把档案当台数传，`qty` 直接是 undefined，界面显示"0 台"却不报错。
+ */
+export interface ScreenLocation {
+  id: string;
+  code: string;
+  name: string;
+  warehouseId: string;
+  warehouseName: string;
+  qty: number;
+}
+
 export interface ScreenData {
   updatedAt: string;
   /**
@@ -210,14 +224,7 @@ export interface ScreenData {
     unassigned: number;
   };
   warehouses: { id: string; code: string; name: string; qty: number }[];
-  locations: {
-    id: string;
-    code: string;
-    name: string;
-    warehouseId: string;
-    warehouseName: string;
-    qty: number;
-  }[];
+  locations: ScreenLocation[];
   products: { id: string; sku: string; name: string; brand?: string | null; qty: number }[];
   /**
    * 按「型号 + CPU + 显卡」细分的在库机型（大屏展示前 8 条）。
