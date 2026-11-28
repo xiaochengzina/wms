@@ -23,7 +23,6 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const RELEASE = path.join(ROOT, 'release');
 const VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
 const SETUP = process.argv[2] ? path.resolve(process.argv[2]) : path.join(RELEASE, `wms-${VERSION}-setup.exe`);
-const STAGE = path.join(RELEASE, `wms-${VERSION}-green`);
 
 let failed = 0;
 const ok = (name, cond, extra = '') => {
@@ -35,8 +34,10 @@ if (!fs.existsSync(SETUP)) {
   console.error(`✗ 找不到安装程序：${SETUP}\n  先跑 npm run release（或 node scripts/package.mjs --green）`);
   process.exit(1);
 }
-// 暂存目录用来算"应该装进去多少个文件"—— 少了就是漏装，多了就是装进了不该装的东西
-const expectFiles = fs.existsSync(STAGE) ? countFiles(STAGE) : 0;
+// 比对基准是**镜像目录**（安装程序真正吃的那份：整包去掉 data/backups/logs），
+// 再手工加回那两个库文件 —— 拿整包做基准会把"刻意排除 data"也算成缺失
+const MIRROR = path.join(RELEASE, `wms-${VERSION}-green-installer`);
+const expectFiles = fs.existsSync(MIRROR) ? listFiles(MIRROR).length + 2 : 0;
 
 const workDir = path.join(ROOT, '.artifacts', `installer-${Date.now()}`);
 const APP = path.join(workDir, 'WMS');
@@ -57,8 +58,11 @@ console.log(`\n安装程序真机自检（v${VERSION}）\n  装到临时目录�
 function runElevated(file, args) {
   const ps = [
     `$ErrorActionPreference='Stop'`,
+    `$p = $null`,
     `$p = Start-Process -FilePath '${file.replace(/'/g, "''")}' -ArgumentList @(${args.map((a) => `'${a.replace(/'/g, "''")}'`).join(',')}) -Verb RunAs -WindowStyle Hidden -Wait -PassThru`,
-    `WRITE-DONE:$($p.ExitCode)`,
+    // 必须写成 Write-Output：裸的 `WRITE-DONE:$($p.ExitCode)` 会被 PowerShell 当成一条命令名，
+    // 报 CommandNotFoundException —— 上一版就是这么把一次成功的安装读成"没跑起来"的
+    `Write-Output ('WRITE-DONE:' + $(if ($null -ne $p) { $p.ExitCode } else { '-98' }))`,
   ].join('; ');
   const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8', timeout: 12 * 60_000 });
   const m = String(r.stdout || '').match(/WRITE-DONE:(-?\d+)/);
@@ -66,32 +70,37 @@ function runElevated(file, args) {
   return { code, stdout: String(r.stdout || ''), stderr: String(r.stderr || '') };
 }
 
-/** 把上面那种"两种非 0"翻译成人话，省得下一个人去查安装包是不是坏了 */
+/** 把"非 0"翻译成人话：授权被取消、PS 自己出错、安装程序自己的错误码，是三件不同的事 */
 function whyFailed(r) {
+  const err = String(r.stderr || '');
   if (r.code === -99) {
-    return '授权窗口被取消、或者没人点（安装程序压根没跑起来）。这不是包坏了 —— 重跑并在屏幕上点「是」。';
+    if (/取消|cancel/i.test(err)) return '授权窗口被点了「否」/取消 —— 安装程序根本没跑起来，不是包坏了';
+    return `提权那一步没跑成（PowerShell 报错，不是安装程序）。它说：${err.replace(/\s+/g, ' ').slice(0, 220)}`;
   }
+  if (r.code === -98) return 'Start-Process 没给出进程对象（授权过了但进程没建起来）';
   const hint = { 2: '用户在安装向导里点了取消', 5: '管理员权限不足', 6: '初始化失败', 8: '文件被占用，需要重启' }[r.code];
   return `安装程序退出码 ${r.code}${hint ? `（${hint}）` : ''}`;
 }
 
 const NO_TASKS = ['/MERGETASKS=!autostart,!firewall,!desktopicon'];
-// 排除 autostart/firewall/desktopicon 之外，还必须带 /NOCLOSEAPPLICATIONS：
-// 这台机器上正跑着的托盘持有的就是 AppMutex=WMS_Tray_App —— 不关掉这个机制的话，
-// 静默安装会顺手把**用户的托盘**结束掉（表现是"跑了一次自检，右下角图标没了"）。
-// 临时目录里没有任何文件在被用，所以不需要它帮忙解锁。
+// /NOCLOSEAPPLICATIONS 现在是**保险**而不是必需：.iss 已经不用 AppMutex 了
+// （Inno 的 mutex 检测发生在 PrepareToInstall 之前，会先让用户关掉托盘而服务不会被停 ——
+//  那个顺序正好落回"服务占着查询引擎 DLL"的坑，详见 wms.iss 里 [Setup] 那段注释）。
+// 留着它是因为这条自检绝不该结束本机任何一个进程：真因由 [Code] 里那段"按路径精确匹配"负责。
 const COMMON = ['/VERYSILENT', '/NORESTART', '/SUPPRESSMSGBOXES', '/NOCLOSEAPPLICATIONS', '/NORESTARTAPPLICATIONS', ...NO_TASKS];
+/** 每一步单独一个日志，且写在临时目录**外面**：失败时整个 workDir 会被清掉，
+ *  日志跟着一起没就等于什么都没查到（放 .artifacts\installer-logs\，每次覆盖） */
+const LOG_DIR = path.join(ROOT, '.artifacts', 'installer-logs');
+fs.mkdirSync(LOG_DIR, { recursive: true });
+const logFor = (tag) => path.join(LOG_DIR, `${tag}.log`);
 
 try {
   // ------------------------------------------------------------ 1) 首装
   console.log('【1】第一次安装');
   const t1 = Date.now();
-  const first = runElevated(SETUP, [...COMMON, `/DIR=${APP}`]);
+  const first = runElevated(SETUP, [...COMMON, `/LOG=${logFor('install')}`, `/DIR=${APP}`]);
   ok('安装程序退出码为 0', first.code === 0, whyFailed(first));
-  if (first.code !== 0) {
-    console.log(String(first.stdout).slice(-1200));
-    console.log(String(first.stderr).slice(-600));
-  }
+  if (first.code !== 0) dumpLog('install');
   if (!fs.existsSync(path.join(APP, 'WMS-Tray.exe'))) {
     // 第一步没成，后面两步（覆盖安装、卸载）断言的是不存在的东西 ——
     // 继续跑只会得到一串红加一句 ENOENT，把真正的因由埋掉
@@ -108,10 +117,27 @@ try {
     return fs.existsSync(db) && fs.readFileSync(db).includes('_prisma_migrations');
   })());
   if (expectFiles) {
-    const got = countFiles(APP) - 2; // 卸载器 unins000.exe / unins000.dat 是安装程序自己加的
+    const installed = listFiles(APP).filter((f) => !/^unins000\.(exe|dat)$/.test(f));
+    const staged = new Set(listFiles(MIRROR));
+    const got = installed.length;
     ok(`文件数与暂存目录一致（应 ${expectFiles}，实 ${got}）`, got === expectFiles, got !== expectFiles ? `差 ${got - expectFiles} 个` : '');
+    if (got !== expectFiles) {
+      // 光报"差 843 个"没用，得说清差的是谁 —— 模式一眼就能看出来（同一顶层目录 / 同一扩展名 / 路径特别长）
+      const set = new Set(installed);
+      const missing = [...staged].filter((f) => !set.has(f));
+      const extra = installed.filter((f) => !staged.has(f));
+      const hist = {};
+      for (const m of missing) {
+        const k = m.includes('/') ? m.split('/').slice(0, m.startsWith('node_modules/') ? 2 : 1).join('/') : '(根目录)';
+        hist[k] = (hist[k] || 0) + 1;
+      }
+      const longest = missing.map((m) => m.length).sort((a, b) => b - a)[0] || 0;
+      console.log(`    缺 ${missing.length} 个、多 ${extra.length} 个`);
+      console.log('    缺的按顶层目录：', Object.entries(hist).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([k, v]) => `${k}=${v}`).join('  '));
+      console.log('    缺的路径长度最大值：', longest, '  样本：', missing.slice(0, 6).join(' | '));
+    }
   } else {
-    console.log('  · 暂存目录不在，跳过文件数比对（正常发版流程里两者同源）');
+    console.log('  · 镜像目录不在，跳过文件数比对（正常发版流程里 setup.exe 就是用它编的）');
   }
 
   // ------------------------------------------------------------ 2) 放哨兵，再覆盖安装
@@ -129,9 +155,10 @@ try {
   fs.writeFileSync(dbPath, Buffer.concat([dbBefore, Buffer.from('SENTINEL-DB-BYTES')]));
   const dbLen = fs.statSync(dbPath).size;
 
-  const second = runElevated(SETUP, [...COMMON, `/DIR=${APP}`]);
+  const second = runElevated(SETUP, [...COMMON, `/LOG=${logFor('upgrade')}`, `/DIR=${APP}`]);
   ok('覆盖安装退出码为 0', second.code === 0, whyFailed(second));
-  ok('哨兵文件还在（Excludes: data\\* 真的生效）', fs.existsSync(SENTINEL));
+  if (second.code !== 0) dumpLog('upgrade');
+  ok('哨兵文件还在（镜像排除 data 真的生效）', fs.existsSync(SENTINEL));
   ok(
     '库里那份数据没被换成模板（onlyifdoesntexist 真的生效）',
     fs.statSync(dbPath).size === dbLen && fs.readFileSync(dbPath).includes('SENTINEL-DB-BYTES'),
@@ -142,8 +169,9 @@ try {
   console.log('\n【3】静默卸载（默认必须保留数据）');
   const unins = path.join(APP, 'unins000.exe');
   ok('卸载器在 {app} 根上（不在暂存目录、也不在 data\\）', fs.existsSync(unins));
-  const third = runElevated(unins, ['/SILENT', '/VERYSILENT', '/NORESTART', '/SUPPRESSMSGBOXES']);
+  const third = runElevated(unins, ['/SILENT', '/VERYSILENT', '/NORESTART', '/SUPPRESSMSGBOXES', `/LOG=${logFor('uninstall')}`]);
   ok('卸载退出码为 0', third.code === 0, whyFailed(third));
+  if (third.code !== 0) dumpLog('uninstall');
   ok('程序文件被删掉了', !fs.existsSync(path.join(APP, 'WMS-Tray.exe')));
   ok('data\\sentinel.txt 保留下来', fs.existsSync(SENTINEL));
   ok('数据库也保留下来', fs.existsSync(dbPath));
@@ -163,16 +191,33 @@ try {
 console.log(failed ? `\n✗ 安装程序自检：${failed} 项不通过` : '\n✓ 安装程序自检通过（装 / 覆盖不动数据 / 卸载保留数据）');
 process.exit(failed ? 1 : 0);
 
-function countFiles(dir) {
-  let n = 0;
-  const walk = (d) => {
+/** Inno 的退出码只说"错了"；日志才说错在哪一步。打尾部是因为失败通常出现在最后 */
+function dumpLog(tag) {
+  const f = logFor(tag);
+  if (!fs.existsSync(f)) {
+    console.log(`    （没有 ${path.basename(f)} —— 安装程序连日志都没开起来，多半是没跑）`);
+    return;
+  }
+  // 不去处理日志首行的 BOM：Inno 写的日志带 UTF-8 BOM，Node 按 utf8 读出来只剩一个不可见字符，
+  // 只影响第一行的显示，不影响判断（判断看的是退出码与文件是否存在）
+  const tail = fs.readFileSync(f, 'utf8').split(/\r?\n/).filter((l) => l.trim()).slice(-14);
+  console.log('    Inno 日志尾部：');
+  for (const l of tail) console.log('      ' + l);
+}
+
+/** 列出目录里所有文件的相对路径（正斜杠），用来和暂存目录逐文件比 —— 只比数量的话，"少 800 个 node_modules 文件"和"少 800 个 dist 文件"看起来一模一样 */
+function listFiles(dir) {
+  const out = [];
+  const walk = (d, rel) => {
     for (const e of fs.readdirSync(d, { withFileTypes: true })) {
-      if (e.isDirectory()) walk(path.join(d, e.name));
-      else n++;
+      const p = path.join(d, e.name);
+      const r = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isDirectory()) walk(p, r);
+      else out.push(r);
     }
   };
-  walk(dir);
-  return n;
+  walk(dir, '');
+  return out;
 }
 
 /** 现挑一个没人用的端口（判断口径与 scripts/lib/instance.mjs 那条自检一致：listen 0 让系统给） */

@@ -9,8 +9,9 @@
 ; 验收口径：双击 Setup.exe → 下一步 ×3 → 完成，之后浏览器能打开，重启电脑还能用。
 ;
 ; 三条硬边界（这个文件里最要紧的东西，改动前先读懂）：
-;   1. **绝不动 data\**：整包递归排除 data/backups/logs，库文件单独一行带 onlyifdoesntexist。
-;      覆盖安装因此保留现场数据；卸载默认也保留（要删必须显式确认）。
+;   1. **绝不动 data\**：内容来自"整包去掉 data/backups/logs"的硬链镜像（package-installer.mjs 准备），
+;      递归复制时不使用 Excludes；库文件单独一行带 onlyifdoesntexist + uninsneveruninstall。
+;      覆盖安装因此保留现场数据，卸载默认也保留（要删必须显式确认）。
 ;   2. **动手之前先优雅停服**：PrepareToInstall 里跑 scripts\stop-server.mjs（它先打
 ;      /api/system/shutdown 做 WAL 检查点，实在不行才 taskkill）。不停服的后果是
 ;      服务进程占着 node_modules\.prisma\client\query_engine-*.dll.node，那正是要替换的文件之一，
@@ -46,10 +47,16 @@ SolidCompression=yes
 WizardStyle=modern
 UninstallDisplayName={#MyAppName}
 UninstallDisplayIcon={app}\WMS-Tray.exe
-; 让 Inno 认出正在跑的托盘（托盘里的 Mutex 名是 Local\WMS_Tray_App，Inno 两种前缀都试）
-AppMutex=WMS_Tray_App
-CloseApplications=yes
-RestartApplications=no
+; 刻意**不用 AppMutex**（实测原因）：Inno 的 mutex 检测发生在 PrepareToInstall 之前，
+; 也就是说它会先要求"关掉正在运行的托盘"，而托盘被那样关掉时**不会停服务**（它没有
+; FormClosing 处理，只有右键「退出（停止服务）」那条路径会停）。于是顺序变成
+; "托盘关了 → 服务还活着 → 开始换文件"，而服务正占着 node_modules\.prisma\client\
+; query_engine-*.dll.node —— 那正是本次要替换的文件，落回运维手册 1.5 那个坑。
+; 改成自己控制顺序：先优雅停服（stop-server.mjs），再结束本目录的托盘进程，最后才换文件。
+CloseApplications=no
+; 万一还是没停干净，宁可让安装**报错停下**，也不要 Windows 排一次"重启后再替换"：
+; 那种半装状态在下次开机前完全看不出，而现场已经是一个新版的目录配旧版的进程
+RestartIfNeededByRun=no
 
 [Tasks]
 ; 三个都默认勾上：办公室那台机器要"重启后还在"，也要"别的电脑能打开"。
@@ -61,14 +68,21 @@ Name: "firewall"; Description: "允许局域网其它电脑访问（放行防火
 Name: "desktopicon"; Description: "在桌面创建「打开系统」图标"; GroupDescription: "附加任务："
 
 [Files]
-; 整包内容递归进 {app}。排除的三个目录都是**现场数据**：data 是全部业务数据本身，
-; backups 是历史快照，logs 是排障线索 —— 覆盖安装绝不能碰它们。
-Source: "{#SrcDir}\*"; DestDir: "{app}"; Excludes: "data\*,backups\*,logs\*"; \
+; SrcDir 是 package-installer.mjs 准备的**硬链镜像**：整包暂存目录去掉 data/backups/logs 之后的
+; 一份同内容目录树（几秒建完，几乎不占额外磁盘）。
+;
+; 这里**刻意不用 Excludes**。实测 `Excludes: "data\*"` 匹配的不是"根目录那份 data"，
+; 而是**任何一层叫 data 的目录** —— 于是 node_modules\caniuse-lite\data\*.json 这类
+; 依赖自带的 data 目录会被整片排掉（这次真机自检抓到的是静默少 845 个文件），
+; 而少文件的包在装机现场表现为"某个模块找不到"。语义拿不准的东西不放在关键路径上。
+Source: "{#SrcDir}\*"; DestDir: "{app}"; \
   Flags: recursesubdirs createallsubdirs ignoreversion
-; 内置库只在"这台机器还没有库"时才放（第一次安装）。已有时一个字都不改。
-Source: "{#SrcDir}\data\wms.db"; DestDir: "{app}\data"; Flags: onlyifdoesntexist
-; 模板库给「重置数据」用，可以安全覆盖（它本来就该等于当前 schema 的空库）
-Source: "{#SrcDir}\data\wms-template.db"; DestDir: "{app}\data"; Flags: ignoreversion
+; 内置库只在"这台机器还没有库"时才放（第一次安装），而且 **uninsneveruninstall**：
+; 不加这个 flag 的话，卸载会把这份 .db 当成"自己装的文件"删掉 —— 而客户可能就在用它，
+; 覆盖安装后它是唯一的数据文件。真机自检第一次跑就抓到了这条（哨兵文件留着、库没了）。
+Source: "{#DbDir}\wms.db"; DestDir: "{app}\data"; Flags: onlyifdoesntexist uninsneveruninstall
+; 模板库给「重置数据」用，可以安全覆盖、也可以随卸载一起走
+Source: "{#DbDir}\wms-template.db"; DestDir: "{app}\data"; Flags: ignoreversion
 
 [Dirs]
 ; 管理员装出来的目录，Users 组未必有写权限；症状是"装完能打开页面，一入库就 500"。
@@ -138,13 +152,27 @@ begin
     Result := 'http://localhost:' + Port;
 end;
 
-{ 换文件之前必须让服务松手：它占着 Prisma 查询引擎 DLL，而那个文件在本次要替换的清单里。
-  走 stop-server.mjs 而不是 taskkill —— 它会先打 /api/system/shutdown 做 WAL 检查点。
-  服务本来就没在跑时这个脚本也只是打印一句"没有发现正在运行的服务"，退出码 0。 }
+{ PowerShell 单引号字符串：内部单引号写两个（与 src/shared/autostart.ts 同规则 ——
+  写错的话含空格的路径会被拆成两个参数）。
+  两个 Inno Pascal 的坑都在这儿：StringChange 是"就地改、返回替换次数"，
+  不能写成 `Result := '''' + StringChange(...) + ''''`；而且函数必须**先定义后使用**，
+  所以它排在用它的过程前面。 }
+function PSQuote(S: String): String;
+begin
+  StringChange(S, '''', '''''');
+  Result := '''' + S + '''';
+end;
+
+{ 换文件之前必须让服务与托盘都松手，顺序不能反：
+  1) 先跑 scripts\stop-server.mjs —— 它会打 /api/system/shutdown 让服务自己做 WAL 检查点落盘，
+     实在不退才 taskkill。库没落盘就换文件，比换不动更糟。
+  2) 再结束**本安装目录下**那个 WMS-Tray.exe（按 ExecutablePath 精确匹配，
+     不误伤另一份副本的托盘 —— 本机历史上就有把绿色版解压到别处试跑的情况）。
+  服务本来就没在跑时第 1 步只是打印一句"没有发现正在运行的服务"，退出码 0。 }
 procedure StopServiceBeforeSwap(const Where: String);
 var
   ResultCode: Integer;
-  NodeExe, Script: String;
+  NodeExe, Script, Ps: String;
 begin
   NodeExe := ExpandConstant('{app}\runtime\node.exe');
   Script := ExpandConstant('{app}\scripts\stop-server.mjs');
@@ -154,7 +182,12 @@ begin
     Exit;
   end;
   if not Exec(NodeExe, '"' + Script + '"', ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ResultCode) then
-    Log(Where + '：停止脚本没能跑起来（退出码 ' + IntToStr(ResultCode) + '），继续由 Inno 处理被占用的文件');
+    Log(Where + '：停止脚本没能跑起来（退出码 ' + IntToStr(ResultCode) + '）');
+  Ps := '$me=' + PSQuote(ExpandConstant('{app}\WMS-Tray.exe')) + '; ' +
+        'Get-Process WMS-Tray -ErrorAction SilentlyContinue | ' +
+        'Where-Object { $_.Path -eq $me } | Stop-Process -Force; ''KILLED''';
+  if not Exec('powershell.exe', '-NoProfile -NonInteractive -Command ' + PSQuote(Ps), '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+    Log(Where + '：结束托盘进程这一步没跑成（退出码 ' + IntToStr(ResultCode) + '）');
   { 句柄释放要一点点时间，尤其是 WAL 检查点正在合并大 -wal 的时候 }
   Sleep(2000);
 end;
@@ -177,13 +210,15 @@ function InitializeUninstall(): Boolean;
 begin
   Result := True;
   StopServiceBeforeSwap('InitializeUninstall');
-  if WizardSilent then
+  if UninstallSilent then
     begin
       { 静默卸载（脚本、运维批量清理、自检工装）一律**保留数据**。
         MsgBox 在静默模式下照样会弹出来等人点 —— 没人点就永远卡在那儿，
         而卡住的卸载看起来像"卸载程序坏了"。所以这里不问，直接选最保守的那一支。
-        注意 6.7.3 的 Pascal 里只有 WizardSilent 这一个开关（IsUninstallSilent / IsInstallSilent
-        都不存在，写上去是"Unknown identifier"），它同时反映安装与卸载的 /SILENT。 }
+        函数名必须用 UninstallSilent：`WizardSilent` 在安装期能用，但在卸载代码里调用会
+        直接抛 "Internal error: Cannot call WizardSilent function during Uninstall"，
+        整个卸载 fatal（实测撞过，见 CHANGELOG）。卸载期没有 IsUninstallSilent / SetupSilent
+        这些名字，只有这一个。 }
       Log('静默卸载：保留 data/backups/logs');
       DeleteDataRequested := False;
       Exit;

@@ -83,18 +83,75 @@ if (issBytes.subarray(3, 6).includes(0xef) && issBytes[3] === 0xef && issBytes[4
 
 // ---------------------------------------------------------------- 3) 引用可满足
 const issText = issBytes.toString('utf8');
-// 只看 [Files]/[Run]/[Dirs] 里以 {#SrcDir}\ 或 {app}\ 开头的具体路径；通配与目录不算
+
+/**
+ * 给 Inno 准备一份"整包减去现场数据"的镜像目录（硬链，不复制内容）。
+ *
+ * 为什么要镜像而不是在 `.iss` 里写 Excludes：实测 `Excludes: "data\*"` 会命中
+ * **任何一层**叫 data 的目录 —— `node_modules\caniuse-lite\data\*.json` 这类依赖自带的
+ * 目录被整片排掉，真机自检抓到的是静默少 845 个文件。少文件的包不会在打包时报错，
+ * 只会在装机现场变成"某个模块找不到"。语义拿不准的东西不该待在关键路径上。
+ *
+ * 硬链在这里是安全的：Inno 只**读**这些文件往压缩体里写，不回写；同卷（release/ 与 D:\ 同盘）
+ * 才建链，失败就退回真复制。镜像目录留在 release/ 里（gitignore 内），
+ * 它同时是"这次装进去的到底是哪些文件"的凭据。
+ */
+function buildInstallerMirror(srcDir) {
+  const SKIP = new Set(['data', 'backups', 'logs']);
+  const out = path.join(path.dirname(srcDir), path.basename(srcDir) + '-installer');
+  fs.rmSync(out, { recursive: true, force: true });
+  let linked = 0;
+  let copied = 0;
+  const walk = (rel) => {
+    const from = rel ? path.join(srcDir, rel) : srcDir;
+    for (const e of fs.readdirSync(from, { withFileTypes: true })) {
+      if (!rel && SKIP.has(e.name)) continue;
+      const srcRel = rel ? path.join(rel, e.name) : e.name;
+      const dst = path.join(out, srcRel);
+      const src = path.join(srcDir, srcRel);
+      if (e.isDirectory()) {
+        fs.mkdirSync(dst, { recursive: true });
+        walk(srcRel);
+        continue;
+      }
+      try {
+        fs.linkSync(src, dst);
+        linked++;
+      } catch {
+        fs.copyFileSync(src, dst);
+        copied++;
+      }
+    }
+  };
+  fs.mkdirSync(out, { recursive: true });
+  walk('');
+  console.log(`  镜像目录：${path.relative(ROOT, out)}（硬链 ${linked} 个${copied ? `，退回复制 ${copied} 个` : ''}，已排除 data/backups/logs）`);
+  if (copied > 200) {
+    console.warn(`⚠️  有 ${copied} 个文件没能硬链（多半跨卷）—— 镜像会占额外磁盘，但不影响产物正确性`);
+  }
+  return { dir: out, files: linked + copied };
+}
+
+const mirror = buildInstallerMirror(STAGE);
+const SRC_DIR = mirror.dir;
+const DB_DIR = path.join(STAGE, 'data');
+
 const refs = new Set();
 for (const m of issText.matchAll(/Source:\s*"\{#SrcDir\}\\([^"*]+)"/g)) refs.add(m[1]);
 for (const m of issText.matchAll(/Filename:\s*"\{app\}\\([^"]+?)"/g)) refs.add(m[1]);
 for (const m of issText.matchAll(/-File\s+"+"\{app\}\\([^"]+?)"/g)) refs.add(m[1]);
 // Parameters 里引用的脚本（node.exe 的参数）也算：它在包里不在，报错来得非常难联想
 for (const m of issText.matchAll(/Parameters:\s*"\\?\s*(scripts\\[\w.-]+\.mjs)/g)) refs.add(m[1]);
-const missing = [...refs].filter((r) => !fs.existsSync(path.join(STAGE, r)));
+const missing = [...refs].filter((r) => {
+  // DbDir 那两行指的是整包暂存目录里的库，不在镜像里（镜像刻意排除 data）
+  const inMirror = fs.existsSync(path.join(SRC_DIR, r));
+  const inDb = fs.existsSync(path.join(DB_DIR, path.basename(r)));
+  return !inMirror && !inDb;
+});
 if (missing.length) {
-  fail(`.iss 引用的文件不在暂存目录里：${missing.join('、')}（暂存：${STAGE}）`);
+  fail(`.iss 引用的文件不在暂存目录/镜像里：${missing.join('、')}`);
 }
-console.log(`  引用核对通过：${refs.size} 个文件都在暂存目录里`);
+console.log(`  引用核对通过：${refs.size} 个文件都能找到`);
 
 // ---------------------------------------------------------------- 4) 编译
 fs.mkdirSync(OUT_DIR, { recursive: true });
@@ -105,7 +162,8 @@ let log;
 try {
   log = execFileSync(ISCC, [
     `/DVersion=${version}`,
-    `/DSrcDir=${STAGE}`,
+    `/DSrcDir=${SRC_DIR}`,
+    `/DDbDir=${DB_DIR}`,
     `/DOutDir=${OUT_DIR}`,
     `/DOutBase=${OUT_BASE}`,
     path.join(ROOT, 'installer', 'wms.iss'),
@@ -130,6 +188,17 @@ const mb = (st.size / 1048576).toFixed(1);
 if (st.size < 40 * 1024 * 1024) fail(`setup.exe 只有 ${mb}MB，不像装了整套系统（整包压缩 98MB）—— 检查 [Files] 的源目录`);
 
 const total = (log.match(/Total \d+ file\(s\)/) ?? [])[0] || '';
-const copied = (log.match(/Copy Started|Compressing/gi) || []).length;
-console.log(`  ✓ ${OUT_BASE}.exe  ${mb}MB  sha256 ${sha}…（ISCC 逐文件行 ${copied} 条，${total || '未打印总数'}）`);
+/**
+ * 逐文件行必须和镜像里的文件数对得上。
+ * 这条比"装完之后数文件"便宜得多（不用 UAC、不用一分多钟安装），抓的却是同一件事：
+ * `Excludes` 写宽了一次，ISCC 照样退出码 0，而包静默少了 845 个文件。
+ */
+const seen = new Set();
+for (const m of log.matchAll(/^[ \t]+[A-Za-z][A-Za-z ]*:[ \t]*.+?[\\/]([\w.@[\- ][^\r\n]*?)\r?$/gm)) {
+  seen.add(m[1]);
+}
+console.log(`  ✓ ${OUT_BASE}.exe  ${mb}MB  sha256 ${sha}…（ISCC 逐文件 ${seen.size} 条 / 镜像 ${mirror.files} 个，${total || '未打印总数'}）`);
+if (mirror.files > 0 && seen.size < mirror.files * 0.9) {
+  fail(`ISCC 只报告处理了 ${seen.size} 个文件，而镜像里有 ${mirror.files} 个 —— 有东西被静默排掉了，这个包不能用`);
+}
 console.log(`    编译用时 ${((Date.now() - startedAt) / 1000).toFixed(0)} 秒`);

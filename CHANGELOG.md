@@ -25,10 +25,15 @@
 
 ### 三条硬边界，以及它们各自会在什么时候咬人
 
-1. **`data\` 归现场，不归安装程序。** `[Files]` 的递归行排除 `data\*`、`backups\*`、`logs\*`；
-   内置空库单独一行带 `onlyifdoesntexist`（只在"这台机器还没有库"时放进去）。
-   卸载默认也不删（Inno 只删自己装过的东西），要删必须在卸载时显式确认。
-   写错的后果不是报错，是**覆盖安装把客户的库换成空库**。
+1. **`data\` 归现场，不归安装程序。** 安装程序的内容来自一份**硬链镜像**
+   （`release/wms-<版本>-green-installer`：整包去掉 `data`/`backups`/`logs` 的同内容目录树），
+   `.iss` 从它递归复制、**不使用 Excludes** —— 实测 `Excludes: "data\*"` 命中的是"任何一层叫 data
+   的目录"，会连 `node_modules\caniuse-lite\data\*.json` 一起排掉（真机验证抓到静默少装 845 个文件，
+   而 ISCC 退出码照样是 0）。
+   内置空库单独一行 `onlyifdoesntexist` + **`uninsneveruninstall`**：前者管住"覆盖安装不放新库"，
+   后者管住"卸载别把自己放进去的那份库删掉"—— 后半条也是真机验证逼出来的（当时哨兵文件留着、
+   `wms.db` 没了）。卸载默认不删数据，要删必须显式确认。
+   写错的后果不是报错，是**覆盖安装或卸载把客户的库换掉 / 删掉**。
 2. **换文件之前先优雅停服**：`PrepareToInstall` 跑 `scripts\stop-server.mjs`。
    不停服的话，运行中的服务占着 `node_modules\.prisma\client\query_engine-*.dll.node`，
    而那正是本次要替换的文件之一 —— 运维手册 1.5 那个"库新 Client 旧、全线 500"的坑，
@@ -69,27 +74,63 @@ Inno 的卸载向导**没有任务勾选页**，所以"要不要连数据一起�
 "哪些目录算前端源码"）比一次时间，旧的直接红。`npm run release` 本来就先 build，
 这条堵的是手工跑 `node scripts/package.mjs` 那条路。
 
-### 真机验证（`npm run test:installer`）
+### 真机验证（`npm run test:installer`）—— 2026-11-29 跑通，21 条断言全绿
 
-见下面那一节的结果行 —— 装 / 覆盖 / 卸载三段各断言什么，写在 `scripts/installer-check.mjs` 里。
-两个必须记住的点：
+首装 64 秒、覆盖安装约 60 秒、静默卸载约 20 秒；每次要人点三下「是」（授权窗口没法免掉，
+脚本每步最多等 12 分钟）。结果分三段：
 
-- 它会**先把临时目录的端口钉成一个没人用的**再跑覆盖安装。不钉的话，`stop-server.mjs`
-  在自己的 PID 文件找不到时会退到"按端口 80 找监听"，而 80 上跑的是本机那个正在服务的实例
-  —— 一次自检就会把用户的停掉。这类"自检砍到正式环境"的口子在这个仓库已经堵过三次
-  （清理段跟 `WMS_DB_FILE` 走、临时实例禁自愈、备份目录指进临时目录），这是第四条。
-- 它带 `/NOCLOSEAPPLICATIONS`。装机脚本的 `AppMutex=WMS_Tray_App` 认的就是**本机那个真托盘**，
-  静默模式下 Inno 会不问就关 —— 表现是"跑了一次安装自检，右下角图标没了"。
+| 段 | 断言到的是什么 |
+|---|---|
+| 首装 | 退出码 0；托盘 / `runtime\node.exe` / `autostart-cli.mjs` / `stop-server.mjs` / `open-firewall.ps1` 都在；内置库带 `_prisma_migrations`；**装进去的文件数 = 镜像文件数 + 2 个库 = 14,836，逐个不差** |
+| 覆盖安装 | 先往 `data\` 放哨兵文件、再往库里追加一段字节 → 重跑安装 → 哨兵还在、**库的大小和内容一字未变**（没有被换成模板） |
+| 静默卸载 | 程序文件确实被删；`data\sentinel.txt` 与 `data\wms.db` **都保留** |
 
-### ISCC 7 次报错里值得记下来的四条
+这一跑抓到三个真问题，每一个都比"文档里写着正确"重要：
 
-`.iss` 的语法错误全部来自"我以为 Inno 有这个东西"，而且都是**编译器直接告诉你没有**——
-所以这一节的正确做法不是背 API，是每次改 `.iss` 就让它编一次（15 秒）：
+1. **`Excludes: "data\*"` 命中的是任何一层叫 `data` 的目录**，不是根目录那一份。
+   于是 `node_modules\caniuse-lite\data\*.json`（830 个）连同 `@babel/compat-data\data`、
+   `fast-check`、`node-releases` 的同名目录被整片排掉 —— **安装程序静默少 845 个文件，
+   而 ISCC 退出码 0**。现场症状会是"某个模块找不到"。
+   改法不是去猜 Inno 的通配语义，而是换结构：`package-installer.mjs` 先用**硬链**建一份
+   "整包减去 data/backups/logs"的镜像（14,834 个链，一秒建完，几乎不占额外磁盘），
+   `.iss` 从这个镜像递归复制、**完全不用 Excludes**。
+   顺带把这条判断搬到编译期：ISCC 的逐文件行必须 ≥ 镜像文件数的 90%，否则当场红 ——
+   不用装一次就能拦住静默少文件（本次镜像 14,834 / ISCC 报告 14,838 ✓）。
+2. **卸载会把安装程序自己放进去的那份 `data\wms.db` 删掉**。哨兵文件留着、库没了 ——
+   这就是"卸载吃掉数据"，也正是这套边界要防的第一事故。
+   修法：那一行加 `uninsneveruninstall`。这条断言如果不是把库单独查一遍、只查"哨兵还在"，
+   就会绿着放过去。
+3. **`AppMutex` 的检测发生在 `PrepareToInstall` 之前**。带上它，Inno 会在我们优雅停服之前
+   就要求关掉托盘；而托盘被那种方式关掉时**不会停服务**（它没有 FormClosing 处理，
+   只有右键「退出（停止服务）」那条路径会停）—— 顺序变成"托盘关了 → 服务还活着 → 开始换文件"，
+   服务正占着 `query_engine-*.dll.node`，落回运维手册 1.5 那个坑。
+   改成：`AppMutex` 去掉、`CloseApplications=no`、`RestartIfNeededByRun=no`，
+   自己按顺序来（`stop-server.mjs` 落盘 → 按可执行路径精确结束本目录托盘 → 再换文件）。
+   宁可报错停下，也不要"重启后再替换"那种半装状态。
+
+两个必须记住的自检口径（不写下来下次一定踩）：
+
+- 覆盖安装前**先把临时目录的端口钉成一个没人用的**。否则 `stop-server.mjs` 找不到自己的 PID
+  时会退到"按端口 80 找监听"，而 80 上跑的是本机那个正在服务的实例 —— 一次自检就把用户停掉。
+  这是这个仓库第 4 次堵"自检砍到正式环境"的口子（前三次：清理段跟 `WMS_DB_FILE`、
+  临时实例禁自愈、备份目录指进临时目录）。
+- Inno 的日志必须写在临时目录**外面**（`.artifacts\installer-logs\`）：失败时整个临时目录
+  会被清掉，日志跟着一起没，等于白跑一次还查不到因由。
+
+### ISCC 与 Inno Pascal 六条已核实的事实
+
+`.iss` 的错全部来自"我以为 Inno 有这个东西"，而每一条都是编译器或真跑直接告诉我的 ——
+所以正确做法不是背 API，是每次改 `.iss` 就让它编一次（16 秒）+ 跑一次 `test:installer`：
 
 - `[Tasks]` **没有** `Flags: checked`（unknown flag）：默认就是勾上的，只有不想默认勾才写 `unchecked`。
-- 6.7.3 的 Pascal 里只有 `WizardSilent`，**没有** `IsUninstallSilent` / `IsInstallSilent`（Unknown identifier）。
+- 安装期用 `WizardSilent`；**卸载期只能用 `UninstallSilent`** —— 在卸载代码里调 `WizardSilent`
+  会抛 `Internal error: Cannot call "WizardSilent" function during Uninstall` 并让整个卸载 fatal。
+  也不存在 `IsUninstallSilent` / `SetupSilent` / `IsSilent`（逐个试过，都是 Unknown identifier）。
 - **没有** `BoolToStr`，"是/否"得自己写 if。
-- `[Code]` 里的函数必须先定义后使用（和 TS 的 hoisting 不一样）。
+- `[Code]` 里函数必须**先定义后使用**（和 TS 的 hoisting 不一样）。
+- `StringChange(S, …)` 是就地修改并返回替换次数，不能写 `Result := '''' + StringChange(...) + ''''`。
+- `Excludes` 的目录语义见上面第 1 条 —— 这是唯一一条编译器不报、只有真装才发现的。
+
 
 ### 文档
 
