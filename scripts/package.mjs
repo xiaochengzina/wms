@@ -442,10 +442,22 @@ function buildLinux(stage) {
 // ---------------------------------------------------------------- 安装说明
 function notes(target) {
   if (target === 'green') {
-    return `笔记本电脑仓库管理系统 v${VERSION} —— 绿色版（零安装）
+    return `笔记本电脑仓库管理系统 v${VERSION} —— Windows 部署与日常管理
 ${'='.repeat(46)}
 
-这个版本**不用装任何东西**：Node 运行时、依赖、数据库都在包里。
+不用装任何东西：Node 运行时、依赖、数据库都在包里。
+
+【〇、推荐装法：双击 Setup.exe】
+  同一个版本还出一个 wms-${VERSION}-setup.exe（发版包里的第五个文件），给不懂技术的人用：
+    1. 双击 Setup.exe
+    2. 一路「下一步」——默认装到 D:\\WMS，数据也在同一个目录的 data\\ 里
+    3. 保持这两个勾：「开机自动启动」「允许局域网其它电脑访问」
+    4. 中途会弹一次「是否允许应用更改」，点「是」；最后点「完成」
+  装完桌面上有「打开系统」图标，右下角有托盘图标，浏览器就能用。
+  **以后换版本不用重装**：网页「系统设置 → 系统升级」上传 wms-${VERSION}-upgrade-win.tar（约 8MB）就行。
+
+  下面【一】起是"绿色版手工解压"那条路 —— 只在两种情况下需要：公司策略拦安装程序，
+  或者你想装到非常规位置。两种装法装出来的东西一模一样，之后的日常管理没有区别。
 
 【一、开始用（三步）】
   1. 把整个文件夹解压到比如 D:\\WMS
@@ -796,5 +808,5 @@ for (const s of setupBuilt) {
 console.log('');
 console.log('  整包不含：data（除初始库）、backups、.env、node_modules 里的前端与开发依赖');
 console.log('  升级包不含：data、node_modules（新生成的 Prisma Client 除外）、runtime、backups、.env');
-console.log('  已装好的机器用升级包（系统设置 → 升级）；全新机器仍用整包解压即用');
+console.log('  已装好的机器用升级包（网页「系统设置 → 系统升级」上传）；全新机器优先用 Setup.exe，绿色整包是备用路径');
 console.log('');

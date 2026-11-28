@@ -659,7 +659,7 @@ npm run release -- --linux     # 只出 Linux：服务器整包 + upgrade-linux 
 
 | | `wms-<版本>-upgrade-win.tar` | `wms-<版本>-upgrade-linux.tar` |
 |---|---|---|
-| 大小 | 约 7 MB（231 个文件） | 约 7 MB（228 个文件） |
+| 大小 | 约 7.5 MB（245 个文件） | 约 7.4 MB（242 个文件） |
 | 内容 | 整包的同源代码与前端产物 | 同左，但不放 `.exe` / `.bat` |
 | 清单 | 首个条目 `manifest.json`：版本、平台、Node 下限、依赖指纹、迁移列表、每文件大小与 sha256 | 同左 |
 | 会被拒绝的情况 | 版本没往上升、平台不符、依赖指纹和现场不一致（那种情况照旧用整包）、Node 低于下限 |
@@ -681,7 +681,8 @@ npm run release -- --linux     # 只出 Linux：服务器整包 + upgrade-linux 
 3. 开机自启**不在安装程序里另写一套注册表代码**，而是调 `scripts\autostart-cli.mjs on`
    （口径只有 `src/shared/autostart.ts` 一份；Setup 本身已是提权进程，所以那一次不会再弹第二遍 UAC）。
 
-实测：`wms-0.1.5-setup.exe` 84.0 MB（14,832 个文件），ISCC 编译 15 秒。
+实测（2026-11-29 完整出包）：`wms-0.1.5-setup.exe` **84.1 MB**、内容镜像 14,835 个文件（整包 14,837），
+ISCC 编译 16 秒、静默首装 55-64 秒。
 出包之后要真验一次：`npm run test:installer` —— 真装到临时目录、放哨兵文件、真覆盖安装、真静默卸载，
 逐项比对"数据没被动过"。它要弹 UAC 且会往本机装东西，所以不在 `check` / `verify` 里
 （`verify` 跑在出包**之前**，那时还没有 Setup.exe 可装）。
