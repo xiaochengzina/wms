@@ -98,8 +98,12 @@ namespace WMS
                 }
 
                 Directory.CreateDirectory(Path.Combine(root, "logs"));
-                Directory.CreateDirectory(Path.Combine(root, "backups"));
                 logFile = Path.Combine(root, "logs\\server.log");
+
+                // 先算出备份目录再建它：顺序反过来时，设了 WMS_BACKUP_DIR 的部署
+                // 会先被建出一个用不到的空 backups\，而真正该存在的目录没人建。
+                ReadBackupDir();
+                Directory.CreateDirectory(backupDir);
 
                 ReadPort();
                 url = port == 80 ? "http://localhost" : "http://localhost:" + port;
@@ -138,6 +142,48 @@ namespace WMS
         }
 
         // ------------------------------------------------------------ 基础设施
+
+        // 备份目录：服务端读 WMS_BACKUP_DIR（见 src/server/services/backup.ts），
+        // 托盘以前把 "<项目>\backups" 写死在两处，于是设了这个变量之后
+        // 「打开备份目录」会打开一个空文件夹，而真正的备份在别的盘 —— 看着像备份没做成。
+        private static string backupDir = "";
+
+        private static void ReadBackupDir()
+        {
+            string raw = null;
+            try
+            {
+                raw = Environment.GetEnvironmentVariable("WMS_BACKUP_DIR");
+                if (string.IsNullOrEmpty(raw))
+                {
+                    string envFile = Path.Combine(root, ".env");
+                    if (File.Exists(envFile))
+                    {
+                        Match m = Regex.Match(File.ReadAllText(envFile), @"(?m)^\s*WMS_BACKUP_DIR\s*=\s*(.+?)\s*$");
+                        if (m.Success) raw = m.Groups[1].Value.Trim('"', '\'');
+                    }
+                }
+            }
+            catch { }
+
+            string dir = string.IsNullOrEmpty(raw)
+                ? Path.Combine(root, "backups")
+                : (Path.IsPathRooted(raw) ? raw : Path.GetFullPath(Path.Combine(root, raw)));
+
+            // 和服务端同一条护栏：指到项目根或其父目录等于把整棵树当备份目录，
+            // 轮转删旧备份时会删到不该删的东西，所以退回默认值而不是照做。
+            try
+            {
+                string full = Path.GetFullPath(dir);
+                if (full.TrimEnd('\\') == root.TrimEnd('\\') ||
+                    full.TrimEnd('\\') == Path.GetDirectoryName(root.TrimEnd('\\')))
+                {
+                    full = Path.Combine(root, "backups");
+                }
+                backupDir = full;
+            }
+            catch { backupDir = Path.Combine(root, "backups"); }
+        }
 
         private static void ReadPort()
         {
@@ -627,7 +673,7 @@ namespace WMS
             });
             menu.Items.Add("打开备份目录", null, delegate
             {
-                Process.Start("explorer.exe", "\"" + Path.Combine(root, "backups") + "\"");
+                Process.Start("explorer.exe", "\"" + backupDir + "\"");
             });
             menu.Items.Add(new ToolStripSeparator());
 

@@ -165,7 +165,7 @@ export function buildAdditiveSql(d: SchemaDrift): string[] | null {
     if (!/^[\w-]+$/.test(table) || !/^[\w-]+$/.test(field.column)) return null;
     const sqlType = SQLITE_TYPE[field.type] ?? 'TEXT';
     let def = field.defaultSql !== null ? ` DEFAULT ${field.defaultSql}` : '';
-    let notNull = field.nullable ? '' : ' NOT NULL';
+    const notNull = field.nullable ? '' : ' NOT NULL';
     // 给已有数据的表加 NOT NULL 列又没默认值，SQLite 会直接拒绝。
     // 这里按类型补一个中性默认值（0 / ''），并在计划里明确标出来让人事后核对 ——
     // 宁可"补了 0 需要人工改"，也不要"脚本失败什么也没发生"。

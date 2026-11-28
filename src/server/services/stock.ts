@@ -999,6 +999,14 @@ export async function verifyBalances() {
                     OR l.bizNo IN (SELECT orderNo FROM OutboundOrder WHERE status = 'CANCELLED')
                  GROUP BY l.bizNo HAVING SUM(l.qty) <> 0) e`,
     },
+    {
+      // direction 与 qty 符号必须一致。SQLite 没有 CHECK 约束，这条以前只靠约定，
+      // 而分叉的后果是"首页按 qty 正负分桶、趋势按 direction 分桶"——两个数互相矛盾，
+      // 且 A/G 两条对账都查不出来（余额用的是带符号求和，方向写反照样自洽）。
+      type: 'LEDGER_DIRECTION_SIGN',
+      sql: `SELECT COUNT(*) AS n FROM StockLedger
+              WHERE (direction = 'IN' AND qty <= 0) OR (direction = 'OUT' AND qty >= 0)`,
+    },
   ];
 
   const sentinelResults: { type: string; found: number }[] = [];

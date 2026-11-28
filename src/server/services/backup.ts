@@ -4,6 +4,7 @@ import { PrismaClient } from '@prisma/client';
 import { prisma } from '../db.ts';
 import { ROOT_DIR } from '../env.ts';
 import { withWriteQueue } from './writeQueue.ts';
+import { AppError } from '../lib/http.ts';
 
 /**
  * 数据库自动备份。
@@ -149,10 +150,20 @@ export async function createBackup(reason: 'manual' | 'auto' = 'manual') {
   const now = new Date();
   const name = `wms-${stamp(now)}.db`;
   const target = path.join(BACKUP_DIR, name);
-  if (fs.existsSync(target)) throw new Error('同一秒内已经备份过一次，请稍后再试');
+  // 同一秒内重复点「立即备份」是可预期的用户行为，不是系统故障。
+  // 原来这里抛裸 Error（没有 statusCode）→ 被全局兜底翻译成 **500「服务器内部错误」**，
+  // 而 `restore.ts` 还要靠正则匹配这句中文来决定要不要等一秒重试——
+  // 一个错误同时背着"给用户看"和"给代码判断"两个职责，改文案就会悄悄弄坏恢复流程。
+  // 现在给它专门的 409 语义，恢复侧改用显式的 `code` 判断。
+  if (fs.existsSync(target)) {
+    throw new AppError('同一秒内已经备份过一次，请等一秒再试', 409, 'BACKUP_TOO_FAST');
+  }
 
-  // VACUUM INTO 生成的是事务一致的快照，服务运行中调用也安全
-  await prisma.$executeRawUnsafe(`VACUUM INTO '${target.replace(/\\/g, '/')}'`);
+  // VACUUM INTO 生成的是事务一致的快照，服务运行中调用也安全。
+  // 用绑定参数而不是拼字符串（实测 SQLite 支持 `VACUUM INTO ?`）：
+  // 路径虽然来自配置和时间戳、拼不出注入，但"把值拼进 SQL 文本"这个形状本身
+  // 就是会被照抄到别处的东西，而别处的输入未必这么干净。
+  await prisma.$executeRaw`VACUUM INTO ${target.replace(/\\/g, '/')}`;
 
   try {
     await verifySnapshot(target);

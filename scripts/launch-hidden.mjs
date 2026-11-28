@@ -68,6 +68,39 @@ if (fs.existsSync(PID_FILE)) {
 fs.mkdirSync(LOG_DIR, { recursive: true });
 fs.mkdirSync(path.dirname(PID_FILE), { recursive: true });
 
+/**
+ * 启动时轮转日志。
+ *
+ * 为什么只在启动时做：日志文件是被**服务子进程**持有并追加的（stdio 重定向到这个 fd），
+ * 运行中改名/删除在 Windows 上会失败，即便成功也会出现"旧句柄继续往已被改名的文件里写、
+ * 新文件一直空着"这种更难查的状态。真要在线轮转，得让服务端自己接管写入并用 reopen 信号，
+ * 那是另一件事。
+ *
+ * 启动时轮转已经把增长封顶了：本系统每次升级/重启都会过一次这里，
+ * 而"几个月不重启的局域网小服务"不是它的实际用法。维护任务里那句体积提醒保留，
+ * 用来覆盖"确实长期不重启"那种情况。
+ */
+const LOG_MAX_BYTES = 32 * 1024 * 1024;
+const LOG_KEEP = 3;
+try {
+  if (fs.existsSync(LOG_FILE) && fs.statSync(LOG_FILE).size > LOG_MAX_BYTES) {
+    const stampName = LOG_FILE.replace(/\.log$/, `-${new Date().toISOString().slice(0, 10)}.log`);
+    fs.renameSync(LOG_FILE, fs.existsSync(stampName) ? `${stampName}.${Date.now()}` : stampName);
+    console.log(`  日志已轮转（超过 32MB）→ ${path.basename(stampName)}`);
+  }
+  // 归档太多也会把盘吃掉：只留最近 LOG_KEEP 份
+  const archives = fs
+    .readdirSync(LOG_DIR)
+    .filter((f) => /^server-.*\.log/.test(f))
+    .sort();
+  for (const f of archives.slice(0, Math.max(0, archives.length - LOG_KEEP))) {
+    fs.rmSync(path.join(LOG_DIR, f), { force: true });
+  }
+} catch (err) {
+  // 轮转失败绝不能阻止启动——宁可日志变大，也不能让服务起不来
+  console.warn('  日志轮转未完成：', err?.message ?? err);
+}
+
 const logFd = fs.openSync(LOG_FILE, 'a');
 fs.writeSync(logFd, `\n===== ${new Date().toLocaleString('zh-CN')} 启动 =====\n`);
 

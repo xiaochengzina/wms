@@ -373,7 +373,11 @@ export default async function stockRoutes(app: FastifyInstance) {
       const key = `${d.getMonth() + 1}/${d.getDate()}`;
       const b = buckets.get(key);
       if (!b) continue;
-      if (r.qty > 0) b.in += r.qty;
+      // 分桶口径只认 `direction`，不认 `qty` 的正负 —— 下面 7 日趋势那条 SQL 用的也是 direction。
+      // 两处以前一套按 `qty > 0`、一套按 `direction = 'IN'`，只要有一条写入路径把
+      // `direction` 和 `qty` 符号写反，首页和"近 7 天"就会互相矛盾而**没有任何一处会报错**。
+      // 现在统一按 direction，并且 `verifyBalances` 里加了一条哨兵专门盯这个不变量。
+      if (r.direction === 'IN') b.in += Math.abs(r.qty);
       else b.out += Math.abs(r.qty);
     }
 

@@ -216,8 +216,10 @@ export async function prepareRestore(req: RestoreRequest) {
       try {
         safety = await createBackup('manual');
       } catch (err) {
-        // 同一秒内刚备份过（点完「立即备份」马上点恢复）：等一秒换个时间戳再试
-        if (!/同一秒/.test((err as Error).message)) throw err;
+        // 同一秒内刚备份过（点完「立即备份」马上点恢复）：等一秒换个时间戳再试。
+        // 判据用错误码而不是正则匹配中文文案——同一条错误同时背"给用户看"和"给代码判断"
+        // 两个职责时，改一句文案就会把恢复流程的这条重试分支弄断（而且不报错）。
+        if ((err as { code?: string }).code !== 'BACKUP_TOO_FAST') throw err;
         await new Promise((r) => setTimeout(r, 1100));
         safety = await createBackup('manual');
       }

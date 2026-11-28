@@ -322,7 +322,9 @@ async function selfCheck(): Promise<string[]> {
     await prisma.appSetting.upsert({ where: { key: probe }, create: { key: probe, value: '1' }, update: { value: '1' } });
     await prisma.appSetting.delete({ where: { key: probe } });
   } catch (err: any) {
-    throw new Error(`数据库不可写（${config.dbFile}）：${err?.message ?? err}。请检查文件权限，或是否被其它程序占用。`);
+    // 带上 cause：原始错误里有 SQLite 给的具体原因（权限、磁盘满、文件被占），
+    // 只留我们这句中文就等于把最有用的那一层丢掉了
+    throw new Error(`数据库不可写（${config.dbFile}）：${err?.message ?? err}。请检查文件权限，或是否被其它程序占用。`, { cause: err });
   }
 
   // 2. 结构是否落后于代码：发版只覆盖程序、不动数据库，字段变更会让第一次写入直接

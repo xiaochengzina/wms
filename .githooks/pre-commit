@@ -19,6 +19,14 @@ npm run --silent typecheck
 echo "pre-commit：文档漂移 + 工程约定 …"
 npm run --silent test:docs
 npm run --silent test:conventions
+# lint 只跑改动的文件：全量要几十秒，放进 pre-commit 会让人想 --no-verify。
+# 全量 lint 仍在 npm run check 里。
+STAGED_TS=$(git diff --cached --name-only --diff-filter=ACM -z | tr '\0' '\n' | grep -E '\.(ts|tsx|mjs)$' || true)
+if [ -n "$STAGED_TS" ]; then
+  echo "pre-commit：ESLint（仅改动文件 $(echo "$STAGED_TS" | wc -l) 个）…"
+  # shellcheck disable=SC2086
+  npx --no-install eslint $STAGED_TS
+fi
 
 echo "pre-commit：queryKey 约定 …"
 npm run --silent test:querykey

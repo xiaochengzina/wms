@@ -21,7 +21,7 @@
     "test:parser": "node scripts/parser-check.ts",
     "test:unit": "node --test scripts/unit-check.test.mjs",
     "test:integrity": "node scripts/integrity-fuzz.mjs",
-    "check": "npm run typecheck && npm run test:unit && npm run test:parser && npm run test:integrity && npm run test:api && npm run test:querykey && npm run test:concurrency && npm run test:crash && npm run test:conventions && npm run test:docs",
+    "check": "npm run typecheck && npm run test:unit && npm run test:parser && npm run test:integrity && npm run test:api && npm run test:querykey && npm run test:concurrency && npm run test:crash && npm run test:conventions && npm run test:lint && npm run test:docs",
     "test:api": "node scripts/e2e-api.mjs",
     "test:docs": "node scripts/docs-drift-check.mjs",
     "test:crash": "node scripts/crash-restart-check.mjs && node scripts/crash-handler-check.mjs",
@@ -53,6 +53,7 @@
     "test:load": "node scripts/make-loadtest.mjs && node scripts/load-bench.mjs",
     "test:qr:fixture": "node scripts/make-qr-video.mjs",
     "test:browser": "npm run test:ui && npm run test:mobile && npm run test:label && npm run test:label-pages && npm run test:label-shot && npm run test:camera && npm run test:qr",
+    "test:lint": "eslint .",
     "test:conventions": "node scripts/conventions-check.mjs",
     "verify": "npm run check && npm run test:browser",
     "test:querykey": "node scripts/querykey-check.mjs",
@@ -69,6 +70,7 @@
   },
   "devDependencies": {
     "@ant-design/icons": "^6.3.4",
+    "@eslint/js": "^10.0.1",
     "@tanstack/react-query": "^5.62.0",
     "@types/node": "^22.10.0",
     "@types/react": "^19.0.0",
@@ -79,6 +81,7 @@
     "antd": "^6.7.2",
     "concurrently": "^9.1.0",
     "dayjs": "^1.11.13",
+    "eslint": "^10.16.0",
     "jsbarcode": "^3.12.3",
     "playwright-core": "^1.65.1",
     "prisma": "^6.19.3",
@@ -86,6 +89,7 @@
     "react-dom": "^19.0.0",
     "react-router-dom": "^6.30.6",
     "typescript": "^5.9.3",
+    "typescript-eslint": "^8.74.0",
     "vite": "^7.3.8"
   }
 }

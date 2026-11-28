@@ -81,7 +81,7 @@ async function main() {
   console.log(`\n接口回归测试 → ${BASE}\n`);
 
   // ---------------------------------------------------------------- 登录
-  let r = await call('/auth/login', 'POST', { username: 'admin', password: '123456' });
+  const r = await call('/auth/login', 'POST', { username: 'admin', password: '123456' });
   check('管理员登录', r.status === 200 && r.data?.user?.role === 'ADMIN');
   check('登录后下发会话 Cookie', cookie.startsWith('wms_sid='));
   check('错误密码被拒绝', expectFail(await call('/auth/login', 'POST', { username: 'admin', password: 'wrong' }), '用户名或密码错误'));
@@ -198,13 +198,13 @@ async function main() {
   // 而 ok 依然是 true —— 一个跑不起来却报全绿的哨兵比没有哨兵更危险。
   const sentinels = verify.data?.sentinels ?? [];
   check(
-    '五条业务哨兵都返回了可判定的结果（没有一条是"跑挂了"）',
-    sentinels.length === 5 && sentinels.every((s) => Number(s.found) >= 0),
+    '六条业务哨兵都返回了可判定的结果（没有一条是"跑挂了"）',
+    sentinels.length === 6 && sentinels.every((s) => Number(s.found) >= 0),
     JSON.stringify(sentinels),
   );
   check(
-    '体检声明的不变量条数 ≥ 7（A 流水重算 + G 账实相符 + 五条业务哨兵）',
-    Number(verify.data?.invariants ?? 0) >= 7,
+    '体检声明的不变量条数 ≥ 8（A 流水重算 + G 账实相符 + 六条业务哨兵）',
+    Number(verify.data?.invariants ?? 0) >= 8,
     `invariants=${verify.data?.invariants}`,
   );
   // 底线 5 现在落到数据库约束上：specKey 必须 NOT NULL。
