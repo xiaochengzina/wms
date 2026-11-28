@@ -147,10 +147,13 @@ npm run verify         # 发版前跑这个 = check + test:browser（实测约 5
 ## 五、发布与版本
 
 - 版本号只在 `package.json` 的 `version` 写一次；服务端运行时读它，前端通过 `/api/health` 拿。**不要在第二处写死版本号。**
-- 发版固定**两个包**：`npm run release` 一次出 `release/wms-<版本>-green.zip`（Windows，零安装）
-  和 `release/wms-<版本>-linux.tar.gz`（Linux 服务器，机器自己装 Node）。只想打一个用 `--green` / `--linux`。
+- 发版固定**每个平台两个文件**：`npm run release` 一次出整包 `release/wms-<版本>-green.zip`（Windows，零安装）
+  与 `release/wms-<版本>-linux.tar.gz`（Linux 服务器，机器自己装 Node），
+  外加同平台的薄升级包 `wms-<版本>-upgrade-win.tar` / `wms-<版本>-upgrade-linux.tar`（给已经装好的机器用，
+  不带 node_modules/runtime/data，只带新生成的 Prisma Client）。只想打一个平台用 `--green` / `--linux`。
   **别再恢复成"小包 / 含依赖 / 绿色版"三种模式** —— 多一条路只是让"这次发哪些文件"每次都要重新想一遍。
-- 发版：改 `version` → `npm run verify`（= `check` + `test:browser`）→ `npm run release` → 提交并打 tag → 两个包一起传到 Gitee 发行版。
+  薄包与整包**从同一份暂存目录生成**，出包前 `node scripts/package-check.mjs upgrade <tar>` 逐文件核对清单与内容。
+- 发版：改 `version` → `npm run verify`（= `check` + `test:browser`）→ `npm run release` → 提交并打 tag → 四个文件一起传到 Gitee 发行版。
   发版细节与升级/回滚步骤以 [README.md 第九节](README.md) 和 [docs/运维手册.md](docs/运维手册.md) 为准，本文件不复述。
 - 打包机需要：Git Bash 的 **GNU tar**（Windows 自带的 bsdtar 会段错误并静默少文件）、
   能访问 npm registry、以及跑过 `npm run prisma -- generate`

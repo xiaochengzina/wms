@@ -5,6 +5,12 @@
  *   node scripts/package.mjs --green      只打 Windows 绿色包（内置 Node 运行时，解压即用）
  *   node scripts/package.mjs --linux      只打 Linux 服务器包（目标机器自己装了 Node）
  *
+ * 每个平台在整包之外还出一个**薄升级包** `wms-<版本>-upgrade-<win|linux>.tar`：
+ * 同一套代码但**不带** node_modules（只带新生成的 Prisma Client）、不带 runtime、不带 data。
+ * 它是「系统设置 → 升级」那个入口的输入（见 docs/运维手册.md 的升级一节），
+ * 已装好的机器换几个 MB 的文件就完事，不用整目录删了重解压。
+ * 依赖变了薄包会被拒绝（清单里的依赖指纹和现场对不上），那时照旧用整包。
+ *
  * 以前有三种模式（小包 / 含依赖 / 绿色版）。实际只会用到两个，而多出来那条路让
  * "这次该发哪些文件"变成每次都要重新想一遍的问题，所以收成两个固定产物。
  *
@@ -19,10 +25,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync, execSync } from 'node:child_process';
+import { parseNodeMin } from '../src/shared/upgrade.ts';
+import { buildUpgradePackage, listMigrations } from '../src/server/services/upgrade-package.ts';
 
 const ROOT = process.cwd();
 const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
 const VERSION = pkg.version;
+/** 薄升级包不带 Node 运行时，所以"这一版要求什么 Node"要写进清单让现场核对 */
+const NODE_MIN = parseNodeMin(pkg.engines?.node);
 
 const KNOWN_FLAGS = ['--green', '--linux', '--help'];
 // 未知参数以前是**静默忽略**的：`node scripts/package.mjs --hepl` 或者打错一个 flag，
@@ -39,9 +49,10 @@ if (process.argv.includes('--help')) {
     [
       '用法：node scripts/package.mjs [--green|--linux]',
       '',
-      '  （无参数）  两个包都打：release/wms-<版本>-green.zip + wms-<版本>-linux.tar.gz',
-      '  --green     只打 Windows 绿色包（内置 Node 运行时，解压即用）',
-      '  --linux     只打 Linux 服务器包（目标机器自己装了 Node ≥ 22.18）',
+      '  （无参数）  两个平台各出两个包：整包 wms-<版本>-green.zip / wms-<版本>-linux.tar.gz',
+      '             + 薄升级包 wms-<版本>-upgrade-win.tar / wms-<版本>-upgrade-linux.tar',
+      '  --green     只打 Windows（整包 + 薄升级包；内置 Node 运行时，解压即用）',
+      '  --linux     只打 Linux（整包 + 薄升级包；目标机器自己装了 Node ≥ 22.18）',
       '',
       '打包机需要：Git Bash 的 GNU tar、能访问 npm registry、以及跑过 npm run prisma -- generate',
       '（binaryTargets 里要有 Linux 目标，见 prisma/schema.prisma 的注释）。',
@@ -621,6 +632,7 @@ if (!fs.existsSync(path.join(ROOT, 'node_modules', '.prisma', 'client', 'index.j
 
 fs.mkdirSync(RELEASE_DIR, { recursive: true });
 const built = [];
+const upgradeBuilt = [];
 
 for (const target of TARGETS) {
   const linux = target === 'linux';
@@ -716,12 +728,41 @@ for (const target of TARGETS) {
 
   built.push({ name: path.basename(archive), dir: mb(dirSize(stage)), file: mb(fs.statSync(archive).size), files: stageFiles });
   console.log(`  ✓ ${packed} 个文件全部入包`);
+
+  // ------------------------------------------------------------ 薄升级包
+  // 从**同一份 staging** 出发，只是换一种打包方式：少带 node_modules/runtime/data。
+  // 刻意不复用整包的压缩产物（那是"重装"），也不另起一份文件清单（那会漂移）——
+  // 薄包与整包内容必须同源，否则同一个版本的两条升级路线会给出不一样的东西。
+  console.log('  生成薄升级包（清单 + tar）…');
+  const upArchive = path.join(RELEASE_DIR, `wms-${VERSION}-upgrade-${linux ? 'linux' : 'win'}.tar`);
+  if (fs.existsSync(upArchive)) fs.rmSync(upArchive, { force: true });
+  const up = buildUpgradePackage({
+    stageDir: stage,
+    platform: linux ? 'linux' : 'win32',
+    version: VERSION,
+    migrations: listMigrations(path.join(stage, 'prisma')),
+    nodeMin: NODE_MIN,
+    builtWith: process.version,
+  });
+  fs.writeFileSync(upArchive, up.tar);
+  execFileSync(process.execPath, [path.join(ROOT, 'scripts', 'package-check.mjs'), 'upgrade', upArchive], { stdio: 'inherit' });
+  upgradeBuilt.push({
+    name: path.basename(upArchive),
+    file: mb(fs.statSync(upArchive).size),
+    files: up.manifest.files.length,
+    deps: up.manifest.depsFingerprint.slice(0, 12),
+  });
 }
 
 console.log('');
 for (const b of built) {
-  console.log(`  ${b.name}  解压后 ${b.dir} → 压缩包 ${b.file}（${b.files} 个文件）`);
+  console.log(`  整包    ${b.name}  解压后 ${b.dir} → 压缩包 ${b.file}（${b.files} 个文件）`);
+}
+for (const u of upgradeBuilt) {
+  console.log(`  升级包  ${u.name}  ${u.file}（${u.files} 个文件，依赖指纹 ${u.deps}…）`);
 }
 console.log('');
-console.log('  两个包都不含：data（除初始库）、backups、.env、node_modules 里的前端与开发依赖');
+console.log('  整包不含：data（除初始库）、backups、.env、node_modules 里的前端与开发依赖');
+console.log('  升级包不含：data、node_modules（新生成的 Prisma Client 除外）、runtime、backups、.env');
+console.log('  已装好的机器用升级包（系统设置 → 升级）；全新机器仍用整包解压即用');
 console.log('');

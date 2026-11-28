@@ -592,18 +592,18 @@ D:\WMS
 - 「系统设置 → 关于」
 - 服务端启动窗口顶部横幅 + `GET /api/health` 返回的 `version` 字段
 
-**打发布包**：以后固定两个产物，一条命令两个都出。
+**打发布包**：两个部署形态（整包）各配一个薄升级包，一条命令四个文件一起出。
 
 ```bash
-npm run release                # 两个都打（发版就是这条）
-npm run release -- --green     # 只打 Windows 绿色包
-npm run release -- --linux     # 只打 Linux 服务器包
+npm run release                # 两个平台一起出（发版就是这条，共四个文件）
+npm run release -- --green     # 只出 Windows：绿色整包 + upgrade-win 薄包
+npm run release -- --linux     # 只出 Linux：服务器整包 + upgrade-linux 薄包
 ```
 
 | | `wms-<版本>-green.zip` | `wms-<版本>-linux.tar.gz` |
 |---|---|---|
 | 给谁 | Windows 电脑 / 服务器 | 已经装了 Node 的 Linux 服务器 |
-| 大小 | 解压约 410 MB → 压缩约 145 MB | 解压约 340 MB → 压缩约 115 MB |
+| 大小 | 解压约 294 MB → 压缩约 98 MB | 解压约 202 MB → 压缩约 59 MB |
 | 目标机器要装 Node | 不用（包内 `runtime\node.exe`） | 要（先 `node -v`，需 **22.18+**，apt 版本不够） |
 | 要联网 `npm install` | 不用 | 不用（依赖已打进包） |
 | 首次初始化命令 | 不用，双击就跑 | 不用，`sh start.sh` 就跑 |
@@ -611,6 +611,19 @@ npm run release -- --linux     # 只打 Linux 服务器包
 
 以前有三种模式（小包 / 含依赖 / 绿色版），实际只会用到两个，而多出来的那条路让"这次该发哪些文件"
 变成每次都要重新想一遍的问题，所以收成上面这两个固定产物。
+
+**每个平台还同时出一个薄升级包**，给已经装好的机器用（网页「系统设置 → 升级」上传它就行，不用整目录删了重解压）：
+
+| | `wms-<版本>-upgrade-win.tar` | `wms-<版本>-upgrade-linux.tar` |
+|---|---|---|
+| 大小 | 约 7 MB（231 个文件） | 约 7 MB（228 个文件） |
+| 内容 | 整包的同源代码与前端产物 | 同左，但不放 `.exe` / `.bat` |
+| 清单 | 首个条目 `manifest.json`：版本、平台、Node 下限、依赖指纹、迁移列表、每文件大小与 sha256 | 同左 |
+| 会被拒绝的情况 | 版本没往上升、平台不符、依赖指纹和现场不一致（那种情况照旧用整包）、Node 低于下限 |
+
+薄包**不带** `node_modules`（只带新生成的 `node_modules/.prisma/client`，引擎二进制除外）、`runtime/`、`data/`、`.env`；
+它和整包**从同一份暂存目录生成**，所以同一个版本的两条升级路线给出来的文件不会不一样。
+出包前 `scripts/package-check.mjs upgrade` 逐文件核对清单与内容（清单说什么、包里就得有什么）。
 
 **两个包共同的做法**：`node_modules` 里删掉纯前端和开发用的包（antd、react、typescript、vite、
 prisma CLI 等约 200MB —— 要么已经打进 `dist`，要么只在开发期用）；内置一个建好表、建好管理员账号的
@@ -630,10 +643,11 @@ prisma CLI 等约 200MB —— 要么已经打进 `dist`，要么只在开发期
 
 1. 改 `package.json` 的 `version`，并把 `CHANGELOG.md` 里属于这一轮的段落归到新版本号下
 2. `npm run verify`（= `check` + `test:browser`，全绿才往下走）
-3. `npm run release`（两个包一起出：`wms-<版本>-green.zip` 与 `wms-<版本>-linux.tar.gz`）
+3. `npm run release`（一次出四个文件：两个整包 `wms-<版本>-green.zip` / `wms-<版本>-linux.tar.gz`，
+   两个薄升级包 `wms-<版本>-upgrade-win.tar` / `wms-<版本>-upgrade-linux.tar`）
 4. 提交并打标签：`git tag v0.1.4 && git push --tags`
-5. 把 `release/wms-0.1.4-green.zip` 和 `release/wms-0.1.4-linux.tar.gz` 一起传到 Gitee 的「发行版」，
-   或直接拷给要部署的机器
+5. 把四个文件一起传到 Gitee 的「发行版」，或直接拷给要部署的机器
+   （全新机器给整包，已经跑着这套系统的机器给同平台的薄升级包）
 
 ---
 
@@ -643,9 +657,9 @@ prisma CLI 等约 200MB —— 要么已经打进 `dist`，要么只在开发期
 
 ```bash
 npm run check
-# = 类型检查 + 单元测试19项 + Excel解析41项 + 完整性模糊测试（8 条不变量）
+# = 类型检查 + 单元测试39项 + Excel解析41项 + 完整性模糊测试（8 条不变量）
 #   + 接口回归347项 + DTO契约16个interface + queryKey约定6项
-#   + 并发自检 + 崩溃自愈 + 工程约定9条 + ESLint + 文档漂移自检
+#   + 并发自检 + 崩溃自愈 + 工程约定11条 + ESLint + 文档漂移自检
 #   实测 49 秒（2026-11-28 开发机；耗时随机器变，不是断言）
 
 npm run test:browser   # 上面那五条之外的 7 条界面自检一次跑完   （实测 264 秒，2026-11-28 开发机）

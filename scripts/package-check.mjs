@@ -7,12 +7,21 @@
  *   1. 该有的文件在不在（引擎、原生二进制、启动脚本、初始库、前端产物）
  *   2. 服务端源码里每一个裸 import 能否在**这个包的 node_modules** 里解析到
  *
- * 用法：node scripts/package-check.mjs <包目录> <green|linux>
+ * 用法：
+ *   node scripts/package-check.mjs <包目录> <green|linux>   整包
+ *   node scripts/package-check.mjs upgrade <升级包.tar>      薄升级包（清单与内容逐条核对）
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import ts from 'typescript';
+import { UPGRADE_MANIFEST_NAME } from '../src/shared/upgrade.ts';
+import { diffAgainstManifest, listMigrations } from '../src/server/services/upgrade-package.ts';
+import { readManifest, tarParse } from '../src/server/services/upgrade-tar.ts';
+
+if (process.argv[2] === 'upgrade') {
+  checkUpgradePackage(process.argv[3]);
+}
 
 const PKG = path.resolve(process.argv[2] ?? '');
 const TARGET = process.argv[3] === 'linux' ? 'linux' : 'green';
@@ -193,4 +202,124 @@ function isElf(file) {
   } finally {
     fs.closeSync(fd);
   }
+}
+
+/**
+ * 薄升级包的核对：**清单说自己有什么，包里就必须真有什么；不该有的一个都不能有。**
+ *
+ * 这一层为什么不能省：升级包的清单是服务端判断"能不能升、要执行哪几条迁移"的唯一依据，
+ * 而 apply 是照着清单往安装目录里写文件的。清单和内容有出入不会在打包这台机器上表现出来，
+ * 表现的是现场"升完起来一堆 500"或"少了某个文件服务起不来" —— 正是 AGENTS.md 底线里
+ * "库是新 schema、Client 是旧的"那一类只有另一台机器才知道的坏法。
+ */
+function checkUpgradePackage(tarPath) {
+  const errs = [];
+  const bad = (m) => {
+    console.error(`  ✗ ${m}`);
+    errs.push(m);
+  };
+  if (!tarPath) {
+    console.error('用法：node scripts/package-check.mjs upgrade <升级包.tar>');
+    process.exit(1);
+  }
+  if (!fs.existsSync(tarPath)) {
+    console.error(`✗ 升级包不存在：${tarPath}`);
+    process.exit(1);
+  }
+  const buf = fs.readFileSync(tarPath);
+  let manifest;
+  let entries;
+  try {
+    manifest = readManifest(buf);
+    entries = tarParse(buf);
+  } catch (err) {
+    console.error(`✗ 升级包读不出来：${err.message}`);
+    process.exit(1);
+  }
+  console.log(`\n—— 薄升级包核对：${path.basename(tarPath)} ——`);
+
+  const repoPkg = JSON.parse(fs.readFileSync(path.resolve(import.meta.dirname, '..', 'package.json'), 'utf8'));
+  if (manifest.version !== repoPkg.version) bad(`清单版本 v${manifest.version} ≠ 仓库 package.json v${repoPkg.version}`);
+  if (!/^\d+\.\d+\.\d+$/.test(String(manifest.version ?? ''))) bad(`清单版本号形状不对：${manifest.version}`);
+  if (!Number.isFinite(Date.parse(manifest.builtAt ?? ''))) bad(`builtAt 不是合法时间：${manifest.builtAt}`);
+  if (!/^[0-9a-f]{64}$/.test(String(manifest.depsFingerprint ?? ''))) bad('depsFingerprint 不是 64 位十六进制');
+  const min = manifest.node?.min;
+  if (!Array.isArray(min) || min.length !== 2 || !min.every((n) => Number.isInteger(n) && n >= 0)) {
+    bad(`node.min 形状不对（要 [major, minor]）：${JSON.stringify(min)}`);
+  } else {
+    // match 的第 0 项是整段（`>=22.18`），别把它当成 major —— 第一版就是这样把
+    // "22,18" 和 ">=22.18" 的 '22'/'18' 错位比了一次，核对当场把这条判成不通过（好事：说明它在管事）
+    const m = repoPkg.engines?.node?.match(/(\d+)\.(\d+)/);
+    if (m && (Number(m[1]) !== min[0] || Number(m[2]) !== min[1])) {
+      bad(`node.min [${min}] 与 package.json 的 engines.node「${repoPkg.engines.node}」不一致`);
+    }
+  }
+
+  const listed = manifest.files ?? [];
+  const names = new Set(listed.map((f) => f.path));
+  if (!listed.length) bad('清单里一个文件都没有');
+  for (const f of listed) {
+    if (!f.path || f.path.startsWith('/') || f.path.includes('\\') || f.path.split('/').includes('..')) bad(`清单路径不合法：${f.path}`);
+    if (!/^[0-9a-f]{64}$/.test(f.sha256 ?? '')) bad(`清单哈希不合法：${f.path}`);
+    if (!Number.isInteger(f.size) || f.size < 0) bad(`清单大小不合法：${f.path}`);
+  }
+  if (names.size !== listed.length) bad('清单里有重复路径');
+  const sorted = [...listed].map((f) => f.path);
+  if (sorted.join('|') !== [...sorted].sort().join('|')) bad('清单没有按路径排序（两次打包的清单应当可比）');
+
+  // 内容逐条核对：缺文件、大小不符、哈希不符、清单外多出来的东西
+  for (const d of diffAgainstManifest(manifest, entries).slice(0, 12)) bad(`${d.path}：${d.why}`);
+  if (names.has(UPGRADE_MANIFEST_NAME)) bad('清单里不应包含 manifest.json 自己');
+
+  // 禁入项
+  const forbidden = (p) =>
+    p.startsWith('data/') || p.startsWith('runtime/') || p.startsWith('backups/') || p.startsWith('logs/') ||
+    p.startsWith('release/') || p.startsWith('.artifacts/') || p === '.env' ||
+    (p.startsWith('node_modules/') && !p.startsWith('node_modules/.prisma/client/'));
+  for (const p of names) if (forbidden(p)) bad(`薄升级包不该带这个：${p}`);
+  for (const e of entries) if (/_engine-.*\.(dll|so)\.node$/.test(e.name)) bad(`升级包带了平台绑定的 Prisma 引擎：${e.name}`);
+
+  // 必备项：少了这些，升级完之后要么服务起不来，要么"库新 Client 旧"
+  for (const f of [
+    'src/server/index.ts', 'src/server/boot.mjs', 'dist/web/index.html', 'prisma/schema.prisma',
+    'package.json', 'CHANGELOG.md', '安装说明.txt',
+    'node_modules/.prisma/client/index.js', 'node_modules/.prisma/client/schema.prisma',
+  ]) {
+    if (!names.has(f)) bad(`升级包缺必备文件：${f}`);
+  }
+
+  // 平台一致性（文件名后缀也要对上，别把 win 包命名成 -linux）
+  const expectSuffix = manifest.platform === 'linux' ? '-linux.tar' : '-win.tar';
+  if (!path.basename(tarPath).endsWith(expectSuffix)) bad(`${path.basename(tarPath)} 的命名与清单平台 ${manifest.platform} 不符（应以 ${expectSuffix} 结尾）`);
+  if (manifest.platform === 'win32') {
+    for (const f of ['WMS-Tray.exe', '更新数据库结构.bat', '重置数据.bat']) if (!names.has(f)) bad(`Windows 升级包缺 ${f}`);
+  } else {
+    for (const f of ['start.sh', 'wms.service', '更新数据库结构.sh']) if (!names.has(f)) bad(`Linux 升级包缺 ${f}`);
+    for (const p of names) if (/\.(exe|bat|cmd|ps1|cs)$/i.test(p)) bad(`Linux 升级包里混进了 Windows 入口：${p}`);
+    for (const p of names) if (p.endsWith('.sh') && (p.includes('/') === false) && entries.find((e) => e.name === p)?.mode !== 0o755) {
+      bad(`${p} 没有可执行位（Linux 解包后要能直接 sh 调用）`);
+    }
+  }
+
+  // 迁移：清单说的和包里真有的必须一致 —— apply 用清单决定跑哪几条，用包里的 SQL 文件执行
+  const inTar = entries
+    .filter((e) => /^prisma\/migrations\/[^/]+\/migration\.sql$/.test(e.name))
+    .map((e) => e.name.split('/')[2])
+    .sort();
+  const claimed = [...(manifest.migrations ?? [])].sort();
+  if (inTar.join('|') !== claimed.join('|')) {
+    bad(`manifest.migrations 与包内 prisma/migrations 不一致：清单 [${claimed.join('、')}] / 包内 [${inTar.join('、')}]`);
+  }
+  const disk = listMigrations(path.resolve(import.meta.dirname, '..'));
+  if (disk.length && claimed.length && disk.join('|') !== claimed.join('|')) {
+    bad(`包里的迁移清单与仓库 prisma/migrations 不同步：仓库 [${disk.join('、')}]`);
+  }
+
+  const bytes = listed.reduce((s, f) => s + f.size, 0);
+  console.log(
+    errs.length
+      ? `✗ 薄升级包核对：${errs.length} 项不通过（v${manifest.version} / ${manifest.platform}）`
+      : `✓ 薄升级包核对：v${manifest.version} · ${manifest.platform} · ${listed.length} 个文件 ${(bytes / 1024 / 1024).toFixed(1)}MB（归档 ${(buf.length / 1024 / 1024).toFixed(1)}MB）· ${claimed.length} 条迁移 · 依赖指纹 ${manifest.depsFingerprint.slice(0, 12)}…`,
+  );
+  process.exit(errs.length ? 1 : 0);
 }

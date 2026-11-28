@@ -242,6 +242,32 @@ let failed = false;
     }
   }
 }
+
+// ---------------------------------------------------------- 0c. 文档里的"单元测试 N 项"也不许手抄
+// 出处是测试文件本身：顶层 `test(` 的个数就是一项一项数出来的。
+// 这个数以前只在 README 里手抄，改一次测试就漂一次（这次一口气从 19 涨到 39）。
+// 如果将来有人在循环里动态 `test(...)`，这条会立刻报错 —— 那种写法本身就该被看见。
+{
+  const src = read('scripts/unit-check.test.mjs');
+  const n = [...src.matchAll(/^\s*test\(/gm)].length;
+  if (n) {
+    const stale = [];
+    for (const f of ['README.md', 'AGENTS.md', 'docs/工程门禁.md']) {
+      if (!fs.existsSync(path.join(ROOT, f))) continue;
+      for (const m of read(f).matchAll(/单元测试\s*(\d+)\s*项/g)) {
+        if (Number(m[1]) !== n) stale.push(`${f}：写着 ${m[1]} 项`);
+      }
+    }
+    if (stale.length) {
+      failed = true;
+      console.log(`\n✗ 文档里抄写的单元测试条数与测试文件不符（实际 ${n} 项）：`);
+      for (const s of stale) console.log(`    - ${s}`);
+      console.log('  要么改文档，要么别在正文里写死这个数字。');
+    } else {
+      console.log(`  ✓ 文档里的"单元测试 N 项"与测试文件一致（${n}）`);
+    }
+  }
+}
 }
 
 // ---------------------------------------------------------- 0. 文档里的端点数必须对得上
