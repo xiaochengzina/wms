@@ -11,6 +11,8 @@ import { fileURLToPath } from 'node:url';
 import { cleanupDbUrl } from './lib/db-url.mjs';
 import { checkTarget, startTempInstance } from './lib/instance.mjs';
 import { newUploadTarget, sweepUploads, writeUploadMeta } from '../src/server/services/restore.ts';
+import { fingerprintOfRoot } from '../src/server/services/upgrade-package.ts';
+import { sha256Hex, tarCreate } from '../src/server/services/upgrade-tar.ts';
 
 /**
  * 默认**自带环境**：起一个独立临时库 + 独立端口的实例，seed 演示数据，跑完自己收掉。
@@ -1332,8 +1334,10 @@ async function main() {
   // 「传了又不要」是这条路的正常结局（关页面、改主意），所以必须有人清。
   // 以前只有下一次上传才顺手清；现在维护任务（启动 + 每 24 小时）也清一次。
   {
-    const fresh = newUploadTarget();
-    const stale = newUploadTarget();
+    const fresh = newUploadTarget('restore');
+    const stale = newUploadTarget('restore');
+    // 升级包走同一个清扫：新增一类上传却忘了登记前缀，表现是"传了又不要"的文件永久留在 data/
+    const staleUp = newUploadTarget('upgrade');
     const candidate = path.join(path.dirname(fresh.file), `restore-candidate-${Date.now() - 9e8}.db`);
     const old = new Date(Date.now() - 60 * 60 * 1000); // 一小时前，早于 30 分钟 TTL
 
@@ -1341,14 +1345,21 @@ async function main() {
     writeUploadMeta(fresh.file, { name: 'fresh.db', size: 1 });
     fs.writeFileSync(stale.file, 'x');
     writeUploadMeta(stale.file, { name: 'stale.db', size: 1 });
+    fs.writeFileSync(staleUp.file, 'x');
+    writeUploadMeta(staleUp.file, { name: 'stale.tar', size: 1 });
     fs.writeFileSync(candidate, 'x'); // 换库中途的副本，绝不该被这个清理碰到
     fs.utimesSync(stale.file, old, old);
     fs.utimesSync(`${stale.file}.meta.json`, old, old);
+    fs.utimesSync(staleUp.file, old, old);
+    fs.utimesSync(`${staleUp.file}.meta.json`, old, old);
 
     const removed = sweepUploads();
-    check('清扫只删过期的上传临时文件（1 个），没碰新的', removed === 1 && fs.existsSync(fresh.file), `removed=${removed}`);
-    check('过期文件连边上的 .meta.json 一起删（不留半截）', !fs.existsSync(stale.file) && !fs.existsSync(`${stale.file}.meta.json`), '残留了');
+    check('清扫删掉过期的备份与升级包临时文件（2 个），没碰新的', removed === 2 && fs.existsSync(fresh.file), `removed=${removed}`);
+    check('过期文件连边上的 .meta.json 一起删（不留半截）',
+      !fs.existsSync(stale.file) && !fs.existsSync(`${stale.file}.meta.json`) && !fs.existsSync(staleUp.file) && !fs.existsSync(`${staleUp.file}.meta.json`),
+      '残留了');
     check('restore-candidate-*（正在换库的副本）不被误删', fs.existsSync(candidate), '被删了！');
+    check('升级包临时文件的名字确实是 upgrade-upload-*.tar（前缀与扩展名成对）', /upgrade-upload-\d{13,}-[0-9a-f]{16}\.tar$/.test(path.basename(staleUp.file)), path.basename(staleUp.file));
 
     fs.rmSync(fresh.file, { force: true });
     fs.rmSync(`${fresh.file}.meta.json`, { force: true });
@@ -1383,6 +1394,174 @@ async function main() {
     // 唯一出口必须在函数末尾的统一 catch 里：它得排在最后一处 createBackup 之后，
     // 否则就是"某条分支里各清一次"的老形状（那种写法漏一条分支就永久留孤儿文件）
     check('那处出口在函数末尾的统一 catch 里', body.lastIndexOf('dropStaged(') > body.lastIndexOf('createBackup('), '位置不对，像是写在某条分支里');
+  }
+
+  // ---------------------------------------------------------------- 系统升级：上传通道与只读预检
+  // 预检这一步的全部价值就是"点确认之前看到所有后果"，所以每条拒绝理由都真造一遍。
+  // 真换文件、真跑迁移、真重启不在这里 —— 那要一个可以牺牲的实例，是第三笔 test:upgrade 的活。
+  {
+    const state = await call('/system/upgrade/state');
+    const st = state.data ?? {};
+    check('升级状态可读取（版本/平台/Node/依赖指纹/迁移历史）',
+      state.status === 200 && !!st.version && ['win32', 'linux'].includes(st.platform) &&
+        /^v?\d+\./.test(String(st.nodeVersion)) && /^[0-9a-f]{64}$/.test(String(st.depsFingerprint)) &&
+        Array.isArray(st.appliedMigrations) && typeof st.hasMigrationHistory === 'boolean',
+      JSON.stringify(st).slice(0, 240));
+    // 两种库都要能自洽：绿色包与 migrate deploy 建的库有 `_prisma_migrations`，
+    // 而 `npm run setup`（db push）与自检临时实例建的库没有 —— 判据必须是"表在不在"，
+    // 不是"已登记条数 > 0"（那种写法在老库上会把两种情况混成一种）。
+    check('迁移历史这道判断自洽（表在 ⇔ 至少有一条已登记的迁移）',
+      st.hasMigrationHistory === (st.appliedMigrations.length > 0),
+      `has=${st.hasMigrationHistory} count=${st.appliedMigrations.length}`);
+    if (!st.hasMigrationHistory) {
+      console.log('  · 本次实例的库没有迁移历史（自检临时实例走 db push 建库）——' +
+        '带新迁移的包应当被拒绝并指向 db:baseline，下面那条断言按这个分支走');
+    }
+    // 打包侧与现场侧必须是同一个算法，否则"指纹相等"不再意味着"薄包没带的那些文件真的一样"
+    check('服务端算的依赖指纹与脚本自算的一致（两边没分叉出第二套算法）',
+      st.depsFingerprint === fingerprintOfRoot(process.cwd()), `${st.depsFingerprint} ≠ ${fingerprintOfRoot(process.cwd())}`);
+
+    const anon = await fetch(`${BASE}/system/upgrade/state`);
+    check('未登录读不到升级状态', anon.status === 401 || anon.status === 403, String(anon.status));
+
+    async function uploadTar(bytes, name = 'wms-upgrade-test.tar', ck = cookie) {
+      const headers = { 'Content-Type': 'application/x-tar', ...(ck ? { Cookie: ck } : {}) };
+      // 默认参数只在"没给"时生效，所以"故意不带文件名"必须用 null 表达，
+      // 否则传 undefined 会拿到默认文件名、这条测的就不是"没带名字"了（第一版就这样测成了假绿）
+      if (name !== null) headers['X-File-Name'] = encodeURIComponent(name);
+      const res = await fetch(`${BASE}/system/upgrade/upload`, { method: 'POST', headers, body: bytes });
+      const text = await res.text();
+      let data = null;
+      try {
+        data = JSON.parse(text);
+      } catch {
+        data = text;
+      }
+      return { status: res.status, data };
+    }
+
+    const badName = await uploadTar(Buffer.from('随便什么'), '假装是升级包.zip');
+    check('上传非 .tar 文件名被拒（扩展名这道闸在落盘前）', badName.status === 400 && /\.tar/.test(String(badName.data?.message ?? '')), JSON.stringify(badName.data));
+    const noName = await uploadTar(Buffer.from('随便什么'), null, cookie);
+    check('没带 X-File-Name 的升级包上传也被拒', noName.status === 400, JSON.stringify(noName.data));
+
+    /** 造一个"应当通过"的包，再按需要用 over 破坏某一项 */
+    const nextVersion = (() => {
+      const [a, b, c] = String(st.version).split('.').map(Number);
+      return `${a}.${b}.${(Number.isFinite(c) ? c : 0) + 1}`;
+    })();
+    const mkTar = (manifestOver = {}, opts = {}) => {
+      const files = opts.files ?? [{ path: 'src/server/index.ts', data: Buffer.from('这一版的代码', 'utf8') }];
+      const manifest = {
+        kind: 'wms-upgrade',
+        version: nextVersion,
+        builtAt: new Date().toISOString(),
+        platform: st.platform,
+        node: { builtWith: st.nodeVersion, min: [22, 18] },
+        depsFingerprint: st.depsFingerprint,
+        migrations: st.appliedMigrations,
+        files: files.map((f) => ({ path: f.path, size: f.data.length, sha256: sha256Hex(f.data) })),
+        ...manifestOver,
+      };
+      const payload = Buffer.from(JSON.stringify(manifest), 'utf8');
+      const entries = [{ name: 'manifest.json', data: payload, mode: 0o644 }, ...files.map((f) => ({ name: f.path, data: f.data }))];
+      if (opts.extraEntry) entries.push({ name: opts.extraEntry, data: Buffer.from('多出来的') });
+      if (opts.corruptFirstFile) entries[1] = { ...entries[1], data: Buffer.from('被改过一个字节') };
+      return tarCreate(entries);
+    };
+
+    /** 上传 + 预检一步到位，返回预检响应 */
+    async function inspect(manifestOver = {}, opts = {}) {
+      const up = await uploadTar(mkTar(manifestOver, opts));
+      if (up.status !== 200) return { status: up.status, data: up.data };
+      return { status: 200, uploadId: up.data.uploadId, r: await call('/system/upgrade/inspect', 'POST', { uploadId: up.data.uploadId }) };
+    }
+
+    const good = await inspect();
+    check('正常包预检通过（ok=true 并给出"当前 → 目标"）',
+      good.r?.status === 200 && good.r.data?.ok === true &&
+        new RegExp(`当前 v${st.version} → 目标 v${nextVersion}`).test(String(good.r.data?.summary ?? '')),
+      JSON.stringify(good.r?.data ?? good.r).slice(0, 300));
+    check('预检返回清单概要（版本、文件数、字节数、Node 下限）',
+      good.r?.data?.manifest?.version === nextVersion && good.r.data.manifest.files >= 1 &&
+        good.r.data.manifest.bytes > 0 && Array.isArray(good.r.data.manifest.nodeMin),
+      JSON.stringify(good.r?.data?.manifest ?? '').slice(0, 240));
+    check('正常包不该有待执行迁移（清单里的都已登记）', (good.r?.data?.pendingMigrations ?? []).length === 0, JSON.stringify(good.r?.data?.pendingMigrations));
+    check('预检上传的 id 形状是 upgrade-upload-*.tar', /^upgrade-upload-\d{13,}-[0-9a-f]{16}\.tar$/.test(String(good.uploadId)), String(good.uploadId));
+
+    const same = await inspect({ version: st.version });
+    check('同版本的包被拒（不是"重修"也不是"回退"）', same.r?.data?.ok === false && /当前版本/.test(String(same.r.data?.problems)), JSON.stringify(same.r?.data?.problems));
+
+    const down = await inspect({ version: '0.0.1' });
+    check('降级被拒并指向「回到上一版」', down.r?.data?.ok === false && /回退/.test(String(down.r.data?.problems)), JSON.stringify(down.r?.data?.problems));
+
+    const wrongPlatform = await inspect({ platform: st.platform === 'win32' ? 'linux' : 'win32' });
+    check('平台不符被拒（Windows 机器收到 Linux 包）',
+      wrongPlatform.r?.data?.ok === false && wrongPlatform.r.data.problems.some((p) => /本机是/.test(String(p))),
+      JSON.stringify(wrongPlatform.r?.data?.problems));
+
+    const depsChanged = await inspect({ depsFingerprint: 'f'.repeat(64) });
+    check('依赖变了 → 拒绝薄包并说出该用哪个整包', depsChanged.r?.data?.ok === false && /\.zip|\.tar\.gz/.test(String(depsChanged.r.data?.problems)), JSON.stringify(depsChanged.r?.data?.problems));
+
+    const nodeOld = await inspect({ node: { builtWith: st.nodeVersion, min: [99, 0] } });
+    check('Node 低于包里声明的下限被拒', nodeOld.r?.data?.ok === false && /Node/.test(String(nodeOld.r.data?.problems)), JSON.stringify(nodeOld.r?.data?.problems));
+
+    const foreign = await inspect({ kind: '别的' });
+    check('不是系统升级包 → 400 并说清怎么看出来的', foreign.r?.status === 400 && /升级包/.test(String(foreign.r.data?.message ?? '')), JSON.stringify(foreign.r?.data ?? foreign.r?.status));
+
+    const junk = await uploadTar(Buffer.from('这根本不是一个 tar'), 'junk.tar');
+    const junkInspect = await call('/system/upgrade/inspect', 'POST', { uploadId: junk.data?.uploadId });
+    check('内容不是归档的 .tar 在预检时被拒（不是 500）', junkInspect.status === 400 && String(junkInspect.data?.message ?? '').length > 0, JSON.stringify(junkInspect.data ?? junkInspect.status));
+
+    const tampered = await inspect({}, { corruptFirstFile: true });
+    check('文件内容与清单哈希不符 → 预检直接判不可用',
+      tampered.r?.data?.ok === false && /清单对不上/.test(String(tampered.r.data?.problems)),
+      JSON.stringify(tampered.r?.data?.problems));
+
+    const extra = await inspect({}, { extraEntry: 'src/not-in-manifest.ts' });
+    check('清单里没有的文件也算内容不符（包不能多塞东西）',
+      extra.r?.data?.ok === false && /清单对不上/.test(String(extra.r.data?.problems)),
+      JSON.stringify(extra.r?.data?.problems));
+
+    // 同一个包在两种库上的正确结论相反，所以这里必须按现场分支断言（两种都测过：
+    // 有历史的绿色包实例走"放行 + 预告要跑"，没有历史的 db push 库走"拒绝 + 指向 db:baseline"）
+    const ghost = '20990101000000_e2e_ghost';
+    const withMigration = await inspect({ migrations: [...st.appliedMigrations, ghost] });
+    const migOk = st.hasMigrationHistory
+      ? withMigration.r?.data?.ok === true && withMigration.r.data.pendingMigrations.includes(ghost) &&
+          /执行 1 条数据库迁移/.test(String(withMigration.r.data?.warnings))
+      : withMigration.r?.data?.ok === false && withMigration.r.data.pendingMigrations.includes(ghost) &&
+          /db:baseline/.test(String(withMigration.r.data?.problems));
+    check(
+      st.hasMigrationHistory ? '包里有未登记的迁移 → 放行，但必须说清会跑它' : '库没有迁移历史 + 包里有迁移 → 拒绝并指向 db:baseline',
+      migOk,
+      JSON.stringify({ has: st.hasMigrationHistory, p: withMigration.r?.data?.problems, w: withMigration.r?.data?.warnings }),
+    );
+
+    const again = await call('/system/upgrade/inspect', 'POST', { uploadId: good.uploadId });
+    check('预检没有副作用：同一个 uploadId 再问一次结论一致（不是 404、也没留下 staging）',
+      again.status === 200 && again.data?.ok === true, JSON.stringify(again.data ?? again.status));
+
+    const goneId = await call('/system/upgrade/inspect', 'POST', { uploadId: 'upgrade-upload-1700000000000-0123456789abcdef.tar' });
+    check('形状对但文件不在 → 404 并说清要重传', goneId.status === 404 && /重新上传/.test(String(goneId.data?.message ?? '')), JSON.stringify(goneId.data));
+
+    const badShape = await call('/system/upgrade/inspect', 'POST', { uploadId: '../../data/wms.db' });
+    check('形状不对的 uploadId 被拒（不接受调用方拼出来的路径）', badShape.status === 400 && /uploadId/.test(String(badShape.data?.message ?? '')), JSON.stringify(badShape.data));
+
+    // 前缀与扩展名成对：拿备份的 uploadId 走升级、或反过来，都该在门口就被挡
+    const upForRestore = await uploadTar(mkTar(), 'e2e-pair.tar');
+    const cross1 = await call('/system/upgrade/inspect', 'POST', { uploadId: 'restore-upload-1700000000000-0123456789abcdef.db' });
+    check('升级预检不接受备份的 uploadId', cross1.status === 400 && /uploadId/.test(String(cross1.data?.message ?? '')), JSON.stringify(cross1.data));
+    const cross2 = await call('/system/backups/restore', 'POST', { password: '123456', phrase: '恢复数据', uploadId: upForRestore.data?.uploadId });
+    check('恢复不接受升级包的 uploadId（同一对绑定，反向也拦）',
+      cross2.status === 400 && /uploadId|不是备份/.test(String(cross2.data?.message ?? '')),
+      JSON.stringify(cross2.data));
+
+    const noBody = await call('/system/upgrade/inspect', 'POST', {});
+    check('预检缺少 uploadId 被拒', noBody.status === 400, JSON.stringify(noBody.data));
+
+    const audited = await call('/audit?action=UPGRADE_INSPECT&pageSize=5');
+    check('预检会记审计（谁在什么时候看过哪个包）', (audited.data?.items ?? []).length >= 1, String(audited.data?.total));
   }
 
   // ---------------------------------------------------------------- 安全备份失败（非「同一秒」）

@@ -22,6 +22,33 @@ const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
 const METHODS = ['get', 'post', 'put', 'delete'];
 const REG_SITE = new RegExp(`app\\.(${METHODS.join('|')})\\(\\s*'[^']+'`, 'g');
 
+/**
+ * 数"字面量注册点"，但**跳过注释**。
+ *
+ * 第一版直接对整份文件正则，结果这条"防误报"的检查自己产生了误报：
+ * 我在 `routes/system/upgrade.ts` 的文件头注释里写了一句举例 `app.get('/路径')`，
+ * 它就算成一个扫描器漏认的端点，而报话还指着"不许靠删文档行让它变绿" —— 绕不过去，
+ * 只能来改它。解释性注释里举代码的例子是常态（这个仓库尤其多），不算注册点才对。
+ */
+function regSites(text) {
+  let n = 0;
+  let inBlock = false;
+  for (const line of text.split('\n')) {
+    const t = line.trim();
+    if (inBlock) {
+      if (t.includes('*/')) inBlock = false;
+      continue;
+    }
+    if (t.startsWith('/*')) {
+      if (!t.includes('*/')) inBlock = true;
+      continue;
+    }
+    if (t.startsWith('//') || t.startsWith('*')) continue;
+    n += (line.match(REG_SITE) ?? []).length;
+  }
+  return n;
+}
+
 // routes 下的 .ts，**递归**。原来这里只有 readdirSync 一层 + 直接 readFileSync，
 // 于是任何人给路由建一个子目录（services/stock.ts 拆分就是这么做的），
 // 这条自检不是报红而是抛 EISDIR 崩掉 —— 门把自己关掉了。
@@ -103,7 +130,7 @@ function codeEndpoints() {
   const blind = [];
   for (const f of routeFiles()) {
     const mod = path.basename(f, '.ts');
-    const sites = [...read(f).matchAll(REG_SITE)].length;
+    const sites = regSites(read(f));
     if (!sites) continue;
     const found = perFileFound.get(mod) ?? 0;
     if (found < sites) blind.push(`${f}：${sites} 处字面量注册，扫描器只认到 ${found} 个`);

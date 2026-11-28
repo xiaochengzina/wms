@@ -59,8 +59,14 @@ export interface LiveInstall {
   platform: 'win32' | 'linux';
   nodeVersion: string;
   depsFingerprint: string;
-  /** 数据库里已登记的迁移名（升序）；库还没有迁移历史时是空数组 */
+  /** 数据库里已登记的迁移名（升序） */
   appliedMigrations: string[];
+  /**
+   * 库里到底有没有 `_prisma_migrations` 这张表。
+   * 早期用 `db push` 建的库没有 —— 这时"迁移列表为空"分不清是"这版不改结构"还是"根本没历史"，
+   * 而只有后者会出事，所以要单独问一句，不能靠 appliedMigrations 长度为 0 猜。
+   */
+  hasMigrationHistory: boolean;
 }
 
 /**
@@ -185,11 +191,20 @@ export function planUpgrade(manifest: UpgradeManifest, live: LiveInstall): Upgra
         '不影响本次升级，但请确认不是版本分叉',
     );
   }
-  if (!live.appliedMigrations.length && (manifest?.migrations?.length ?? 0) > 0) {
-    problems.push(
-      '这台机器的数据库没有迁移历史（早期用 db push 建库的老库），无法安全判断该执行哪些迁移。' +
-        '请先在开发机的仓库里对这份库跑一次 npm run db:baseline，或用整包按《安装说明》升级',
-    );
+  if (!live.hasMigrationHistory) {
+    // 没有历史 = 早期 db push 建的老库。分不清"这版不改结构"和"根本没历史"，所以两种都要说话：
+    // 包里有迁移时**必须拒绝**（当作已应用就一条都不跑，起来是 P2022 全线 500；
+    // 当作全没应用就会让 init 在已有表的库上重跑撞 table already exists），
+    // 包里没迁移时升得动，但要提醒他下一次带迁移的包会在这里被拦。
+    if ((manifest?.migrations?.length ?? 0) > 0) {
+      problems.push(
+        '这台机器的数据库没有迁移历史（早期用 db push 建库的老库），无法安全判断该执行哪些迁移。' +
+          '请先在开发机的仓库里对这份库跑一次 npm run db:baseline，或用整包按《安装说明》升级',
+      );
+    } else {
+      warnings.push('这台机器的数据库没有迁移历史（早期用 db push 建库）。本次包里没有新迁移，可以升；' +
+        '但下一次带迁移的包会先要求你跑 npm run db:baseline');
+    }
   }
 
   return {

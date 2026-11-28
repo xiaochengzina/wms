@@ -1,19 +1,14 @@
 import type { FastifyInstance } from 'fastify';
 import fs from 'node:fs';
 import { z } from 'zod';
-import { badRequest, forbidden, localEndpointAllowed, notFound, parse, payloadTooLarge, unauthorized } from '../lib/http.ts';
-import { currentUser, requireLogin, requirePermission, verifyPassword } from '../lib/auth.ts';
+import { badRequest, forbidden, localEndpointAllowed, notFound, parse, unauthorized } from '../lib/http.ts';
+import { currentUser, requirePermission, verifyPassword } from '../lib/auth.ts';
 import { prisma } from '../db.ts';
 import { writeAudit } from '../lib/audit.ts';
-import {
-  MAX_UPLOAD_BYTES,
-  applyRestoreAndRestart,
-  newUploadTarget,
-  prepareRestore,
-  RESTORE_PHRASE,
-  sweepUploads,
-  writeUploadMeta,
-} from '../services/restore.ts';
+import { makeUploadGate, makeUploadHandler, makeUploadParser } from '../lib/upload.ts';
+import { MAX_UPGRADE_BYTES } from '../services/upgrade.ts';
+import { upgradeInspectHandler, upgradeStateHandler } from './system/upgrade.ts';
+import { MAX_UPLOAD_BYTES, applyRestoreAndRestart, prepareRestore, RESTORE_PHRASE } from '../services/restore.ts';
 import {
   BACKUP_DIR,
   createBackup,
@@ -30,119 +25,26 @@ import { APP_VERSION } from '../version.ts';
 /**
  * 系统设置：自动备份 + 开机自启 + 体检报告。
  * 都是运维动作，权限收紧到 setting:write（管理员/主管）。
+ * （升级那一族的 handler 在 `routes/system/upgrade.ts`，上传通道与它共用、实现在 `lib/upload.ts`。）
  */
 const STARTED_AT = Date.now();
 
-/**
- * 原始文件名走 header，而 header 值是字节串 —— 中文文件名必须由前端先
- * `encodeURIComponent`，这里再解回来；解不动就当没给（后面会因为不是 .db 被拒）。
- */
-function decodeFileName(value: string | string[] | undefined): string {
-  const rawValue = Array.isArray(value) ? value[0] : value;
-  if (!rawValue) return '';
-  try {
-    return decodeURIComponent(rawValue).slice(0, 120);
-  } catch {
-    return String(rawValue).slice(0, 120);
-  }
-}
-
 export default async function systemRoutes(app: FastifyInstance) {
+  // ---------------------------------------------------------------- 上传通道
+  // 三道闸（ADMIN + 扩展名 + 体积）与流式落盘的实现都在 `lib/upload.ts`，
+  // 和升级包那条路共用一份 —— 两份各写各的时候，"按 Content-Length 先拒"只在其中一条补齐过。
+
+  app.addContentTypeParser('application/octet-stream', makeUploadParser('restore', MAX_UPLOAD_BYTES, '备份'));
+
   // ---------------------------------------------------------------- 恢复
-
-  /**
-   * 上传一份备份文件到临时区，返回 `uploadId`（真正的恢复由 /backups/restore 完成）。
-   *
-   * 为什么单独一步、为什么不塞进 JSON：恢复的四道闸要求逐字输入中文口令，
-   * 而口令不能放 URL（访问日志会把整条 url 记下来），也不适合放 header
-   * （header 值必须是字节串，中文还得自己编码）。所以把"传大文件"和"下口令"
-   * 拆成两次调用，各自的形状都干净。
-   *
-   * 解析器**故意不传 parseAs**：那样 Fastify 会把原始 stream 直接交给这里，
-   * 跳过 rawBody 与 bodyLimit —— 内存占用与文件多大无关，代价是上限必须自己数着管。
-   */
-  app.addContentTypeParser('application/octet-stream', (req, raw, done) => {
-    // 扩展名与角色都由上面的 preParsing 管，这里不再重复判一遍：
-    // 两层同样的检查意味着内层那句提示永远说不出口（上一轮就是这么把诚实提示做成死代码的）
-    const name = decodeFileName(req.headers['x-file-name']);
-    const { file, uploadId } = newUploadTarget();
-    const ws = fs.createWriteStream(file);
-    let received = 0;
-    let settled = false;
-    const fail = (err: unknown) => {
-      if (settled) return;
-      settled = true;
-      ws.destroy();
-      fs.rmSync(file, { force: true });
-      done(err instanceof Error ? err : new Error(String(err)), undefined);
-    };
-    const succeed = () => {
-      if (settled) return;
-      settled = true;
-      writeUploadMeta(file, { name, size: received });
-      done(null, { uploadId, name, size: received });
-    };
-
-    raw.on('data', (chunk: Buffer) => {
-      received += chunk.length;
-      // 超限立刻断流：继续收下去只会把磁盘写满，而且对方已经不可能拿到成功的响应
-      // 兜底：分块传输没有 Content-Length 时只能边收边数。此时客户端还在写，
-      // 响应能不能送达不看运气——所以带 Content-Length 的正常路径在上面就拒了。
-      if (received > MAX_UPLOAD_BYTES) {
-        raw.destroy();
-        fail(payloadTooLarge(`上传的备份超过 ${(MAX_UPLOAD_BYTES / 1048576).toFixed(0)}MB 上限，已丢弃`));
-      }
-    });
-    raw.on('error', fail);
-    ws.on('error', fail);
-    ws.on('finish', succeed);
-    raw.pipe(ws);
-  });
 
   app.post(
     '/backups/upload',
     {
       preHandler: requirePermission('setting:write'),
-      /**
-       * 角色与扩展名必须在**落盘之前**查。
-       *
-       * `preHandler` 跑在 body 解析之后，而解析器就是"边收边写盘"——把 ADMIN 判断放在
-       * preHandler 里，主管（有 setting:write 但没恢复权）照样能把文件写进 data/，
-       * 只是最后恢复不了。那等于给一个低权限账号开了往服务器落文件的口子。
-       * `preParsing` 在解析之前跑，才是这道闸该待的位置。
-       */
-      preParsing: async (req) => {
-        // 会话解析本来在 preHandler（requirePermission）里，而那时 body 已经在落盘了。
-        // 所以这里显式走一遍同一个 requireLogin —— 用它而不是自己查 session，
-        // 免得复制出一套语义略不同的判断（过期、停用、清 session 那些细节都在里面）。
-        await requireLogin(req);
-        if (req.user?.role !== 'ADMIN') throw forbidden('上传备份只能由管理员账号执行');
-        const name = decodeFileName(req.headers['x-file-name']);
-        if (!/\.db$/i.test(name)) throw badRequest('只能上传 .db 备份文件');
-        // 先按声明的长度拒掉。只靠"边收边数、超了就断流"是不够的：客户端还在往上写
-        // 的时候把连接掐了，浏览器读不到响应，用户看到的又是一句 Failed to fetch
-        // —— 那正是这条改动要修的症状。浏览器发 File body 一定会带 Content-Length。
-        const declared = Number(req.headers['content-length']);
-        if (Number.isFinite(declared) && declared > MAX_UPLOAD_BYTES) {
-          throw payloadTooLarge(
-            `要上传的备份有 ${(declared / 1048576).toFixed(0)}MB，超过 ${(MAX_UPLOAD_BYTES / 1048576).toFixed(0)}MB 上限，请求未处理`,
-          );
-        }
-      },
+      preParsing: makeUploadGate(/\.db$/i, '.db', MAX_UPLOAD_BYTES, '备份'),
     },
-    async (req, reply) => {
-      sweepUploads();
-      const body = req.body as { uploadId?: string; name?: string; size?: number } | undefined;
-      if (!body?.uploadId) throw badRequest('上传内容为空，请确认以 application/octet-stream 发送文件本体');
-      await writeAudit(req, {
-        action: 'BACKUP_UPLOAD',
-        targetType: 'Backup',
-        targetId: body.uploadId,
-        detail: { name: body.name, size: body.size },
-      });
-      reply.header('Content-Type', 'application/json');
-      return { ok: true, uploadId: body.uploadId, name: body.name, size: body.size };
-    },
+    makeUploadHandler({ action: 'BACKUP_UPLOAD', targetType: 'Backup' }),
   );
 
   /**
@@ -209,6 +111,28 @@ export default async function systemRoutes(app: FastifyInstance) {
       });
     }, 900);
   });
+
+  // ---------------------------------------------------------------- 升级
+  // 判断口径在 `src/shared/upgrade.ts`（纯函数），IO 在 `services/upgrade*.ts`，
+  // handler 在 `routes/system/upgrade.ts` —— 这里只留注册，理由见那个文件的头。
+
+  app.addContentTypeParser('application/x-tar', makeUploadParser('upgrade', MAX_UPGRADE_BYTES, '升级包'));
+
+  /** 上传薄升级包（`.tar`）到临时区，返回 `uploadId`；三道闸与备份上传共用一份实现 */
+  app.post(
+    '/upgrade/upload',
+    {
+      preHandler: requirePermission('setting:write'),
+      preParsing: makeUploadGate(/\.tar$/i, '.tar', MAX_UPGRADE_BYTES, '升级包'),
+    },
+    makeUploadHandler({ action: 'UPGRADE_UPLOAD', targetType: 'System' }),
+  );
+
+  /** 这台机器现在的样子（版本 / 平台 / Node / 依赖指纹 / 迁移历史） */
+  app.get('/upgrade/state', { preHandler: requirePermission('setting:write') }, upgradeStateHandler);
+
+  /** 只读预检：会升到哪版、跑几条迁移、哪里不对劲 —— 什么都不改，所以不要口令 */
+  app.post('/upgrade/inspect', { preHandler: requirePermission('setting:write') }, upgradeInspectHandler);
 
   // ---------------------------------------------------------------- 备份
 

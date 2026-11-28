@@ -186,6 +186,7 @@ const liveWin = {
   nodeVersion: 'v24.22.1',
   depsFingerprint: 'a'.repeat(64),
   appliedMigrations: ['20261126000000_init', '20261128120000_spec_key_not_null'],
+  hasMigrationHistory: true,
 };
 const manifestOf = (over = {}) => ({
   kind: UP.UPGRADE_KIND,
@@ -266,12 +267,20 @@ test('planUpgrade：Node 低于下限时，Windows 那条要说"用带 runtime �
 });
 
 test('planUpgrade：老库没有迁移历史时既不能"当作全部已应用"，也不能"当作全没应用"', () => {
-  // db push 建出来的老库就是这个样子：_prisma_migrations 是空的。
+  // db push 建出来的老库就是这个样子：_prisma_migrations 这张表都不在。
   // 按"待执行 = 包里全部"，init 会在已有表的库上重跑并炸；按"已应用"，新迁移一条都不跑，
   // 起来就是 P2022 全线 500。两条都不许发生，所以直接拒绝升级并说出补救命令。
-  const p = UP.planUpgrade(manifestOf(), { ...liveWin, appliedMigrations: [] });
+  const p = UP.planUpgrade(manifestOf(), { ...liveWin, hasMigrationHistory: false });
   assert.equal(p.ok, false);
   assert.match(p.problems.join(' '), /db:baseline/);
+  assert.deepEqual(p.pendingMigrations, ['20261201000000_new_thing'], '拒绝归拒绝，摘要里还是要把会跑哪些列出来');
+});
+
+test('planUpgrade：没有迁移历史但这次不改结构 → 放行并预告下一次', () => {
+  // 只看 appliedMigrations 是否为空分不出这两种情况，所以判据必须是"表在不在"
+  const p = UP.planUpgrade(manifestOf({ migrations: [] }), { ...liveWin, hasMigrationHistory: false, appliedMigrations: [] });
+  assert.equal(p.ok, true, p.problems.join('；'));
+  assert.match(p.warnings.join(' '), /下一次带迁移的包/);
 });
 
 test('planUpgrade：库里有包里没有的迁移 → 不拦事但必须出声', () => {

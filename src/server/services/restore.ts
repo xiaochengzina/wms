@@ -50,8 +50,16 @@ export const MAX_UPLOAD_BYTES = (() => {
   return Math.floor(n);
 })();
 
+/**
+ * 落盘上传的两种东西：**备份**（.db）与**升级包**（.tar）。
+ * 共用一条流式落盘的路，但前缀和扩展名各管各的：`upgrade-upload-*.tar` 永远不该被
+ * 恢复流程当候选库读，反过来也一样，所以 id 的形状里就把这一对绑死（见 resolveUpload）。
+ */
+export type UploadKind = 'restore' | 'upgrade';
+const UPLOAD_EXT: Record<UploadKind, string> = { restore: 'db', upgrade: 'tar' };
+
 /** 上传落地的临时文件名：`uploadId` 必须整体匹配这个形状，不接受任何调用方拼出来的路径 */
-const UPLOAD_ID = /^restore-upload-\d{13,}-[0-9a-f]{16}\.db$/;
+const UPLOAD_ID = /^(restore|upgrade)-upload-\d{13,}-[0-9a-f]{16}\.(db|tar)$/;
 
 /** 没人来取的上传临时文件留多久（上传完又关掉页面、或中途失败） */
 const UPLOAD_TTL_MS = 30 * 60 * 1000;
@@ -68,16 +76,16 @@ function dataDir(): string {
 }
 
 /** 新生成一个上传临时文件路径（调用方拿到 uploadId，正式名由服务端决定） */
-export function newUploadTarget(): { file: string; uploadId: string } {
-  const uploadId = `restore-upload-${Date.now()}-${crypto.randomBytes(8).toString('hex')}.db`;
+export function newUploadTarget(kind: UploadKind): { file: string; uploadId: string } {
+  const uploadId = `${kind}-upload-${Date.now()}-${crypto.randomBytes(8).toString('hex')}.${UPLOAD_EXT[kind]}`;
   return { file: path.join(dataDir(), uploadId), uploadId };
 }
 
 /**
  * 清掉过期没人取的上传临时文件。
  *
- * 只认 `restore-upload-*` 这个前缀，绝不碰 `restore-candidate-*`（那是正在换的正式库副本）
- * 和正式库本身。
+ * 只认 `restore-upload-*` / `upgrade-upload-*` 这两个前缀，绝不碰 `restore-candidate-*`
+ * （那是正在换的正式库副本）和正式库本身。
  */
 export function sweepUploads(): number {
   let removed = 0;
@@ -85,7 +93,7 @@ export function sweepUploads(): number {
     const dir = dataDir();
     const cutoff = Date.now() - UPLOAD_TTL_MS;
     for (const f of fs.readdirSync(dir)) {
-      if (!f.startsWith('restore-upload-')) continue;
+      if (!f.startsWith('restore-upload-') && !f.startsWith('upgrade-upload-')) continue;
       const p = path.join(dir, f);
       try {
         if (fs.statSync(p).mtimeMs < cutoff) {
@@ -104,11 +112,14 @@ export function sweepUploads(): number {
 }
 
 /** 把 uploadId 解析成磁盘上的路径；形状不对一律拒绝 */
-export function resolveUpload(uploadId: string): { file: string; size: number } {
-  if (!UPLOAD_ID.test(uploadId)) throw badRequest('uploadId 不合法（不是本服务生成的上传临时文件）');
+export function resolveUpload(uploadId: string, kind: UploadKind, label = '备份'): { file: string; size: number } {
+  const m = UPLOAD_ID.exec(uploadId ?? '');
+  if (!m) throw badRequest('uploadId 不合法（不是本服务生成的上传临时文件）');
+  // 前缀与扩展名必须成对：拿着 upgrade-* 去恢复、或拿着 restore-* 去升级，都该在门口就挡住
+  if (m[1] !== kind || m[2] !== UPLOAD_EXT[kind]) throw badRequest(`uploadId 不是${label}的上传文件`);
   const file = path.join(dataDir(), uploadId);
   if (!file.startsWith(dataDir())) throw badRequest('uploadId 不合法');
-  if (!fs.existsSync(file)) throw notFound('上传的备份已经不在了（超时被清理或服务重启过），请重新上传');
+  if (!fs.existsSync(file)) throw notFound(`上传的${label}已经不在了（超时被清理或服务重启过），请重新上传`);
   return { file, size: fs.statSync(file).size };
 }
 
@@ -190,7 +201,7 @@ export async function prepareRestore(req: RestoreRequest) {
     source = resolveBackupFile(found.name); // 内部会拦住路径穿越
     sourceLabel = `备份文件 ${found.name}（${found.mtime}，${(found.size / 1024).toFixed(0)} KB）`;
   } else {
-    const found = resolveUpload(String(req.uploadId));
+    const found = resolveUpload(String(req.uploadId), 'restore');
     if (found.size === 0) throw badRequest('上传的文件是空的');
     source = found.file;
     const meta = readUploadMeta(source);
