@@ -233,7 +233,7 @@ const SIZE_SOFT = 400;
 // 给 web 开 noUncheckedIndexedAccess 时把 `Record<string, …>` 的状态字典换成具名键 + 取值助手）。
 const SIZE_BASELINE = {
   'src/server/services/stock.ts': 1051,
-  'web/src/pages/Inbound.tsx': 868,
+  'web/src/pages/Inbound.tsx': 576,
   'src/server/routes/stock.ts': 807,
   'web/src/pages/Screen.tsx': 805,
   'web/src/pages/Settings.tsx': 799,

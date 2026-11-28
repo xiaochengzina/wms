@@ -7,30 +7,36 @@
  */
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import {
-  Alert, App as AntApp, Button, Card, Col, DatePicker, Empty, Flex, Form, Input, InputNumber, Modal, Row, Select, Table, Tag, Tooltip, Typography, theme,
+  Alert, App as AntApp, Button, Card, Col, DatePicker, Flex, Form, Input, InputNumber, Row, Tag, Tooltip, Typography, theme,
 } from 'antd';
-import { CameraOutlined, CheckCircleFilled, PrinterOutlined, ReloadOutlined, RollbackOutlined, ScanOutlined } from '@ant-design/icons';
+import { CameraOutlined, RollbackOutlined, ScanOutlined } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import dayjs from 'dayjs';
-import { api, fmtDate } from '../api';
+import { api } from '../api';
 import { parsePastedRow, type PastedRow } from '@shared/pastedRow';
-import { INBOUND_TYPES } from '@shared/constants';
-import { specLine } from '@shared/spec';
-import { heatColor, heatRange, parseSn } from '../utils';
-import SerialLabel, { type LabelData } from '../components/SerialLabel';
+import { parseSn } from '../utils';
+import type { LabelData } from '../components/SerialLabel';
 import { useLabelPrint } from '../labelPrint';
 import CameraScanner from '../components/CameraScanner';
 import { LABEL } from '../label';
 import { useAuth } from '../auth';
 import { refreshStockViews } from '../refresh';
 import PageContainer from '../ui/PageContainer';
+import {
+  ColumnHintCard,
+  DraftsCard,
+  LocationPickerCard,
+  ParseResultCard,
+  SuccessCard,
+} from './inbound/InboundPanels';
+import { ReturnModal } from './inbound/ReturnModal';
 import { useIsMobile } from '../hooks/useIsMobile';
-import { EmptyCell, LoadError, Money, SerialStatusTag, SnText, OptionsLimitHint } from '../ui/Bits';
+import { SerialStatusTag, OptionsLimitHint } from '../ui/Bits';
 import type { Options, Order, Paged, ScreenData } from '../types';
 import { stockKey } from '../queryKeys';
 
 /** POST /inbound/quick 的返回（costYuan / inboundAt / handler 为前端补齐，仅用于打标签） */
-interface QuickResult {
+export interface QuickResult {
   orderId?: string;
   orderNo: string;
   sn: string;
@@ -123,7 +129,6 @@ export default function Inbound() {
   );
   const selectedLocation = locations.find((l) => l.id === locationId);
   /** 色阶按当前仓库可见的库位归一，切仓库时以这一屏的疏密为准 */
-  const heatAll = useMemo(() => heatRange(locations.map((l) => l.qty)), [locations]);
   const isMobile = useIsMobile();
 
   // 手输 / 扫码的 SN 实时查重（≥4 位才查，避免每个按键打一次接口）
@@ -276,11 +281,6 @@ export default function Inbound() {
   // 维修返库要求状态是维修中 —— 没有这个入口时，这台机器在界面上收不回来，只能改数据库。
   const [retForm] = Form.useForm();
   const [returnOpen, setReturnOpen] = useState(false);
-  const retWarehouseId = Form.useWatch('warehouseId', retForm);
-  const retLocations = useMemo(
-    () => (screen.data?.locations ?? []).filter((l) => l.warehouseId === retWarehouseId),
-    [screen.data?.locations, retWarehouseId],
-  );
 
   const returnInbound = useMutation({
     mutationFn: (v: any) =>
@@ -319,56 +319,11 @@ export default function Inbound() {
       />
 
       {result && (
-        <Card
-          className="wms-card"
-          style={{ border: `1px solid ${token.colorSuccessBorder}`, background: token.colorSuccessBg, marginBottom: 16 }}
-          styles={{ body: { padding: 20 } }}
-        >
-          <Row gutter={[16, 16]} align="middle">
-            <Col xs={24} lg={16}>
-              <Flex align="flex-start" gap={14}>
-                <CheckCircleFilled style={{ color: token.colorSuccess, fontSize: 30, marginTop: 2 }} />
-                <Flex vertical gap={6} style={{ flex: 1, minWidth: 0 }}>
-                  <Typography.Text strong style={{ fontSize: 15 }}>
-                    已入库 · 单据 <span className="wms-num">{result.orderNo}</span>
-                    {result.createdProduct && (
-                      <Tag color="blue" style={{ marginLeft: 8 }}>
-                        新建了型号
-                      </Tag>
-                    )}
-                  </Typography.Text>
-                  <div>
-                    <Typography.Text>请放到库位</Typography.Text>
-                    <span
-                      className="wms-num"
-                      style={{ fontSize: 26, fontWeight: 800, color: token.colorPrimary, margin: '0 8px', verticalAlign: -2 }}
-                    >
-                      {result.location.code}
-                    </span>
-                    <Typography.Text type="secondary">（{result.location.name}）</Typography.Text>
-                  </div>
-                  <Typography.Text type="secondary">
-                    {result.model} · <SnText value={result.sn} />
-                  </Typography.Text>
-                  <Flex gap={12} align="center" wrap style={{ marginTop: 6 }}>
-                    <Button icon={<PrinterOutlined />} onClick={() => labelData && printLabels([labelData])}>
-                      重新打印标签
-                    </Button>
-                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                      标签纸 {LABEL.widthMm}×{LABEL.heightMm}mm 热敏（打印时纸张选 {LABEL.widthMm}×{LABEL.heightMm}
-                      mm，方向会自动横向；显示纵向说明纸张还没选对）
-                    </Typography.Text>
-                  </Flex>
-                </Flex>
-              </Flex>
-            </Col>
-            <Col xs={24} lg={8}>
-              <Flex justify="center">
-                <SerialLabel data={labelData!} />
-              </Flex>
-            </Col>
-          </Row>
-        </Card>
+        <SuccessCard
+          result={result}
+          labelData={labelData}
+          onPrint={() => labelData && printLabels([labelData])}
+        />
       )}
 
       <Row gutter={[16, 16]}>
@@ -505,98 +460,22 @@ export default function Inbound() {
             </Form>
           </Card>
 
-          <Card
-            className="wms-card"
-            title="③ 选择库位"
-            extra={
-              <Flex gap={10} align="center" wrap>
-                <Select
-                  size="small"
-                  style={{ minWidth: 140 }}
-                  value={activeWarehouseId}
-                  onChange={(v) => {
-                    setWarehouseId(v);
-                    setLocationId(undefined);
-                  }}
-                  placeholder="选择仓库"
-                  options={(options.data?.warehouses ?? []).map((w) => ({ value: w.id, label: `${w.name}（${w.code}）` }))}
-                />
-                {selectedLocation ? (
-                  <Typography.Text>
-                    已选{' '}
-                    <b className="wms-num" style={{ color: token.colorPrimary, fontSize: 16 }}>
-                      {selectedLocation.code}
-                    </b>
-                  </Typography.Text>
-                ) : (
-                  <Typography.Text type="warning">尚未选择</Typography.Text>
-                )}
-              </Flex>
-            }
-          >
-            {screen.isError ? (
-              // 取数失败绝不能退化成"该仓库还没有库位"：那是让操作员以为库位被删了，
-              // 而真相只是一次网络抖动。二者必须长得不一样。
-              <Alert
-                type="error"
-                showIcon
-                title="库位列表没取到"
-                description={
-                  <Flex vertical gap={6}>
-                    <Typography.Text style={{ fontSize: 12 }}>
-                      {(screen.error as Error)?.message ?? '网络或服务异常'} —— 下面不是"没有库位"，是没拿到数据，重试即可。
-                    </Typography.Text>
-                    <Button size="small" loading={screen.isFetching} onClick={() => screen.refetch()}>
-                      重试
-                    </Button>
-                  </Flex>
-                }
-              />
-            ) : locations.length === 0 ? (
-              <Empty description="该仓库还没有库位，请先到「系统维护 → 仓库/库位」添加" />
-            ) : (
-              <Flex wrap gap={8}>
-                {locations.map((l) => {
-                  const st = heatColor(l.qty, heatAll);
-                  const active = l.id === locationId;
-                  return (
-                    <div
-                      key={l.id}
-                      role="button"
-                      tabIndex={0}
-                      aria-label={`库位 ${l.code} ${l.name}，${l.qty} 台`}
-                      onClick={() => setLocationId(l.id)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          setLocationId(l.id);
-                        }
-                      }}
-                      style={{
-                        background: st.bg,
-                        color: st.text,
-                        border: `1px solid ${active ? token.colorPrimary : st.border}`,
-                        borderRadius: 10,
-                        padding: '8px 12px',
-                        minWidth: 96,
-                        cursor: 'pointer',
-                        outline: active ? `2px solid ${token.colorPrimary}` : 'none',
-                        outlineOffset: 1,
-                      }}
-                    >
-                      <div className="wms-num" style={{ fontSize: 12 }}>
-                        {l.code}
-                      </div>
-                      <div className="wms-num" style={{ fontSize: 18, fontWeight: 700, lineHeight: 1.2 }}>
-                        {l.qty}
-                        <span style={{ fontSize: 11, fontWeight: 400, marginLeft: 2 }}>台</span>
-                      </div>
-                    </div>
-                  );
-                })}
-              </Flex>
-            )}
-          </Card>
+          <LocationPickerCard
+            locations={locations}
+            locationId={locationId}
+            selectedLocation={selectedLocation}
+            warehouses={(options.data?.warehouses ?? []).map((w) => ({ id: w.id, code: w.code, name: w.name }))}
+            warehouseId={activeWarehouseId}
+            screenIsError={screen.isError}
+            screenError={screen.error}
+            screenRetrying={screen.isFetching}
+            onSelect={setLocationId}
+            onWarehouseChange={(v) => {
+              setWarehouseId(v);
+              setLocationId(undefined);
+            }}
+            onRetry={() => screen.refetch()}
+          />
 
           <Flex vertical gap={6} style={{ marginTop: 16 }}>
             <Button
@@ -620,14 +499,7 @@ export default function Inbound() {
         <Col xs={24} lg={8}>
           {/* 左列比这张说明卡高得多，跟随滚动才不会让右下一路空到底 */}
           <Card className="wms-card" title="这行数据按这个顺序读取" style={isMobile ? undefined : { position: 'sticky', top: 16 }}>
-            <Flex vertical gap={6}>
-              {COLUMN_HINT.map(([n, label]) => (
-                <Flex key={n} justify="space-between" style={{ fontSize: 13 }}>
-                  <Typography.Text type="secondary">第 {n} 列</Typography.Text>
-                  <span>{label}</span>
-                </Flex>
-              ))}
-            </Flex>
+            <ColumnHintCard hint={COLUMN_HINT} />
             <Typography.Paragraph
               type="secondary"
               style={{ fontSize: 12, marginTop: 14, marginBottom: 0, lineHeight: 1.7 }}
@@ -638,39 +510,7 @@ export default function Inbound() {
 
           {parsed && rawText.trim() && (
             <Card className="wms-card" title="Excel 行解析结果">
-              <Flex vertical gap={6} style={{ fontSize: 13 }}>
-                <Flex justify="space-between" gap={12}>
-                  <Typography.Text type="secondary">入库日期</Typography.Text>
-                  <span className="wms-num">{parsed.date ? fmtDate(parsed.date) : <EmptyCell />}</span>
-                </Flex>
-                <Flex justify="space-between" gap={12}>
-                  <Typography.Text type="secondary">型号</Typography.Text>
-                  <Typography.Text ellipsis style={{ maxWidth: '60%' }}>
-                    {parsed.model || <EmptyCell />}
-                  </Typography.Text>
-                </Flex>
-                <Flex justify="space-between" gap={12}>
-                  <Typography.Text type="secondary">配置</Typography.Text>
-                  {/* 标签写的是「配置」，拼法就必须走 specLine()：手拼
-                      [cpu, gpu, ram, disk].filter(Boolean).join(' / ') 会把留空的显卡段整个省掉，
-                      而显卡留空在业务上是"核显"这个**明确事实**，不是"没填"。
-                      同一行数据在②卡里显示"i7 / 16G/512G"、在这里显示"i7-1365U · 核显 · 16G/512G"，
-                      人才敢确认。DESIGN.md 第 11 条 / AGENTS.md 第三节也是这么规定的。 */}
-                  <span>{specLine(parsed) || <EmptyCell />}</span>
-                </Flex>
-                <Flex justify="space-between" gap={12}>
-                  <Typography.Text type="secondary">入库价</Typography.Text>
-                  <span className="wms-num">{parsed.costYuan != null ? `¥${parsed.costYuan.toLocaleString('zh-CN')}` : <EmptyCell />}</span>
-                </Flex>
-                <Flex justify="space-between" gap={12}>
-                  <Typography.Text type="secondary">序列号</Typography.Text>
-                  <SnText value={parsed.sn} />
-                </Flex>
-                <Flex justify="space-between" gap={12}>
-                  <Typography.Text type="secondary">入库人</Typography.Text>
-                  <span>{parsed.handler || <EmptyCell />}</span>
-                </Flex>
-              </Flex>
+              <ParseResultCard parsed={parsed} />
             </Card>
           )}
 
@@ -678,175 +518,43 @@ export default function Inbound() {
               于是查询失败 = 卡片根本不渲染，里面那段"草稿列表没取到 + 重试"永远是死代码，
               用户看到的只是"一张待确认的单都没有"。 */}
           {(drafts.isError || draftRows.length > 0) && (
-            <Card
-              className="wms-card"
-              title={
-                <span>
-                  待确认入库单
-                  <Typography.Text type="secondary" style={{ fontSize: 13, marginLeft: 10, fontWeight: 400 }}>
-                    共 <b className="wms-num">{drafts.data?.total ?? draftRows.length}</b> 张草稿
-                  </Typography.Text>
-                </span>
-              }
-              extra={
-                <Tooltip title="刷新">
-                  <Button size="small" type="text" aria-label="刷新草稿列表" icon={<ReloadOutlined />} loading={drafts.isFetching} onClick={() => drafts.refetch()} />
-                </Tooltip>
-              }
-              styles={{ body: { padding: 0 } }}
-            >
-              <Table<Order>
-                rowKey="id"
-                size="small"
-                loading={drafts.isLoading}
-                dataSource={draftRows}
-                locale={{
-                  emptyText: drafts.isError ? (
-                    <Empty
-                      image={Empty.PRESENTED_IMAGE_SIMPLE}
-                      description={
-                        <Flex vertical align="center" gap={6}>
-                          <Typography.Text type="danger">
-                            草稿列表没取到：{(drafts.error as Error)?.message ?? '网络或服务异常'}
-                          </Typography.Text>
-                          <Button size="small" onClick={() => drafts.refetch()}>重试</Button>
-                        </Flex>
-                      }
-                    />
-                  ) : (
-                    <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有待确认的草稿入库单" />
-                  ),
-                }}
-                pagination={false}
-                scroll={{ x: 620 }}
-                columns={[
-                  { title: '单号', width: 120, render: (_, o) => <span className="wms-num">{o.orderNo}</span> },
-                  { title: '类型', width: 100, render: (_, o) => INBOUND_TYPES[o.type]?.label ?? o.type },
-                  { title: '业务日期', width: 100, render: (_, o) => <span className="wms-num">{fmtDate(o.bizDate)}</span> },
-                  { title: '数量', width: 70, align: 'right', render: (_, o) => <span className="wms-num">{o.totalQty}</span> },
-                  { title: '金额', width: 110, align: 'right', render: (_, o) => <Money cents={o.totalAmountCents} /> },
-                  { title: '仓库', width: 110, render: (_, o) => o.warehouse?.name ?? <EmptyCell /> },
-                  {
-                    title: '操作',
-                    width: 130,
-                    fixed: 'right',
-                    render: (_, o) =>
-                      canWrite ? (
-                        <Flex gap={8}>
-                          <Typography.Link
-                            onClick={() => confirmDraft.mutate(o.id)}
-                            style={{ opacity: confirmDraft.isPending && confirmDraft.variables === o.id ? 0.5 : 1 }}
-                          >
-                            确认入库
-                          </Typography.Link>
-                          <Typography.Link type="danger" onClick={() => askCancelDraft(o)}>
-                            作废
-                          </Typography.Link>
-                        </Flex>
-                      ) : (
-                        <EmptyCell />
-                      ),
-                  },
-                ]}
-              />
-            </Card>
+            <DraftsCard
+              rows={draftRows}
+              total={drafts.data?.total ?? draftRows.length}
+              loading={drafts.isLoading}
+              fetching={drafts.isFetching}
+              isError={drafts.isError}
+              error={drafts.error}
+              canWrite={canWrite}
+              confirmingId={confirmDraft.variables}
+              confirmPending={confirmDraft.isPending}
+              onRefresh={() => drafts.refetch()}
+              onRetry={() => drafts.refetch()}
+              onConfirm={(id) => confirmDraft.mutate(id)}
+              onCancelDraft={askCancelDraft}
+            />
           )}
         </Col>
       </Row>
 
-      <Modal
-        title="客户退货入库"
+      <ReturnModal
+        form={retForm}
         open={returnOpen}
-        onCancel={() => setReturnOpen(false)}
-        onOk={() => retForm.submit()}
-        okText="确认退货入库"
-        confirmLoading={returnInbound.isPending}
-        destroyOnHidden
-        width={520}
-      >
-        <Alert
-          type="info"
-          showIcon
-          style={{ margin: '12px 0 16px' }}
-          title="只收「已售出」的机器"
-          description={
-            <>
-              扫码枪扫一下、点输入框右侧的相机，或手填序列号即可。借出的机器请在「待还清单」归还，送修的请在「待还清单」返库。
-              <br />
-              <b>如果这台机器的配置已经变了（换过内存、硬盘、显卡等），不要走这里</b>
-              —— 退货入库沿用机器原来挂的型号，改了配置也不会新建型号，请改走「收货入库」按新配置入。
-              <br />
-              经手人和备注留空时，自动沿用这台机器当初的值；要改成别的，直接填上即可。
-            </>
-          }
-        />
-        <Form
-          form={retForm}
-          layout="vertical"
-          onFinish={(v) => returnInbound.mutate(v)}
-          initialValues={{ warehouseId: activeWarehouseId }}
-        >
-          <Form.Item name="sn" label="序列号" rules={[{ required: true, message: '请扫描或输入序列号' }]}>
-            <Input
-              // 同主表单那条：带 suffix 后 wrapper 会被按钮撑高，锁回 controlHeight
-              style={{ ...MONO, height: token.controlHeight }}
-              placeholder="扫码枪扫一下，或手工输入，也可相机扫码"
-              autoFocus
-              allowClear
-              suffix={
-                <Tooltip title="相机扫码">
-                  <Button
-                    type="text"
-                    size="small"
-                    aria-label="相机扫码（退货入库）"
-                    icon={<CameraOutlined />}
-                    style={{ width: 28, height: 28, padding: 0 }}
-                    onClick={() => {
-                      setScanTarget('return');
-                      setScanOpen(true);
-                    }}
-                  />
-                </Tooltip>
-              }
-            />
-          </Form.Item>
-          <Form.Item name="warehouseId" label="退回哪个仓库" rules={[{ required: true, message: '请选择仓库' }]}>
-            <Select
-              placeholder="选择仓库"
-              onChange={() => retForm.setFieldValue('locationId', undefined)}
-              options={(options.data?.warehouses ?? []).map((w) => ({ value: w.id, label: `${w.name}（${w.code}）` }))}
-            />
-          </Form.Item>
-          <Form.Item name="locationId" label="放到哪个库位（可选）">
-            <Select
-              allowClear
-              showSearch
-              optionFilterProp="label"
-              placeholder={retWarehouseId ? '选择库位' : '先选仓库'}
-              options={retLocations.map((l) => ({ value: l.id, label: `${l.code} ${l.name}` }))}
-              // 同③卡：大屏数据没取到时不能说"没有库位"
-              notFoundContent={
-                screen.isError ? (
-                  <LoadError error={screen.error} onRetry={() => screen.refetch()} retrying={screen.isFetching} what="库位" />
-                ) : retWarehouseId ? (
-                  <Typography.Text type="secondary" style={{ fontSize: 12, display: 'block', textAlign: 'center' }}>
-                    该仓库还没有库位
-                  </Typography.Text>
-                ) : undefined
-              }
-            />
-          </Form.Item>
-          <Form.Item name="priceYuan" label="退回价格（元，可选）">
-            <InputNumber style={{ width: '100%' }} min={0} precision={2} placeholder="留空沿用这台机器当初的入库成本" />
-          </Form.Item>
-          <Form.Item name="handler" label="经手人">
-            <Input maxLength={60} placeholder="谁收的这台机器" />
-          </Form.Item>
-          <Form.Item name="remark" label="备注">
-            <Input maxLength={500} placeholder="退货原因、原单据号等" />
-          </Form.Item>
-        </Form>
-      </Modal>
+        pending={returnInbound.isPending}
+        warehouses={(options.data?.warehouses ?? []).map((w) => ({ id: w.id, code: w.code, name: w.name }))}
+        locations={screen.data?.locations ?? []}
+        defaultWarehouseId={activeWarehouseId}
+        screenIsError={screen.isError}
+        screenError={screen.error}
+        screenRetrying={screen.isFetching}
+        onClose={() => setReturnOpen(false)}
+        onSubmit={(v) => returnInbound.mutate(v)}
+        onRetry={() => screen.refetch()}
+        onScan={() => {
+          setScanTarget('return');
+          setScanOpen(true);
+        }}
+      />
 
       <CameraScanner
         open={scanOpen}

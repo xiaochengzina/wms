@@ -8,6 +8,7 @@
 import { launchBrowser, WAIT } from './lib/browser.mjs';
 import { checkTarget } from './lib/instance.mjs';
 import { specLine } from '../src/shared/spec.ts';
+import { parsePastedRow } from '../src/shared/pastedRow.ts';
 import { LIMITS } from '../src/shared/constants.ts';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -32,6 +33,17 @@ const stamp = Date.now().toString(36).toUpperCase();
 const SN_A = `UITEST${stamp}1`;
 const SN_B = `UITEST${stamp}2`;
 const MODEL = `UITEST 自检机 ${stamp}`;
+
+
+/** 界面显示的日期/金额与接口真值对账用的同一套格式化（与 web/src/api.ts 的 fmtDate 一致） */
+const pad2 = (n) => String(n).padStart(2, '0');
+const ymd = (v) => {
+  const d = new Date(v);
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+};
+const ymdhi = (v) => `${ymd(v)} ${pad2(new Date(v).getHours())}:${pad2(new Date(v).getMinutes())}`;
+const yuanStr = (cents) =>
+  `¥${(cents / 100).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 /** 与真实 Excel 复制一致：制表符分隔 */
 const rowOf = (sn) => `2026-11-22\t${MODEL}\ti7-0000U\t\t16+512\t5999\t${sn}\t自检\t\t\t\t自动化测试`;
@@ -535,6 +547,161 @@ if (!READONLY) await step('inbound-submit', async () => {
 });
 
 // 只截图模式：用一行真实格式的数据演示解析效果，不提交
+
+/**
+ * 入库页两张"没人管"的卡 —— 拆 Inbound.tsx 之前的回归网。
+ *
+ * 这一页原来只有流程级断言（进页面、粘贴、点确认入库、量退货弹窗），而拆分要动走的恰恰是
+ * 两块没有断言的东西：右侧的「Excel 行解析结果」卡和「待确认入库单」表。
+ * 它们错了都不会让流程变红 —— 解析卡错一格只是"那一格说错话"，草稿表错一列只是"少一列"。
+ * 另外草稿表那段"没取到 + 重试"的分支，代码注释里写着它以前是死代码（整张卡挂在
+ * draftRows.length > 0 上），但**没有任何断言钉住它不会退回死代码**。这里补上。
+ */
+if (!READONLY) await step('inbound-parse-card', async () => {
+  await page.locator('.ant-menu-item', { hasText: '入库' }).first().click();
+  await page.getByText('粘贴 Excel 里的一整行').first().waitFor({ timeout: WAIT });
+  await page.waitForTimeout(700);
+  const raw = rowOf(`UITEST${stamp}9`);
+  await page.locator('textarea').first().fill(raw);
+  await page.waitForTimeout(900);
+  const p = parsePastedRow(raw);
+  const bad = [];
+  const card = await page.evaluate(() => {
+    const c = [...document.querySelectorAll('.ant-card')].find((x) =>
+      (x.querySelector('.ant-card-head-title')?.textContent || '').trim() === 'Excel 行解析结果',
+    );
+    if (!c) return null;
+    // 每行就一个 Flex、两个子元素：左标签右值。用 innerText 正则会把外层 div 的
+    // 整张卡文字当成"入库日期"那一格（实测就是这样假失败的）。
+    const out = {};
+    for (const row of [...(c.querySelector('.ant-card-body')?.firstElementChild?.children ?? [])]) {
+      const [k, v] = [...row.children];
+      if (!k || !v) continue;
+      out[(k.innerText || '').trim()] = (v.innerText || '').replace(/\s+/g, ' ').trim();
+    }
+    return out;
+  });
+  if (!card) throw new Error('粘贴后没有出现「Excel 行解析结果」卡片，这一条等于没测');
+  const wantDate = p.date ? new Date(p.date).toLocaleDateString('sv-SE') : '—';
+  if (card['入库日期'] !== wantDate) bad.push(`解析卡「入库日期」= ${card['入库日期']}，共享解析器给的是 ${wantDate}`);
+  if (card['型号'] !== (p.model || '—')) bad.push(`解析卡「型号」= ${card['型号']}，解析器给的是 ${p.model}`);
+  const wantSpec = specLine(p) || '—';
+  if (card['配置'] !== wantSpec) {
+    bad.push(`解析卡「配置」= ${card['配置']}，specLine(解析结果) = ${wantSpec}（手拼就会把留空的显卡段整个省掉）`);
+  }
+  const wantCost = p.costYuan != null ? `¥${p.costYuan.toLocaleString('zh-CN')}` : '—';
+  if (card['入库价'] !== wantCost) bad.push(`解析卡「入库价」= ${card['入库价']}，应为 ${wantCost}`);
+  if (!card['序列号']?.includes(p.sn ?? 'ZZZ')) bad.push(`解析卡「序列号」= ${card['序列号']}，应含 ${p.sn}`);
+  if (card['入库人'] !== (p.handler || '—')) bad.push(`解析卡「入库人」= ${card['入库人']}，应为 ${p.handler}`);
+
+  // ②卡里同一行数据必须和解析卡说同一句话（代码注释里的"人才敢确认"就靠这个）
+  const formVals = await page.evaluate(() => {
+    const c = [...document.querySelectorAll('.ant-card')].find((x) =>
+      (x.querySelector('.ant-card-head-title')?.textContent || '').includes('核对信息'),
+    );
+    if (!c) return null;
+    const v = {};
+    for (const item of c.querySelectorAll('.ant-form-item')) {
+      const label = (item.querySelector('label')?.textContent || '').trim();
+      const input = item.querySelector('input');
+      if (label && input) v[label] = input.value;
+    }
+    return v;
+  });
+  if (!formVals) throw new Error('找不到②核对信息卡，两处一致性这一条测不了');
+  if (formVals['型号'] !== p.model) bad.push(`②卡型号输入框 = ${formVals['型号']}，解析结果 = ${p.model}`);
+  const specFromForm = specLine({ cpu: formVals['CPU'], gpu: formVals['显卡'], ram: formVals['内存'], disk: formVals['硬盘'] });
+  if (specFromForm !== wantSpec) bad.push(`②卡字段拼出的配置「${specFromForm}」≠ 解析卡「${wantSpec}」，两处口径分叉`);
+
+  await page.locator('textarea').first().fill('');
+  if (bad.length) errors.push(`[inbound-parse-card] ${bad.slice(0, 6).join(' ; ')}`);
+  else console.log(`     解析卡逐格对共享解析器 OK，且与②卡口径一致（${wantSpec}）`);
+});
+
+if (!READONLY) await step('inbound-drafts', async () => {
+  const sc = await apiGet('/stock/screen');
+  const wh = sc.warehouses[0];
+  const loc = sc.locations.find((l) => l.warehouseId === wh.id);
+  const prod = (await apiGet('/products?pageSize=1')).items[0];
+  if (!wh || !loc || !prod) throw new Error('演示数据不够（仓库/库位/型号），草稿这一条等于没测');
+  const draft = await apiPost('/inbound', {
+    type: 'PURCHASE',
+    warehouseId: wh.id,
+    locationId: loc.id,
+    lines: [{ productId: prod.id, qty: 2, unitCostCents: 123456, snList: [`UITEST${stamp}D1`, `UITEST${stamp}D2`] }],
+  });
+  if (draft?.status !== 'DRAFT') throw new Error(`建草稿失败：${JSON.stringify(draft).slice(0, 120)}`);
+
+  const DRAFT_CARD = () =>
+    page.evaluate((orderNo) => {
+      const card = [...document.querySelectorAll('.ant-card')].find((c) =>
+        (c.querySelector('.ant-card-head-title')?.textContent || '').includes('待确认入库单'),
+      );
+      if (!card) return null;
+      const rows = [...card.querySelectorAll('.ant-table-tbody .ant-table-row')].map((r) =>
+        [...r.querySelectorAll('td')].map((td) => (td.innerText || '').replace(/\s+/g, ' ').trim()),
+      );
+      return {
+        rows,
+        hit: rows.find((r) => r.some((c) => c.includes(orderNo))) ?? null,
+        head: (card.innerText.match(/共\s*(\d+)\s*张草稿/) || [])[1],
+        body: (card.innerText || '').replace(/\s+/g, ' '),
+      };
+    }, draft.orderNo);
+
+  const bad = [];
+  try {
+    // 草稿卡挂在 (isError || rows.length>0) 上，卡还没出现时里面那个刷新按钮点不到 ——
+    // 用重新进页面触发首屏取数，顺带也验了"刷新不是唯一入口"
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.getByText('粘贴 Excel 里的一整行').first().waitFor({ timeout: WAIT });
+    await until(async () => !!(await DRAFT_CARD()), 12000);
+    const dom = await DRAFT_CARD();
+    if (!dom) throw new Error('入库页右侧没有「待确认入库单」卡片');
+    if (!dom.hit) bad.push(`草稿 ${draft.orderNo} 没出现在表里（界面 ${dom.rows.length} 行）`);
+    else {
+      const api = await apiGet(`/inbound/${draft.id}`);
+      const cols = dom.hit;
+      // 列：0 单号 1 类型 2 业务日期 3 数量 4 金额 5 仓库 6 操作
+      if (cols[1] !== '采购入库') bad.push(`类型列 = ${cols[1]}，应为「采购入库」（INBOUND_TYPES 的 label）`);
+      if (cols[3] !== String(api.totalQty)) bad.push(`数量列 = ${cols[3]}，接口 ${api.totalQty}`);
+      if (cols[4] !== yuanStr(api.totalAmountCents)) bad.push(`金额列 = ${cols[4]}，接口 ${yuanStr(api.totalAmountCents)}`);
+      if (cols[5] !== (api.warehouse?.name ?? '—')) bad.push(`仓库列 = ${cols[5]}，接口 ${api.warehouse?.name}`);
+      if (!/确认入库/.test(cols[6]) || !/作废/.test(cols[6])) bad.push(`操作列缺按钮：${cols[6]}`);
+    }
+    const truth = await apiGet('/inbound?status=DRAFT&page=1&pageSize=20');
+    if (dom.head !== String(truth.total)) bad.push(`卡头「共 N 张草稿」界面 ${dom.head} / 接口 ${truth.total}`);
+
+    // 取数失败必须说"没取到 + 重试"，不能退化成"没有待确认的草稿入库单"
+    plannedFail = /\/api\/inbound\?status=DRAFT/;
+    await page.route('**/api/inbound?status=DRAFT*', async (route) => {
+      if (route.request().url().includes('status=DRAFT')) {
+        return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ message: '自检故意注入的 500' }) });
+      }
+      return route.continue();
+    });
+    await page.reload({ waitUntil: 'networkidle' });
+    const okFail = await until(async () => ((await DRAFT_CARD())?.body || '').includes('草稿列表没取到'), 16000);
+    const failDom = await DRAFT_CARD();
+    if (!okFail) bad.push(`草稿接口 500 后没有出现「草稿列表没取到」：${(failDom?.body || '').slice(0, 90)}`);
+    if (failDom?.body?.includes('没有待确认的草稿入库单')) {
+      bad.push('草稿接口 500 却宣称「没有待确认的草稿入库单」—— 这正是注释里说的那个死代码分支，不能退回去');
+    }
+    // 「重试」两个字会被 antd 在中间加间距，比之前先剥空白（同 warehouses-crud 那条）
+    if (!/重试/.test((failDom?.body || '').replace(/\s/g, ''))) bad.push('草稿取数失败却没有「重试」入口');
+  } finally {
+    await page.unroute('**/api/inbound?status=DRAFT*').catch(() => {});
+    plannedFail = null;
+    await page.waitForTimeout(500);
+  }
+
+  // 「确认后从草稿表消失」这一段刻意不在界面里点：确认走的是 confirmDraft 这个 mutation，
+  // 它留在页面根文件里、不是这次拆分的对象，而这条链路 e2e 已经打真请求验过
+  // （草稿不产生库存 → confirm → 库存 +2 → 状态 CONFIRMED）。这里只守"拆走的那张表说了什么"。
+  if (bad.length) errors.push(`[inbound-drafts] ${bad.slice(0, 6).join(' ; ')}`);
+  else console.log(`     待确认入库单逐列对接口 OK、取数失败分支可见（${draft.orderNo}）`);
+});
+
 if (READONLY) await step('inbound-preview', async () => {
   await page
     .locator('textarea')
@@ -1535,18 +1702,6 @@ const FLOW_CARD = () =>
     const head = (document.body.innerText.match(/共\s*(\d+)\s*单/) || [])[1];
     return { rows, head };
   });
-
-const pad = (n) => String(n).padStart(2, '0');
-const ymd = (v) => {
-  const d = new Date(v);
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-};
-const ymdhi = (v) => {
-  const d = new Date(v);
-  return `${ymd(v)} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-};
-const yuanStr = (cents) =>
-  `¥${(cents / 100).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 if (!READONLY) await step('history-truth', async () => {
   const api = await apiGet('/history?page=1&pageSize=10');
