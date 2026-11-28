@@ -56,6 +56,18 @@ npm run db:migrate     # 已经包含 generate，见下
 
 老库第一次用迁移前，先 `npm run db:baseline`（只补迁移历史，不动业务数据）。
 
+**自检的临时实例现在也用 `migrate deploy` 建库**（2026-11-28 起，以前是 `db push`，见 `scripts/lib/instance.mjs`）。
+两个好处：改完 `schema.prisma` 忘了生成迁移，`npm run check` 会在建库这一步直接红，
+而不是"db push 把表建出来了、于是没人发现"；以及临时实例**带着迁移历史**，
+和绿色包内置库一样 —— 薄升级那套判断（哪些迁移还没跑）在自检里才测得到真实现实。
+代价是每条自检多花一两秒建库（`check` 从 55 秒涨到 84 秒）。
+
+顺带一条已修的判据缺陷（同一天）：`db:baseline` 以前把 RedefineTables 的**中间表名**
+（`new_Product`）当成"应该存在的表"，于是几乎每个真库都被判成"不是干净前缀"而拒绝基线化 ——
+也就是预检那句"请先跑 npm run db:baseline"当时给的是一条跑不通的补救。
+现在抽产物这件事收在 `src/shared/migration-artifacts.ts` 一份（顺着 `RENAME TO` 改写最终名字），
+并有单测钉住"本仓库 9 条真迁移里不许出现 `new_` 开头的表名"。
+
 ### 特例：循环里动态注册的端点
 
 静态扫描看不到 `for (const p of [...]) app.get(p, ...)` 这种写法，所以要在旁边的注释里声明：
@@ -108,14 +120,16 @@ npm run db:migrate     # 已经包含 generate，见下
 ## 四、自检命令
 
 ```bash
-npm run check          # 类型检查 + 解析 41 项 + 完整性模糊测试 + 接口回归 375 项 + queryKey 约定 6 项
+npm run check          # 类型检查 + 解析 41 项 + 完整性模糊测试 + 接口回归 387 项 + queryKey 约定 6 项
                        # + 并发自检（6 个会话同时入库，测 5xx、p95、账实相符）
                        # + 崩溃自愈自检（逼服务自杀，断言它会自己活回来 + PID 落在临时目录）
                        # + 文档漂移（实测 1 秒；上一版写 75 秒是旧的）
 npm run test:browser   # 界面自检：桌面全流程 / 手机端 15 页 / 标签 3 条 / 相机 / 二维码（实测 264 秒）
+npm run test:upgrade   # 升级链路真机自检：搭一个临时安装目录，真升级 / 真回退 / 真让迁移失败再自动退回
+                       # 只进 verify，不进 check（它要复制安装目录、重启服务，一分钟起步且有端口风险）
 npm run test:ui        # 单独跑某一条：桌面端全流程 + 截图
 npm run test:mobile    # 390×844 逐页查横向溢出（覆盖全部 15 页）
-npm run verify         # 发版前跑这个 = check + test:browser（实测约 5 分 14 秒 = 50 + 264 秒）
+npm run verify         # 发版前跑这个 = check + test:browser + test:upgrade（三段都自带临时实例；耗时见 README 第十节）
 ```
 
 **每条规矩由谁守着、分档可信度、哪些只有注释没有断言**，见 [docs/工程门禁.md](docs/工程门禁.md)

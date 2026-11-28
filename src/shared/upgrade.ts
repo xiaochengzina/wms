@@ -17,6 +17,9 @@ export const UPGRADE_MANIFEST_NAME = 'manifest.json';
 /** 逐字确认口令，同「恢复数据」一个设计：手滑和脚本误触都挡在这里 */
 export const UPGRADE_PHRASE = '升级系统';
 
+/** 「回到上一版」的逐字口令：它同样会覆盖代码并换回数据库，闸门不能比升级低 */
+export const ROLLBACK_PHRASE = '回到上一版';
+
 /** `data/upgrade/pending.json` 的阶段 */
 export type UpgradePhase =
   | 'staged'
@@ -27,6 +30,38 @@ export type UpgradePhase =
   | 'done'
   | 'failed-rolled-back'
   | 'failed-needs-human';
+
+/**
+ * `data/upgrade/pending.json` 的内容 —— 升级器与界面之间唯一的那份状态。
+ *
+ * 为什么要落盘而不是只在内存里：升级这件事横跨"服务退出 → 换文件 → 跑迁移 → 重新拉起"，
+ * 中间任何一步崩了，活着的那个进程都得知道"上一次做到哪、失败时该退回哪里"。
+ * 界面重启后也要靠它把结果讲出来（尤其是服务已经换成新版、而浏览器还停在旧页面那一刻）。
+ */
+export interface UpgradePending {
+  mode: 'upgrade' | 'rollback';
+  phase: UpgradePhase;
+  /** 升级包上传后的临时文件名；回退模式没有 */
+  uploadId?: string;
+  from: string;
+  to: string;
+  /** apply 阶段要执行的迁移（inspect 时算出来的，升级器执行前会再算一次） */
+  pendingMigrations: string[];
+  createdAt: string;
+  updatedAt: string;
+  /** 人话的步骤记录，界面直接显示；出问题时这是唯一线索 */
+  log: string[];
+  error?: string;
+  /** 动手前的库快照（`data/upgrade/` 下的文件名），失败回退与「回到上一版」都用它 */
+  snapshot?: string;
+  /** 上一版文件所在目录（`data/upgrade/prev/`） */
+  prevDir?: string;
+  /**
+   * 换过哪些文件 —— 这是"可退"的唯一根据，比整目录备份精确。
+   * `moved` 换出来时在 prev/ 里有原件，`created` 换出来前根本不存在（退回就是删掉）。
+   */
+  swap?: { moved: string[]; created: string[] };
+}
 
 export interface UpgradeManifestFile {
   /** 相对安装根目录，正斜杠 */

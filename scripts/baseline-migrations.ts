@@ -17,6 +17,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { prisma } from '../src/server/db.ts';
 import { ROOT_DIR } from '../src/server/env.ts';
+import { expectedArtifacts } from '../src/shared/migration-artifacts.ts';
 
 const MIGRATIONS_DIR = path.join(ROOT_DIR, 'prisma', 'migrations');
 
@@ -44,17 +45,11 @@ if (!dirs.length) {
  * "无法判定"，不能当成"没应用"（否则会把已经跑过的删列再跑一遍）。
  */
 async function probeMissing(sql: string): Promise<{ missing: string[]; count: number }> {
-  const tables = [
-    ...sql.matchAll(/CREATE TABLE (?:IF NOT EXISTS )?"([A-Za-z0-9_]+)"/g),
-  ].map((m) => m[1]).filter((x): x is string => !!x);
-  const columns = [
-    ...sql.matchAll(/ALTER TABLE "([A-Za-z0-9_]+)" ADD COLUMN (?:IF NOT EXISTS )?"([A-Za-z0-9_]+)"/g),
-  ]
-    .map((m) => ({ table: m[1], column: m[2] }))
-    .filter((c): c is { table: string; column: string } => !!c.table && !!c.column);
-  const indexes = [
-    ...sql.matchAll(/CREATE (?:UNIQUE )?INDEX (?:IF NOT EXISTS )?"([A-Za-z0-9_]+)"/g),
-  ].map((m) => m[1]).filter((x): x is string => !!x);
+  // 抽"应该存在的东西"这件事不在这里做（以前在这里做，于是 RedefineTables 的中间表名
+  // `new_Product` 被当成应该存在的表，几乎每个真库都被判成"不是干净前缀"而拒绝基线化）。
+  // 现在用 `expectedArtifacts` —— 它会把 `ALTER TABLE "new_X" RENAME TO "X"` 顺着改成最终名字，
+  // 而且是 `src/server/services/upgrade-migrate.ts` 里唯一一份实现（有单测）。
+  const { tables, columns, indexes } = expectedArtifacts(sql);
 
   // `$queryRawUnsafe` 的返回类型是 `Promise<unknown>`，不先当数组断言就没法 .map
   const q = async (sql: string) => (await prisma.$queryRawUnsafe(sql)) as { name: string }[];

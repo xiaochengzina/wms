@@ -7,7 +7,7 @@ import { prisma } from '../db.ts';
 import { writeAudit } from '../lib/audit.ts';
 import { makeUploadGate, makeUploadHandler, makeUploadParser } from '../lib/upload.ts';
 import { MAX_UPGRADE_BYTES } from '../services/upgrade.ts';
-import { upgradeInspectHandler, upgradeStateHandler } from './system/upgrade.ts';
+import { upgradeApplyHandler, upgradeInspectHandler, upgradeRollbackHandler, upgradeStateHandler } from './system/upgrade.ts';
 import { MAX_UPLOAD_BYTES, applyRestoreAndRestart, prepareRestore, RESTORE_PHRASE } from '../services/restore.ts';
 import {
   BACKUP_DIR,
@@ -133,6 +133,12 @@ export default async function systemRoutes(app: FastifyInstance) {
 
   /** 只读预检：会升到哪版、跑几条迁移、哪里不对劲 —— 什么都不改，所以不要口令 */
   app.post('/upgrade/inspect', { preHandler: requirePermission('setting:write') }, upgradeInspectHandler);
+
+  /** 下令动手：ADMIN + 本人密码 + 逐字「升级系统」+ 必须刚预检过同一个包 */
+  app.post('/upgrade/apply', { preHandler: requirePermission('setting:write') }, upgradeApplyHandler);
+
+  /** 退到上一版：同一套闸，口令换成「回到上一版」（代码与库快照一起退，缺一就不是回退） */
+  app.post('/upgrade/rollback', { preHandler: requirePermission('setting:write') }, upgradeRollbackHandler);
 
   // ---------------------------------------------------------------- 备份
 

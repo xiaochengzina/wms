@@ -162,7 +162,24 @@ export async function startTempInstance({
     }
   }
 
-  run([path.join('node_modules', 'prisma', 'build', 'index.js'), 'db', 'push', '--skip-generate']);
+  // **建库走迁移，不走 `db push`**（2026-11-28 改，此前一直是 db push）。
+  // 理由不是"迁移更正规"这句空话，而是两件事叠在一起：
+  //   1. 发布包内置的库是 `migrate deploy` 建的，**有** `_prisma_migrations`；自检临时库用
+  //      db push 建，**没有**。于是"有迁移历史"这一半现实在自检里从来跑不到，
+  //      而薄升级功能遇到没历史的库会直接拒绝 —— 换句话说升级链路的一半分支只在真机上才测得到。
+  //   2. `db push` 是"把库算成和 schema 一致"，schema 改了忘了写迁移时它照样把表建出来，
+  //      于是"结构变更必须留迁移"这条规定（AGENTS.md 第一节）在自检里被静默绕过。
+  // 现在改完 schema 忘了写迁移，自检会在下面那句 `migrate status` 上直接红，并说明差几条。
+  const prismaBin = path.join('node_modules', 'prisma', 'build', 'index.js');
+  run([prismaBin, 'migrate', 'deploy']);
+  const status = run([prismaBin, 'migrate', 'status']).toString();
+  if (!/up to date/i.test(status)) {
+    const pending = status.split('\n').filter((l) => /pending|applied/i.test(l)).slice(0, 4).join(' / ');
+    throw new Error(
+      `临时实例的迁移没跑齐（${pending}）—— 改过 prisma/schema.prisma 就要生成迁移；` +
+        `db push 那种"把库算成和 schema 一致"不再用于自检（见本文件 165 行附近的说明）`,
+    );
+  }
   // Node 原生类型剥离直接跑 .ts，不再需要 tsx（见 package.json 的 start 脚本）
   run(['prisma/seed.ts', ...(demo ? ['--demo'] : [])]);
 

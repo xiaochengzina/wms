@@ -284,6 +284,10 @@ function checkUpgradePackage(tarPath) {
     'src/server/index.ts', 'src/server/boot.mjs', 'dist/web/index.html', 'prisma/schema.prisma',
     'package.json', 'CHANGELOG.md', '安装说明.txt',
     'node_modules/.prisma/client/index.js', 'node_modules/.prisma/client/schema.prisma',
+    // 升级器本体必须在包里：它是"用这个包升级"这件事的执行者。漏了它的表现是
+    // 预检全过、下令之后没人干活 —— 服务已退，只剩一个停在半途的 pending.json。
+    'scripts/upgrade-apply.mjs', 'scripts/lib/wait-down.mjs', 'scripts/lib/paths.mjs',
+    'src/server/services/upgrade-migrate.ts', 'src/server/services/upgrade-tar.ts', 'src/server/services/upgrade-package.ts',
   ]) {
     if (!names.has(f)) bad(`升级包缺必备文件：${f}`);
   }

@@ -1407,16 +1407,12 @@ async function main() {
         /^v?\d+\./.test(String(st.nodeVersion)) && /^[0-9a-f]{64}$/.test(String(st.depsFingerprint)) &&
         Array.isArray(st.appliedMigrations) && typeof st.hasMigrationHistory === 'boolean',
       JSON.stringify(st).slice(0, 240));
-    // 两种库都要能自洽：绿色包与 migrate deploy 建的库有 `_prisma_migrations`，
-    // 而 `npm run setup`（db push）与自检临时实例建的库没有 —— 判据必须是"表在不在"，
-    // 不是"已登记条数 > 0"（那种写法在老库上会把两种情况混成一种）。
-    check('迁移历史这道判断自洽（表在 ⇔ 至少有一条已登记的迁移）',
-      st.hasMigrationHistory === (st.appliedMigrations.length > 0),
-      `has=${st.hasMigrationHistory} count=${st.appliedMigrations.length}`);
-    if (!st.hasMigrationHistory) {
-      console.log('  · 本次实例的库没有迁移历史（自检临时实例走 db push 建库）——' +
-        '带新迁移的包应当被拒绝并指向 db:baseline，下面那条断言按这个分支走');
-    }
+    // 这条必须是**硬要求**而不是"两种库都接受"：`scripts/lib/instance.mjs` 现在用
+    // `migrate deploy` 建临时库（和绿色包内置库同一套），所以这里如果退回 db push，
+    // 上一版的自洽断言还会照样绿 —— 那是"跟着被测环境一起放水"的写法。
+    check('自检临时实例的库带迁移历史（migrate deploy 建的，和绿色包一致）',
+      st.hasMigrationHistory === true && st.appliedMigrations.length >= 9,
+      `has=${st.hasMigrationHistory} count=${st.appliedMigrations?.length}`);
     // 打包侧与现场侧必须是同一个算法，否则"指纹相等"不再意味着"薄包没带的那些文件真的一样"
     check('服务端算的依赖指纹与脚本自算的一致（两边没分叉出第二套算法）',
       st.depsFingerprint === fingerprintOfRoot(process.cwd()), `${st.depsFingerprint} ≠ ${fingerprintOfRoot(process.cwd())}`);
@@ -1523,20 +1519,15 @@ async function main() {
       extra.r?.data?.ok === false && /清单对不上/.test(String(extra.r.data?.problems)),
       JSON.stringify(extra.r?.data?.problems));
 
-    // 同一个包在两种库上的正确结论相反，所以这里必须按现场分支断言（两种都测过：
-    // 有历史的绿色包实例走"放行 + 预告要跑"，没有历史的 db push 库走"拒绝 + 指向 db:baseline"）
+    // 环境那条已经硬要求"有迁移历史"，所以这里只测一种结论：放行 + 说清会跑哪一条。
+    // （"没有历史 + 包里有迁移 → 拒绝并指向 db:baseline"那一半由 `test:unit` 覆盖，
+    //  它不需要真库，也就不必把这里做成两条分支——分支一多，红的时候说不清是哪半坏了）
     const ghost = '20990101000000_e2e_ghost';
     const withMigration = await inspect({ migrations: [...st.appliedMigrations, ghost] });
-    const migOk = st.hasMigrationHistory
-      ? withMigration.r?.data?.ok === true && withMigration.r.data.pendingMigrations.includes(ghost) &&
-          /执行 1 条数据库迁移/.test(String(withMigration.r.data?.warnings))
-      : withMigration.r?.data?.ok === false && withMigration.r.data.pendingMigrations.includes(ghost) &&
-          /db:baseline/.test(String(withMigration.r.data?.problems));
-    check(
-      st.hasMigrationHistory ? '包里有未登记的迁移 → 放行，但必须说清会跑它' : '库没有迁移历史 + 包里有迁移 → 拒绝并指向 db:baseline',
-      migOk,
-      JSON.stringify({ has: st.hasMigrationHistory, p: withMigration.r?.data?.problems, w: withMigration.r?.data?.warnings }),
-    );
+    check('包里有未登记的迁移 → 放行，但必须说清会跑它',
+      withMigration.r?.data?.ok === true && withMigration.r.data.pendingMigrations.includes(ghost) &&
+        /执行 1 条数据库迁移/.test(String(withMigration.r.data?.warnings)),
+      JSON.stringify({ p: withMigration.r?.data?.problems, w: withMigration.r?.data?.warnings }));
 
     const again = await call('/system/upgrade/inspect', 'POST', { uploadId: good.uploadId });
     check('预检没有副作用：同一个 uploadId 再问一次结论一致（不是 404、也没留下 staging）',
@@ -1562,6 +1553,73 @@ async function main() {
 
     const audited = await call('/audit?action=UPGRADE_INSPECT&pageSize=5');
     check('预检会记审计（谁在什么时候看过哪个包）', (audited.data?.items ?? []).length >= 1, String(audited.data?.total));
+
+    // ---------------------------------------------------- 动手级闸门（apply / rollback）
+    // 这里只测"拦得住"。真动手会换文件并重启临时实例，那是 test:upgrade 在一个可以牺牲的
+    // 安装目录里做的事 —— 在共享实例上跑一次成功升级，会把后面几十条断言打到新版本代码上。
+    const freshUp = await uploadTar(mkTar());
+    const noInspect = await call('/system/upgrade/apply', 'POST', { uploadId: freshUp.data?.uploadId, password: '123456', phrase: '升级系统' });
+    check('没预检过的包不许动手（"先看一眼"是流程，不是界面上按钮的禁用状态）',
+      noInspect.status === 400 && /检查升级包/.test(String(noInspect.data?.message ?? '')),
+      JSON.stringify(noInspect.data));
+
+    const goodUp = await uploadTar(mkTar());
+    const goodIns = await call('/system/upgrade/inspect', 'POST', { uploadId: goodUp.data?.uploadId });
+    check('这份包的预检确实是通过的（不然是拿一个被拒的包在测口令那道闸）',
+      goodIns.data?.ok === true, JSON.stringify(goodIns.data?.problems));
+    const wrongPhrase = await call('/system/upgrade/apply', 'POST', { uploadId: goodUp.data?.uploadId, password: '123456', phrase: '我确认' });
+    check('口令不对 → 400 且没动手', wrongPhrase.status === 400 && /升级系统/.test(String(wrongPhrase.data?.message ?? '')), JSON.stringify(wrongPhrase.data));
+    const wrongPass = await call('/system/upgrade/apply', 'POST', { uploadId: goodUp.data?.uploadId, password: 'wrong-one', phrase: '升级系统' });
+    check('密码不对 → 401 且没动手', wrongPass.status === 401, JSON.stringify(wrongPass.data));
+    const deniedAudit = await call('/audit?action=UPGRADE_APPLY_DENIED&pageSize=5');
+    check('密码错会记审计（拿别人会话下单的唯一线索）', (deniedAudit.data?.items ?? []).length >= 1, String(deniedAudit.data?.total));
+
+    // 预检结论是"这个包不能用"的，凭据也不该兑现 —— 否则界面上的红字就成了装饰
+    const badUp = await uploadTar(mkTar({ version: '0.0.1' }));
+    const badIns = await call('/system/upgrade/inspect', 'POST', { uploadId: badUp.data?.uploadId });
+    check('降级包预检就是失败的', badIns.data?.ok === false, JSON.stringify(badIns.data?.problems));
+    const badApply = await call('/system/upgrade/apply', 'POST', { uploadId: badUp.data?.uploadId, password: '123456', phrase: '升级系统' });
+    check('预检没过就不许动手（红字不是装饰）', badApply.status === 400 && /预检/.test(String(badApply.data?.message ?? '')), JSON.stringify(badApply.data));
+
+    // 主管有 setting:write，但动手级操作只给 ADMIN（与恢复数据同一档）
+    const upMgr = await call('/users', 'POST', { username: 'e2eupmgr', password: 'Mgr#12345', displayName: 'E2E 主管（升级）', role: 'MANAGER' });
+    if (upMgr.status === 200 && upMgr.data?.id) {
+      const loginMgr = await fetch(`${BASE}/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: 'e2eupmgr', password: 'Mgr#12345' }),
+      });
+      const mgrCookie = (loginMgr.headers.getSetCookie?.() ?? []).map((c) => c.split(';')[0]).join('; ');
+      const mgrApply = await fetch(`${BASE}/system/upgrade/apply`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: mgrCookie },
+        body: JSON.stringify({ uploadId: goodUp.data?.uploadId, password: 'Mgr#12345', phrase: '升级系统' }),
+      });
+      check('主管（有 setting:write）也不能执行升级', mgrApply.status === 403, String(mgrApply.status));
+      const mgrUp = await fetch(`${BASE}/system/upgrade/upload`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-tar', 'X-File-Name': encodeURIComponent('mgr.tar'), Cookie: mgrCookie },
+        body: mkTar(),
+      });
+      check('主管也不能上传升级包（闸在落盘之前，不留文件）', mgrUp.status === 403, String(mgrUp.status));
+    } else {
+      check('主管（有 setting:write）也不能执行升级', false, `建主管账号失败：${JSON.stringify(upMgr.data?.message ?? upMgr.status)}`);
+      check('主管也不能上传升级包（闸在落盘之前，不留文件）', false, '没建成主管账号，无法验证');
+    }
+
+    // 回退：这台机器从没通过系统升级换过版本，必须说清而不是给一个空按钮
+    const rbNoHistory = await call('/system/upgrade/rollback', 'POST', { password: '123456', phrase: '回到上一版' });
+    check('没升级过就没什么可退（状态里写明原因）',
+      rbNoHistory.status === 400 && /还没通过系统升级/.test(String(rbNoHistory.data?.message ?? '')),
+      JSON.stringify(rbNoHistory.data));
+    const rbWrongPhrase = await call('/system/upgrade/rollback', 'POST', { password: '123456', phrase: '升级系统' });
+    check('回退有自己的口令，不认「升级系统」（两件事别混成一个口令）',
+      rbWrongPhrase.status === 400 && /回到上一版/.test(String(rbWrongPhrase.data?.message ?? '')),
+      JSON.stringify(rbWrongPhrase.data));
+    const stateAfter = await call('/system/upgrade/state');
+    check('状态里带着"上次做到哪"和"能不能回退"两块（界面靠它们决定显示什么）',
+      stateAfter.data?.rollback?.canRollback === false && typeof stateAfter.data?.rollback?.whyNot === 'string',
+      JSON.stringify(stateAfter.data?.rollback));
   }
 
   // ---------------------------------------------------------------- 安全备份失败（非「同一秒」）

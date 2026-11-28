@@ -172,7 +172,47 @@ test('heatRange：0 台不参与归一，否则一个空库位就把整批压到
   assert.deepEqual(heatRange([0, 0]), { min: 0, max: 0 });
 });
 
-// ---------------------------------------------------------------- 升级包：版本与依赖判定
+// ---------------------------------------------------------------- 迁移产物抽取（db:baseline 的判据）
+const ARTIFACTS = await import('../src/shared/migration-artifacts.ts');
+
+test('expectedArtifacts：RedefineTables 的中间表名不算产物（这正是 db:baseline 拒绝真库的原因）', () => {
+  const sql = [
+    'CREATE TABLE "new_Product" ("id" TEXT NOT NULL PRIMARY KEY, "specKey" TEXT);',
+    'INSERT INTO "new_Product" ("id","specKey") SELECT "id","specKey" FROM "Product";',
+    'DROP TABLE "Product";',
+    'ALTER TABLE "new_Product" RENAME TO "Product";',
+    'CREATE UNIQUE INDEX "Product_specKey_key" ON "Product"("specKey");',
+  ].join('\n');
+  const a = ARTIFACTS.expectedArtifacts(sql);
+  assert.deepEqual(a.tables, ['Product'], '要的是改名后的 Product，不是 new_Product');
+  assert.deepEqual(a.indexes, ['Product_specKey_key']);
+  assert.equal(a.tables.includes('new_Product'), false);
+});
+
+test('expectedArtifacts：改名之后再加的列，要挂在最终表名上', () => {
+  const sql = 'CREATE TABLE "new_Order" ("id" TEXT);\nALTER TABLE "new_Order" RENAME TO "Order";\nALTER TABLE "Order" ADD COLUMN "bookedAt" DATETIME;\n';
+  const a = ARTIFACTS.expectedArtifacts(sql);
+  assert.deepEqual(a.tables, ['Order']);
+  assert.deepEqual(a.columns, [{ table: 'Order', column: 'bookedAt' }]);
+  // 老写法会把这条记成 Order.bookedAt 与 new_Order.bookedAt 两条 —— 前者查得到、后者永远查不到，
+  // 于是"这条迁移跑过了"的判定变成永远为否
+  assert.equal(a.columns.filter((c) => c.table === 'new_Order').length, 0);
+});
+
+test('expectedArtifacts：本仓库真实的 9 条迁移里，一个中间表名都不该出现', () => {
+  // 这条就是今天发现的 bug 的回归网：`db:baseline` 在本机正式库上把 4 张 RedefineTables
+  // 的中间表当成"应该存在的表"，于是判"不是干净前缀"而拒绝 —— 预检给的那句补救是跑不通的。
+  const dir = path.join(process.cwd(), 'prisma', 'migrations');
+  const names = fs.readdirSync(dir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort();
+  assert.ok(names.length >= 9, `迁移目录只有 ${names.length} 个，环境不对`);
+  for (const n of names) {
+    const sql = fs.readFileSync(path.join(dir, n, 'migration.sql'), 'utf8');
+    const a = ARTIFACTS.expectedArtifacts(sql);
+    const bad = [...a.tables, ...a.columns.map((c) => c.table)].filter((t) => /^new_/.test(t));
+    assert.deepEqual(bad, [], `${n} 抽出了中间表名：${bad.join('、')}`);
+  }
+});
+
 // 这一组基本是纯函数（只有 tar/依赖指纹那几项要临时目录）。放在端到端里跑不出这些分支：
 // 要凑齐"依赖变了 / 平台搞错 / 拿旧包升新库"得真准备四个包，而那四种情况恰恰是
 // **只有装了系统的现场才会撞上**的 —— 在那里它们的表现都是"升级完起不来"，看不出和判断逻辑有关。

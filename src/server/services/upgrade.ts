@@ -1,24 +1,27 @@
 /**
- * 系统升级的**预检**（`inspect`）：把上传的薄升级包读一遍，说清"会发生什么"，但什么都不改。
+ * 系统升级的服务端一侧：预检（只读）+ 下令（写状态并分离启动升级器）+ 状态读取。
  *
- * 这条路上刻意不做任何写：不建 staging 目录、不动安装文件、不碰数据库。
- * 理由不是洁癖 —— 预检的用途就是让人在点"确认"之前看到全部后果；如果它自己会留下半个
- * 暂存目录，那"看一眼"就变成了一个有副作用的操作，出错时也没人说得清现在是什么状态。
+ * 分工要看得很清楚：
+ *   - **判断口径**在 `src/shared/upgrade.ts`（纯函数，`npm run test:unit` 测遍所有拒绝分支）。
+ *   - **归档格式**在 `upgrade-tar.ts`，**内容策略与依赖指纹**在 `upgrade-package.ts`，
+ *     **没有 Prisma CLI 时怎么跑迁移**在 `upgrade-migrate.ts`。
+ *   - **真正动手的进程**是 `scripts/upgrade-apply.mjs`：本文件不换任何文件、不跑任何迁移。
+ *
+ * 预检这条路上刻意不做任何写：不建 staging、不动安装文件、不碰数据库。理由不是洁癖 ——
+ * 预检的用途就是让人在点"确认"之前看到全部后果；它自己若会留下半个暂存目录，"看一眼"
+ * 就变成了有副作用的操作，出错时没人说得清现在是什么状态。
  * （唯一落盘的是上传本体，那份由 `restore.ts` 的上传通道统一管理，超时自动清。）
- *
- * 判断口径全部在 `src/shared/upgrade.ts`（纯函数）里，这里只做 IO 与采集：
- * 那样"依赖变了 / 平台搞错 / 拿旧包升新库"这些分支能被 `npm run test:unit` 测遍，
- * 而不是等到真升一次才撞见。
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { prisma } from '../db.ts';
+import { spawn } from 'node:child_process';
 import { ROOT_DIR } from '../env.ts';
 import { badRequest } from '../lib/http.ts';
 import { APP_VERSION } from '../version.ts';
-import type { LiveInstall, UpgradeManifest, UpgradePlan } from '../../shared/upgrade.ts';
+import type { LiveInstall, UpgradeManifest, UpgradePending, UpgradePlan } from '../../shared/upgrade.ts';
 import { planUpgrade } from '../../shared/upgrade.ts';
 import { diffAgainstManifest, fingerprintOfRoot } from './upgrade-package.ts';
+import { appliedMigrationNames, historyTableExists } from './upgrade-migrate.ts';
 import { readManifest, tarParse } from './upgrade-tar.ts';
 import { resolveUpload } from './restore.ts';
 
@@ -43,17 +46,15 @@ export const MAX_UPGRADE_BYTES = (() => {
 /**
  * 采集"这台机器现在的样子"。
  *
- * 迁移历史两次查询而不是 `try { SELECT ... } catch { [] }`：
+ * 迁移历史是两次查询而不是 `try { SELECT ... } catch { [] }`：
  * 表不存在（早期 db push 建的老库）和查询本身出错（库被锁、连接断）是两件事，
  * 前者要转成一句人话的拒绝，后者必须照实抛出去 —— 混在一起就是把系统故障伪装成"这台机器没历史"。
+ * 问"库有没有历史"这一个问题的实现全仓库只有 `upgrade-migrate.ts` 里那一份：
+ * 服务端与升级器各自表达一遍，就会出现"预检说有历史、执行时说没历史"这种自相矛盾的现场。
  */
 export async function readLiveInstall(): Promise<LiveInstall> {
-  const table = await prisma.$queryRaw<{ cnt: number | bigint }[]>`
-    SELECT count(*) AS cnt FROM sqlite_master WHERE type='table' AND name='_prisma_migrations'`;
-  const hasMigrationHistory = Number(table[0]?.cnt ?? 0) > 0;
-  const appliedMigrations = hasMigrationHistory
-    ? (await prisma.$queryRaw<{ name: string }[]>`SELECT name FROM _prisma_migrations ORDER BY name`).map((r) => r.name)
-    : [];
+  const hasMigrationHistory = await historyTableExists();
+  const appliedMigrations = hasMigrationHistory ? await appliedMigrationNames() : [];
   return {
     version: APP_VERSION,
     platform: process.platform === 'win32' ? 'win32' : 'linux',
@@ -130,4 +131,193 @@ function uploadLabel(file: string): string {
   } catch {
     return path.basename(file);
   }
+}
+
+// ---------------------------------------------------------------- 下令与状态（apply / rollback）
+
+/**
+ * 升级状态目录。**跟着库走**而不是写死 `<项目>/data/`：
+ * 自检的临时实例用 `WMS_DB_FILE` 把库指到别处，写死就把临时状态落进正式目录，
+ * 反过来还可能让正式实例读到一份"上一个临时实例留下的 pending"而误报升级结果。
+ * 升级器那边（`scripts/upgrade-apply.mjs`）是同一条推导，两边必须一致。
+ */
+export function upgradeDir(): string {
+  return path.join(path.dirname(dbFileOf()), 'upgrade');
+}
+
+function dbFileOf(): string {
+  return process.env.WMS_DB_FILE ? path.resolve(process.env.WMS_DB_FILE) : path.join(ROOT_DIR, 'data', 'wms.db');
+}
+
+const pendingFile = () => path.join(upgradeDir(), 'pending.json');
+
+/** 最近一次升级/回退的状态；没做过是 null。界面用它显示进度与重启后的结果。 */
+export function readPending(): UpgradePending | null {
+  try {
+    return JSON.parse(fs.readFileSync(pendingFile(), 'utf8')) as UpgradePending;
+  } catch {
+    return null;
+  }
+}
+
+function savePending(p: UpgradePending): void {
+  fs.mkdirSync(upgradeDir(), { recursive: true });
+  p.updatedAt = new Date().toISOString();
+  fs.writeFileSync(pendingFile(), JSON.stringify(p, null, 1) + '\n');
+}
+
+/** `prev/` 里还有没有东西 —— 「回到上一版」的全部本钱就是这一份 */
+function hasPrev(): boolean {
+  try {
+    const walk = (d: string): boolean =>
+      fs.readdirSync(d, { withFileTypes: true }).some((e) => (e.isDirectory() ? walk(path.join(d, e.name)) : true));
+    return walk(path.join(upgradeDir(), 'prev'));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * "这个包刚预检过吗"的台账。
+ *
+ * 为什么要这道闸：`/apply` 照着清单往安装目录写文件，而清单里最要命的几项（依赖指纹、
+ * 迁移列表、平台）都是 `inspect` 算出来的。没有这道闸，界面上一个手滑、或一段脚本跳过
+ * 预检直接 apply，就把"看一眼"从流程里删掉了 —— 而看一眼正是整套设计的理由。
+ *
+ * 放在内存里而不是库里：它是**同一次操作序列**的凭据，不是业务事实（底线 6：业务事实
+ * 不寄存在审计日志里，同理也不该寄存在临时台账里 —— 要长期看到的东西得有自己的表）。
+ * 服务重启后需要重新预检一次，这个代价可以接受，而且顺便保证现场是重启后的新现场。
+ * 有上限、有过期：这是一张会一直往里塞的表，不设界就是内存泄漏（防爆破计数器那种雷）。
+ */
+const INSPECT_TTL_MS = 10 * 60_000;
+const INSPECT_MAX = 50;
+const inspected = new Map<string, { at: number; to: string; ok: boolean; pendingMigrations: string[] }>();
+
+/** 预检结论必须被记住一次，`/apply` 才认这个包；见上面那段 */
+export function noteInspected(uploadId: string, plan: UpgradePlan): void {
+  const cutoff = Date.now() - INSPECT_TTL_MS;
+  for (const [k, v] of inspected) if (v.at < cutoff) inspected.delete(k);
+  while (inspected.size >= INSPECT_MAX) {
+    const oldest = [...inspected.entries()].sort((a, b) => a[1].at - b[1].at)[0];
+    if (!oldest) break;
+    inspected.delete(oldest[0]);
+  }
+  inspected.set(uploadId, { at: Date.now(), to: plan.to, ok: plan.ok, pendingMigrations: plan.pendingMigrations });
+}
+
+export interface RollbackState {
+  canRollback: boolean;
+  /** 能退回去的版本；不能退时是 null */
+  prevVersion: string | null;
+  /** 不能退的时候，直接说清为什么 —— 界面不需要再编一套理由 */
+  whyNot: string | null;
+}
+
+/** 界面显示「回到上一版」按钮、以及 `/rollback` 的门口，都用这一个判断 */
+export function rollbackState(): RollbackState {
+  const p = readPending();
+  if (!p || p.mode !== 'upgrade' || p.phase !== 'done') {
+    return { canRollback: false, prevVersion: null, whyNot: '这台机器还没通过系统升级换过版本' };
+  }
+  if (!hasPrev()) {
+    return { canRollback: false, prevVersion: null, whyNot: '上一版的文件已经不在了（被手工覆盖过，或已经退过一次）' };
+  }
+  if (!p.snapshot || !fs.existsSync(path.join(upgradeDir(), p.snapshot))) {
+    return { canRollback: false, prevVersion: null, whyNot: '升级前的数据库快照不在了，退回会让结构与代码对不上' };
+  }
+  return { canRollback: true, prevVersion: p.from, whyNot: null };
+}
+
+/**
+ * 写下"要动手"的状态并分离启动升级器。**本进程随后必须退出** ——
+ * 换文件不能让还开着数据库连接的进程挡着，而 SQLite 的 WAL 也不能被两个进程轮流持有。
+ *
+ * 返回的 Promise 落定 = 升级器进程真的被创建起来（等 `spawn` 事件，见 `relaunch.ts` 里那条
+ * 实测教训：`spawn` 之后紧跟 `process.exit`，Windows 上子进程根本没被创建，
+ * 日志照打、端口却再也没有人监听）。调用方必须在它落定之后再退出，
+ * 否则"点了确认，服务停了，没人干活" —— 那种现场只能人工启动，整套功能的意义就没了。
+ */
+export async function startUpdater(): Promise<{ ok: boolean; error?: string }> {
+  const script = path.join(ROOT_DIR, 'scripts', 'upgrade-apply.mjs');
+  if (!fs.existsSync(script)) return { ok: false, error: `缺少升级器脚本 ${script}` };
+  // 升级器的 stdout/stderr 一律接到 `data/upgrade/apply.log`。
+  // 用 stdio: 'ignore' 的话，"在第一行 say() 之前就崩了"这种情况磁盘上不留任何痕迹 ——
+  // 而那时服务已经退了、界面也停了，唯一能看到现场的人不在机器前面。实测就是这么找到的坏因。
+  let fd: number | null = null;
+  try {
+    fs.mkdirSync(upgradeDir(), { recursive: true });
+    fd = fs.openSync(path.join(upgradeDir(), 'apply.log'), 'a');
+    fs.writeSync(fd, `\n===== ${new Date().toISOString()} 由服务启动 =====\n`);
+  } catch {
+    /* 开不了日志文件也别挡住升级：退回 stdout 忽略即可 */
+  }
+  let child;
+  try {
+    child = spawn(process.execPath, [script, String(process.pid)], {
+      cwd: ROOT_DIR,
+      detached: true,
+      stdio: fd === null ? 'ignore' : ['ignore', fd, fd],
+      windowsHide: true,
+    });
+    child.unref();
+  } catch (err) {
+    return { ok: false, error: (err as Error).message };
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (v: { ok: boolean; error?: string }) => {
+      if (!settled) {
+        settled = true;
+        resolve(v);
+      }
+    };
+    child.on('spawn', () => done({ ok: true }));
+    child.on('error', (err: Error) => done({ ok: false, error: err.message }));
+    setTimeout(() => done({ ok: false, error: '升级器没给出 spawn 事件' }), 3000).unref();
+  });
+}
+
+/** 升级下令：必须刚预检过**同一个包**，而且那次预检的结论是通过 */
+export function prepareUpgradeApply(uploadId: string): UpgradePending {
+  const found = resolveUpload(uploadId, 'upgrade', '升级包');
+  const rec = inspected.get(uploadId);
+  if (!rec) throw badRequest('请先点「检查升级包」看过结论，再执行升级 —— 本次操作未执行');
+  if (!rec.ok) throw badRequest('上一次预检的结论是"这个包不能用"，请先解决预检列出的问题（本次操作未执行）');
+  if (rec.to === APP_VERSION) throw badRequest(`包里就是当前版本 v${APP_VERSION}，请重新预检（本次操作未执行）`);
+
+  const p: UpgradePending = {
+    mode: 'upgrade',
+    phase: 'staged',
+    uploadId: path.basename(found.file),
+    from: APP_VERSION,
+    to: rec.to,
+    pendingMigrations: rec.pendingMigrations,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    log: [`下令升级 v${APP_VERSION} → v${rec.to}`],
+  };
+  savePending(p);
+  inspected.delete(uploadId); // 一张凭据只兑现一次：失败后要再动手，得重新预检一遍现场
+  return p;
+}
+
+/** 回退下令：照最近一次成功的升级，把文件与库一起退回去 */
+export function prepareRollback(): UpgradePending {
+  const state = rollbackState();
+  if (!state.canRollback) throw badRequest(`${state.whyNot ?? ''} —— 本次操作未执行`);
+  const last = readPending()!;
+  const p: UpgradePending = {
+    mode: 'rollback',
+    phase: 'staged',
+    from: APP_VERSION,
+    to: state.prevVersion!,
+    pendingMigrations: [],
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    log: [`下令回到 v${state.prevVersion}`],
+    swap: last.swap,
+    snapshot: last.snapshot,
+  };
+  savePending(p);
+  return p;
 }

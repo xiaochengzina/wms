@@ -543,7 +543,7 @@ D:\WMS
 │       ├── services\stock.ts ★ 库存引擎（出入库、冲销、对账）
 │       ├── services\         backup / maintenance / autostart / https / stats
 │       ├── lib\              http（错误与分页）/ auth（会话与权限）/ audit / sku / sheet
-│       └── routes\           各模块接口（90 个端点，清单见 docs\接口清单.md）
+│       └── routes\           各模块接口（92 个端点，清单见 docs\接口清单.md）
 ├── web\src\
 │   ├── pages\                Screen / Inbound / Outbound / Query / Loans /
 │   │                         Locations / Stocktake / History / ModelStats /
@@ -560,7 +560,7 @@ D:\WMS
 │                             label-* / docs-drift-check）、打包 package.mjs、运维、数据迁移
 ├── docs\
 │   ├── 架构.md               系统怎么组织的、为什么这样组织
-│   ├── 接口清单.md            全部 90 个接口：参数、请求体、返回字段、错误码
+│   ├── 接口清单.md            全部 92 个接口：参数、请求体、返回字段、错误码
 │   ├── 扩展开发指南.md        以后加功能怎么改
 │   ├── 审查标准.md            ★ 审查怎么做：七个维度、P0-P3 分级、证据要求、量化红线
 │   ├── 审查发现.md            历次审查的结论（按日期追加，带证据与严重度）
@@ -642,7 +642,7 @@ prisma CLI 等约 200MB —— 要么已经打进 `dist`，要么只在开发期
 发版流程：
 
 1. 改 `package.json` 的 `version`，并把 `CHANGELOG.md` 里属于这一轮的段落归到新版本号下
-2. `npm run verify`（= `check` + `test:browser`，全绿才往下走）
+2. `npm run verify`（= `check` + `test:browser` + `test:upgrade`，全绿才往下走）
 3. `npm run release`（一次出四个文件：两个整包 `wms-<版本>-green.zip` / `wms-<版本>-linux.tar.gz`，
    两个薄升级包 `wms-<版本>-upgrade-win.tar` / `wms-<版本>-upgrade-linux.tar`）
 4. 提交并打标签：`git tag v0.1.4 && git push --tags`
@@ -657,12 +657,19 @@ prisma CLI 等约 200MB —— 要么已经打进 `dist`，要么只在开发期
 
 ```bash
 npm run check
-# = 类型检查 + 单元测试40项 + Excel解析41项 + 完整性模糊测试（8 条不变量）
-#   + 接口回归375项 + DTO契约16个interface + queryKey约定6项
+# = 类型检查 + 单元测试43项 + Excel解析41项 + 完整性模糊测试（8 条不变量）
+#   + 接口回归387项 + DTO契约16个interface + queryKey约定6项
 #   + 并发自检 + 崩溃自愈 + 工程约定11条 + ESLint + 文档漂移自检
-#   实测 55 秒（2026-11-28 开发机；耗时随机器变，不是断言）
+#   实测 84 秒（2026-11-28 开发机；耗时随机器变，不是断言）
+#   比上一版的 55 秒涨了 29 秒：临时实例建库从 `db push` 改成 `migrate deploy` + `migrate status`
+#   （见 AGENTS.md 第一节），每条自检多跑一次迁移；换来的是"改 schema 忘写迁移"会当场红，
+#   而且自检环境和绿色包内置库一样**带迁移历史**
 
 npm run test:browser   # 上面那五条之外的 7 条界面自检一次跑完   （实测 264 秒，2026-11-28 开发机）
+npm run test:upgrade   # 升级链路真机自检：搭一个临时安装目录，真升级 / 真回退 / 真让迁移失败再自动退回
+                       # 实测 208 秒，其中 151 秒是搭环境（复制代码 + 依赖 + 建库 + seed）——
+                       # 真升级那三段各只花几秒，慢的是"准备一台像样的机器"
+                       # 只进 verify，不进 check（它要复制安装目录、真起停进程）
 ```
 
 **所有自检都不需要你先起服务**（v0.1.3 起）。它们统一走 `scripts/lib/instance.mjs`：
