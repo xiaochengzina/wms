@@ -234,7 +234,6 @@ const SIZE_SOFT = 400;
 const SIZE_BASELINE = {
   'src/server/services/stock.ts': 1051,
   'web/src/pages/Inbound.tsx': 868,
-  'web/src/pages/History.tsx': 832,
   'src/server/routes/stock.ts': 807,
   'web/src/pages/Screen.tsx': 805,
   'web/src/pages/Settings.tsx': 799,

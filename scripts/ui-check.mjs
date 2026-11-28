@@ -99,6 +99,27 @@ async function until(fn, ms = 9000) {
 }
 
 /**
+ * 关掉还开着的弹窗/抽屉。
+ *
+ * 为什么单独一个函数：留着遮罩会把**后面每一步的点击都吃掉**，表现成"一条红 + 全线超时"，
+ * 看不出根因在哪一步（本轮 stocktake 就是这样把 settings / history / users 一起拖红的）。
+ * 只在失败路径上调用 —— 成功路径上很多步骤正是要靠那个弹窗继续往下点的。
+ */
+async function closeLeftoverOverlays() {
+  for (let i = 0; i < 3; i++) {
+    const open = await page
+      .locator('.ant-modal-wrap:not([style*="display: none"]), .ant-drawer-open')
+      .count();
+    if (!open) return;
+    await page.keyboard.press('Escape').catch(() => {});
+    await page.waitForTimeout(250);
+    const closeBtn = page.locator('.ant-modal-close, .ant-drawer-close').first();
+    if (await closeBtn.count()) await closeBtn.click({ timeout: 1500 }).catch(() => {});
+    await page.waitForTimeout(250);
+  }
+}
+
+/**
  * 只看**当前打开着**的弹窗正文。
  * Screen.tsx 的两个 Modal 都没有 destroyOnHidden，关掉后 DOM 还在（只是 wrap 被 display:none），
  * 用全局 getByText 会把上一个弹窗的文案算进来 —— 于是"这条文案不该出现"的断言必然假失败。
@@ -1383,10 +1404,23 @@ await step('stocktake', async () => {
 
   await page.getByRole('button', { name: '新建盘点' }).click();
   await page.waitForTimeout(500);
-  await page.locator('.ant-modal-container .ant-select-content').nth(0).click();
-  await page.locator('.ant-select-item-option').first().click();
-  await page.locator('.ant-modal-container .ant-select-content').nth(1).click();
-  await page.locator('.ant-select-item-option').filter({ hasText: stLoc.code }).first().click();
+  try {
+    await page.locator('.ant-modal-container .ant-select-content').nth(0).click();
+    await page.locator('.ant-select-item-option').first().click();
+    await page.locator('.ant-modal-container .ant-select-content').nth(1).click();
+    await page
+      .locator('.ant-select-item-option')
+      .filter({ hasText: stLoc.code })
+      .first()
+      .click({ timeout: 8000 });
+  } catch (err) {
+    // 下拉是虚拟列表，目标库位可能在窗口外；点不到要说清是哪一步、哪个库位，
+    // 而不是留一个开着的遮罩让后面每一步都超时（本轮实测就是这样级联红成 6 条）
+    errors.push(`[stocktake] 新建盘点弹窗里选不到库位 ${stLoc.code}：${err.message.split('\n')[0]}`);
+    // 只在失败路径上收拾：成功时这个弹窗**还得开着**，下一步要点它里面的「开始盘点」
+    await closeLeftoverOverlays();
+    throw err;
+  }
   await page.getByRole('button', { name: '开始盘点' }).click();
   await page.getByText('应盘', { exact: true }).first().waitFor({ timeout: WAIT });
   await page.waitForTimeout(900);
@@ -1478,6 +1512,218 @@ await step('history', async () => {
   // 就地验导出（页面已经在出入库记录）：以前 models/loans 有断言，这一页没有，
   // 于是"导出没跟筛选"这类问题在这一页完全没人管。
   await checkExport('history', ['type', 'from']);
+});
+
+/**
+ * 出入库记录页的回归网 —— 拆 History.tsx（FlowTab / MoveTab / OrderDrawer 提到
+ * web/src/pages/history/）之前必须先有的一条。
+ *
+ * 这一页原来是整条自检里最薄的一环：只有一个"进页面 + 截图 + 量导出入口"的流程级步骤。
+ * 流程级断言的盲区恰好是巨页拆分最容易踩的：两个 render 互换、某一列忘了把 row 传下去、
+ * 筛选参数少拼一个 —— 行数不变、页面不报错，只有某一列开始说错话。
+ * 所以下面按列逐个和接口真值对，而不是"看起来有数据"。
+ */
+const FLOW_CARD = () =>
+  page.evaluate(() => {
+    const card = [...document.querySelectorAll('.ant-card')].find((c) =>
+      (c.querySelector('.ant-card-head-title')?.textContent || '').trim().startsWith('出入库流水'),
+    );
+    if (!card) return null;
+    const rows = [...card.querySelectorAll('.ant-table-tbody .ant-table-row')].map((r) =>
+      [...r.querySelectorAll('td')].map((td) => (td.innerText || '').replace(/\s+/g, ' ').trim()),
+    );
+    const head = (document.body.innerText.match(/共\s*(\d+)\s*单/) || [])[1];
+    return { rows, head };
+  });
+
+const pad = (n) => String(n).padStart(2, '0');
+const ymd = (v) => {
+  const d = new Date(v);
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+};
+const ymdhi = (v) => {
+  const d = new Date(v);
+  return `${ymd(v)} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+};
+const yuanStr = (cents) =>
+  `¥${(cents / 100).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+if (!READONLY) await step('history-truth', async () => {
+  const api = await apiGet('/history?page=1&pageSize=10');
+  const dom = await FLOW_CARD();
+  if (!dom) throw new Error('找不到「出入库流水」卡片，这一条等于没测');
+  const bad = [];
+  if (dom.rows.length !== api.items.length) {
+    bad.push(`流水表行数 界面 ${dom.rows.length} / 接口 ${api.items.length}`);
+  }
+  if (dom.head !== String(api.total)) bad.push(`页头「共 N 单」界面 ${dom.head} / 接口 ${api.total}`);
+  // 列顺序：0 业务日期 1 方向 2 状态 3 单号 4 类型 5 型号 6 配置 7 序列号 8 数量 9 金额
+  //        10 仓库 11 操作人 12 入库人 13 备注 14 操作
+  if (dom.rows.length && dom.rows[0].length < 14) {
+    bad.push(`流水表只有 ${dom.rows[0].length} 列，少于预期的 14 列（列定义被拆丢了？）`);
+  }
+  for (const cols of dom.rows) {
+    const r = api.items.find((x) => x.orderNo === cols[3]);
+    if (!r) {
+      bad.push(`界面有单号 ${cols[3]}，接口这一页里没有`);
+      continue;
+    }
+    // 这一格是两行：主显业务日期，小字是真正录入系统的时间，所以只比"以日期开头 + 录入那半句"
+    if (!cols[0].startsWith(ymd(r.bizDate))) bad.push(`${r.orderNo} 业务日期列「${cols[0]}」不是以接口 ${ymd(r.bizDate)} 开头`);
+    const shownEntry = (cols[0].match(/录入\s*([\d-]+\s[\d:]+)/) || [])[1];
+    const wantEntry = ymdhi(r.confirmedAt ?? r.createdAt).slice(5);
+    if (shownEntry !== wantEntry) bad.push(`${r.orderNo} 录入时间「${shownEntry}」≠ 接口 ${wantEntry}`);
+    const dirLabel = r.direction === 'IN' ? '入库' : '出库';
+    if (cols[1] !== dirLabel) bad.push(`${r.orderNo} 方向列「${cols[1]}」≠ ${dirLabel}`);
+    if (r.status === 'CANCELLED' && !cols[2].includes('作废')) bad.push(`${r.orderNo} 已作废却显示「${cols[2]}」`);
+    if (cols[4] !== r.typeLabel) bad.push(`${r.orderNo} 类型列「${cols[4]}」≠ 接口「${r.typeLabel}」`);
+    if (r.productNames && r.productNames.length) {
+      if (!cols[5].startsWith(r.productNames[0])) bad.push(`${r.orderNo} 型号列「${cols[5]}」不含 ${r.productNames[0]}`);
+      if (r.productNames.length > 1 && !cols[5].includes(`等 ${r.productNames.length} 种`)) {
+        bad.push(`${r.orderNo} 型号列没写「等 ${r.productNames.length} 种」：${cols[5]}`);
+      }
+    } else if (cols[5] !== '—') bad.push(`${r.orderNo} 没有型号却显示「${cols[5]}」`);
+    const spec = specLine(r.products && r.products[0]);
+    if (spec && !cols[6].includes(spec)) bad.push(`${r.orderNo} 配置列「${cols[6]}」不含 specLine「${spec}」`);
+    if (r.sns && r.sns.length) {
+      if (!cols[7].includes(r.sns[0])) bad.push(`${r.orderNo} 序列号列「${cols[7]}」不含 ${r.sns[0]}`);
+      if (r.sns.length > 1 && !cols[7].includes(`+${r.sns.length - 1}`)) bad.push(`${r.orderNo} 序列号列没写 +${r.sns.length - 1}`);
+    }
+    if (cols[8] !== `${r.totalQty} 台`) bad.push(`${r.orderNo} 数量列「${cols[8]}」≠ ${r.totalQty} 台`);
+    if (cols[9] !== yuanStr(r.totalAmountCents)) bad.push(`${r.orderNo} 金额列「${cols[9]}」≠ ${yuanStr(r.totalAmountCents)}`);
+    if (cols[11] !== r.operator) bad.push(`${r.orderNo} 操作人列「${cols[11]}」≠ 接口「${r.operator}」`);
+    const wantHandler = r.handler || '—';
+    if (cols[12] !== wantHandler) bad.push(`${r.orderNo} 入库人列「${cols[12]}」≠ 接口「${wantHandler}」`);
+    if (r.remark && !cols[13].includes(r.remark)) bad.push(`${r.orderNo} 备注列「${cols[13]}」里没有「${r.remark}」`);
+  }
+  if (bad.length) errors.push(`[history-truth] ${bad.slice(0, 8).join(' ; ')}`);
+  else console.log(`     出入库流水逐列对接口 OK（${dom.rows.length} 行 / 共 ${api.total} 单）`);
+});
+
+// 筛选必须真的进了查询：这一条防的是"筛选卡与取数参数被拆成两半，界面筛了、接口没筛"
+if (!READONLY) await step('history-filter', async () => {
+  const bad = [];
+  const one = (await apiGet('/history?direction=OUT&page=1&pageSize=1')).items[0];
+  if (!one) throw new Error('接口里没有出库单，筛选这一条等于没测');
+
+  // v6 的下拉可点击区是 .ant-select-content（.ant-select-selector 是 v5 的，量不到也点不到）
+  await page.locator('.ant-select-content').first().click();
+  await page.waitForTimeout(500);
+  await page
+    .locator('.ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option-content', { hasText: '只看出库' })
+    .first()
+    .click();
+  await page.waitForTimeout(1400);
+  const domOut = await FLOW_CARD();
+  const apiOut = await apiGet('/history?direction=OUT&page=1&pageSize=10');
+  const all = await apiGet('/history?page=1&pageSize=1');
+  if (!domOut) throw new Error('筛选后找不到流水卡片');
+  if (domOut.rows.length !== apiOut.items.length) {
+    bad.push(`只看出库：界面 ${domOut.rows.length} 行 / 接口 ${apiOut.items.length} 行`);
+  }
+  for (const cols of domOut.rows) if (cols[1] !== '出库') bad.push(`方向筛选后界面仍有「${cols[1]}」`);
+  if (apiOut.total >= all.total) bad.push(`direction=OUT 的接口 total(${apiOut.total}) 没收窄过全部(${all.total})，参数可能没送到后端`);
+
+  // 关键字：按单号查应当只剩这一单
+  await page.getByPlaceholder('单号 / SN / 型号').fill(one.orderNo);
+  // 关键字必须回车：FlowTab 的 onValuesChange 写的是"改的不是 keyword 才自动提交"，
+  // 因为逐字符发请求等于每敲一个字打一次库。少这一句，筛选根本没生效，断言就会假失败。
+  await page.getByPlaceholder('单号 / SN / 型号').press('Enter');
+  await page.waitForTimeout(1600);
+  const domKw = await FLOW_CARD();
+  if (!domKw) throw new Error('关键字筛选后找不到流水卡片');
+  if (domKw.rows.length !== 1 || domKw.rows[0][3] !== one.orderNo) {
+    bad.push(`按单号 ${one.orderNo} 筛选：界面得到 ${domKw.rows.length} 行 ${domKw.rows.map((c) => c[3]).join('/')}`);
+  }
+  await page.getByRole('button', { name: '重置' }).click();
+  await page.waitForTimeout(1200);
+  const domReset = await FLOW_CARD();
+  if (domReset && domReset.rows.length < apiOut.items.length) {
+    bad.push(`重置后行数没回来（${domReset.rows.length} < ${apiOut.items.length}），筛选状态没清干净`);
+  }
+  if (bad.length) errors.push(`[history-filter] ${bad.slice(0, 6).join(' ; ')}`);
+  else console.log(`     筛选与重置对接口 OK（出库 ${apiOut.items.length} 行 / 按单号命中 1 行）`);
+});
+
+// 详情抽屉：拆成 history/OrderDrawer.tsx 后最容易接错的是"传进去的 row 与取数的 id 不是同一单"
+if (!READONLY) await step('history-drawer', async () => {
+  const api = await apiGet('/history?page=1&pageSize=10');
+  if (!api.items.length) throw new Error('流水里没有单据，抽屉这一条等于没测');
+  const bad = [];
+  const firstRowNo = (await FLOW_CARD())?.rows?.[0]?.[3];
+  const row = api.items.find((x) => x.orderNo === firstRowNo);
+  if (!row) throw new Error(`流水第一行 ${firstRowNo} 在接口结果里找不到，抽屉这一条测不了`);
+  try {
+    await page.getByRole('button', { name: '详情' }).first().click();
+    await page.waitForTimeout(1400);
+    const drawer = await page.evaluate(() => {
+      // v6 的抽屉没有 .ant-drawer-content 这个类（那是 v5 的），量不到就会得到"抽屉没打开"的假结论
+      const d = [...document.querySelectorAll('.ant-drawer')].pop();
+      if (!d) return null;
+      return {
+        title: (d.querySelector('.ant-drawer-header')?.textContent || '').replace(/\s+/g, ' ').trim(),
+        text: (d.innerText || '').replace(/\s+/g, ' '),
+        rows: d.querySelectorAll('.ant-table-tbody .ant-table-row').length,
+      };
+    });
+    if (!drawer) throw new Error('点「详情」没有打开抽屉');
+    if (!drawer.title.includes(firstRowNo)) bad.push(`抽屉标题是「${drawer.title}」，点的却是 ${firstRowNo}`);
+    // 详情接口按内部 id 取（不是单号）：抽屉自己也是这么发的，用单号打会 404 然后被当成"抽屉坏了"
+    const detail = await apiGet(`/${row.direction === 'IN' ? 'inbound' : 'outbound'}/${row.id}`);
+    if (detail?.orderNo !== firstRowNo) bad.push(`抽屉对应的单据是 ${detail?.orderNo}，点的却是 ${firstRowNo}（row 与 id 接错）`);
+    for (const l of detail?.lines ?? []) {
+      for (const sn of l.sns ?? []) if (!drawer.text.includes(sn)) bad.push(`明细里的 ${sn} 没出现在抽屉中`);
+    }
+    if ((detail?.lines?.length ?? 0) > 0 && drawer.rows <= detail.lines.length) {
+      bad.push(`抽屉表格只有 ${drawer.rows} 行，明细有 ${detail.lines.length} 条却没展开成"每条几行"的结构`);
+    }
+    if (bad.length) errors.push(`[history-drawer] ${bad.slice(0, 6).join(' ; ')}`);
+    else console.log(`     详情抽屉与接口一致（${firstRowNo} / ${detail?.lines?.length ?? 0} 条明细）`);
+  } finally {
+    // 一定要关掉：留着遮罩会把下一步（切 Tab）的点击全吃掉，表现成"另一条自己超时"
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(700);
+  }
+});
+
+// Tab 2 库位移动记录：from→to 是两列拼一列，拆文件时最容易被拆成两列或拼反
+if (!READONLY) await step('history-moves', async () => {
+  await page.locator('.ant-tabs-tab', { hasText: '库位移动记录' }).click();
+  await page.waitForTimeout(1400);
+  const api = await apiGet('/history/moves?page=1&pageSize=10');
+  const dom = await page.evaluate(() => {
+    const card = [...document.querySelectorAll('.ant-card')].find((c) =>
+      (c.querySelector('.ant-card-head-title')?.textContent || '').trim().startsWith('库位移动流水'),
+    );
+    if (!card) return null;
+    return {
+      rows: [...card.querySelectorAll('.ant-table-tbody .ant-table-row')].map((r) =>
+        [...r.querySelectorAll('td')].map((td) => (td.innerText || '').replace(/\s+/g, ' ').trim()),
+      ),
+      head: (document.body.innerText.match(/共\s*(\d+)\s*次/) || [])[1],
+    };
+  });
+  if (!dom) throw new Error('找不到「库位移动流水」卡片，这一条等于没测');
+  const bad = [];
+  if (dom.rows.length !== api.items.length) bad.push(`移动记录行数 界面 ${dom.rows.length} / 接口 ${api.items.length}`);
+  if (dom.head !== String(api.total)) bad.push(`「共 N 次」界面 ${dom.head} / 接口 ${api.total}`);
+  dom.rows.forEach((cols, i) => {
+    const r = api.items[i];
+    if (!r) return;
+    if (cols[0] !== ymdhi(r.at)) bad.push(`时间列「${cols[0]}」≠ ${ymdhi(r.at)}`);
+    if (cols[1] !== r.operator) bad.push(`操作人列「${cols[1]}」≠ 接口「${r.operator}」`);
+    const path = `${r.from} → ${r.to}`;
+    if (cols[2] !== path) bad.push(`移动路径列「${cols[2]}」≠「${path}」（from/to 拼反或拆成两列？）`);
+    if (cols[3] !== `${r.count} 台`) bad.push(`台数列「${cols[3]}」≠ ${r.count} 台`);
+    if (r.sns && r.sns.length && !r.sns.slice(0, 3).every((sn) => cols[4].includes(sn))) {
+      bad.push(`序列号列「${cols[4]}」没列出前 ${Math.min(3, r.sns.length)} 台`);
+    }
+    if (r.warehouse && cols[5] !== r.warehouse) bad.push(`仓库列「${cols[5]}」≠ 接口「${r.warehouse}」`);
+  });
+  if (bad.length) errors.push(`[history-moves] ${bad.slice(0, 6).join(' ; ')}`);
+  else console.log(`     库位移动记录逐列对接口 OK（${dom.rows.length} 行 / 共 ${api.total} 次）`);
+  await page.locator('.ant-tabs-tab', { hasText: '出入库记录' }).first().click();
+  await page.waitForTimeout(700);
 });
 
 /**
