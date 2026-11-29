@@ -1667,6 +1667,145 @@ await step('loans', async () => {
   await shot('17-loans');
 });
 
+/**
+ * 待还清单的**写动线**（2026-11-29 补）。
+ *
+ * 上面那条 `loans` 守的是筛选与控件形状（相机按钮、导出格式、输入框对齐），
+ * 也就是说这一页**两个真正的写操作从来没在界面层测过**：「续借」和「归还」。
+ * 归还尤其值得钉：它不是改一个字段，而是**自动生成并确认一张入库单** ——
+ * 机器状态、库位、流水、单据四件事要同时落下，而界面上只剩一行提示。
+ *
+ * 判据全部走**绝对值**（吸取 `stocktake` 那一刀的教训：相对判据抓不到两边一起错）：
+ *   · 续借弹窗默认日期 == 接口里的应还日 +30 天（应还日过期时用今天 +30）；
+ *   · 我改成 2027-03-01 之后，接口 `dueDate` 必须就是它；
+ *   · 归还之后：这台机器**从清单消失**、状态回 IN_STOCK、库位 == 我选的那一个、
+ *     流水条数**恰好 +1**、界面提示里的入库单号在 `/inbound` 里确实是 CONFIRMED；
+ *   · 列表那一行要真的消失（这条的靶子是"成功后没刷新"——数据没了却不报错的那一类）。
+ */
+if (!READONLY) await step('loans-flow', async () => {
+  const bad = [];
+  const NEW_DUE = '2027-03-01';
+
+  await page.locator('.ant-menu-item', { hasText: '待还清单' }).first().click();
+  await page.getByText('借出和送修的机器都在这儿').waitFor({ timeout: WAIT });
+  await page.waitForTimeout(800);
+
+  const all = await apiGet('/loans?pageSize=50');
+  const pick = (all.items ?? []).find((x) => x.kind === 'LOAN');
+  if (!pick) {
+    console.log('     （当前没有"借出中"的机器，loans-flow 没法测 —— 这不是通过）');
+    return;
+  }
+
+  // 用关键词把这一台单独筛出来：后面"它从清单消失"才有唯一判据
+  await page.getByPlaceholder(/序列号 \/ 型号 \/ 客户/).fill(pick.sn);
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(1000);
+  if ((await page.locator('.ant-table-tbody .ant-table-row').count()) !== 1) {
+    bad.push(`按 SN ${pick.sn} 筛完应有 1 行，实际 ${(await page.locator('.ant-table-tbody .ant-table-row').count())} 行`);
+  }
+
+  const row = page.locator('.ant-table-tbody .ant-table-row').filter({ hasText: pick.sn }).first();
+  /**
+   * 只作用于**当前打开着**的那个弹窗。
+   * 这一页有两个 Modal（归还 / 续借）且都没有 destroyOnHidden，关着的那个 DOM 还在，
+   * 不加这层限定就会点到隐藏弹窗的按钮（2026-11-29 第一轮：日期框里按 Enter 已经把续借
+   * 表单提交、弹窗关掉，再点 `.ant-modal-footer button.ant-btn-primary` 就是 30 秒超时）。
+   */
+  const VISIBLE = '.ant-modal-wrap:not([style*="display: none"])';
+  const visibleOk = () => page.locator(`${VISIBLE} .ant-modal-footer button.ant-btn-primary`).first();
+
+  /* ---------------- 1. 续借：默认 +30 天，改日期要真的落到接口上 ---------------- */
+
+  await row.getByRole('button', { name: /续\s*借/ }).click();
+  await page.waitForTimeout(600);
+  const dueInput = page.locator(`${VISIBLE} input`).first();
+  const shown = (await dueInput.inputValue()).trim();
+  // 默认值口径：应还日还没过期就从应还日往后 30 天，已经过期就从**今天**往后 30 天
+  const base = pick.dueDate && new Date(pick.dueDate) > new Date() ? new Date(pick.dueDate) : new Date();
+  const plus30 = new Date(base.getTime() + 30 * 86_400_000);
+  const want = `${plus30.getFullYear()}-${String(plus30.getMonth() + 1).padStart(2, '0')}-${String(plus30.getDate()).padStart(2, '0')}`;
+  if (shown !== want) bad.push(`续借弹窗默认日期是「${shown}」，按口径应是「${want}」（原应还 ${pick.dueDate ?? '未设'}）`);
+  else console.log(`     续借默认 +30 天 OK（${shown}）`);
+
+  await dueInput.fill(NEW_DUE);
+  await dueInput.press('Enter');
+  await page.waitForTimeout(400);
+  // Enter 可能已经把表单提交了（弹窗随之关掉）——那也算走通，不再点一次
+  if (await visibleOk().count()) await visibleOk().click();
+  await page.getByText(`已把 ${pick.sn} 的应还日期改到`).first().waitFor({ timeout: WAIT }).catch(() => {
+    bad.push('续借之后没有出现「已把 … 的应还日期改到 …」提示');
+  });
+  await page.waitForTimeout(900);
+  const afterExtend = await apiGet(`/loans?q=${pick.sn}&pageSize=5`);
+  const gotDue = (afterExtend.items ?? []).find((x) => x.sn === pick.sn)?.dueDate ?? '';
+  if (!String(gotDue).startsWith(NEW_DUE)) bad.push(`续借说成功了，接口里的应还日却还是「${gotDue || '空'}」（应为 ${NEW_DUE}）`);
+
+  /* ---------------- 2. 归还：一张入库单要真的落下 ---------------- */
+
+  const ledgerBefore = (await apiGet('/stock/ledger?pageSize=1')).total;
+  const screen = await apiGet('/stock/screen');
+  await row.getByRole('button', { name: /归\s*还/ }).click();
+  await page.waitForTimeout(700);
+  await page.locator(`${VISIBLE} .ant-select-content`).click();
+  await page.waitForTimeout(500);
+  const option = page
+    .locator('.ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option:not(.ant-select-item-option-disabled)')
+    .first();
+  const optionText = (await option.innerText()).replace(/\s+/g, ' ').trim();
+  // 选项文案长这样：「总仓 / A-01-01（现有 4 台）」—— 取斜杠后面那段才是库位编码
+  const locCode = (optionText.match(/\/\s*([^（(\s]+)/) ?? [])[1] ?? optionText.split(' ').pop();
+  const locId = (screen.locations ?? []).find((l) => l.code === locCode)?.id ?? null;
+  if (!locId) bad.push(`归还弹窗里选的库位「${optionText}」在 /stock/screen 里找不到，后面的对账没法做`);
+  await option.click();
+  await page.waitForTimeout(300);
+  await visibleOk().click();
+
+  const backToast = await until(async () => {
+    const t = await page.evaluate(() =>
+      [...document.querySelectorAll('.ant-message-notice')].map((n) => (n.innerText || '')).join(' | '),
+    );
+    return t.includes('入库单') ? t : null;
+  }, 9000);
+  if (!backToast) bad.push('点「确认归还」之后没有出现带入库单号的成功提示');
+  else {
+    const orderNo = (backToast.match(/RK[\w-]+/) ?? [])[0] ?? '';
+    if (!orderNo) bad.push(`提示里没有入库单号：${backToast.slice(0, 120)}`);
+    else {
+      const io = await apiGet(`/inbound?q=${orderNo}&pageSize=5`);
+      const order = (io.items ?? []).find((x) => x.orderNo === orderNo);
+      if (!order) bad.push(`提示说生成了 ${orderNo}，/inbound 里却查不到这张单`);
+      else if (order.status !== 'CONFIRMED') bad.push(`${orderNo} 状态是 ${order.status}，归还单应当直接 CONFIRMED（只有 CONFIRMED 才动库存）`);
+      else if (order.totalQty !== 1) bad.push(`${orderNo} 合计 ${order.totalQty} 台，归还一台应当是 1`);
+    }
+  }
+
+  const serialNow = await apiGet(`/stock/serials?sn=${pick.sn}&pageSize=5`);
+  const machine = (serialNow.items ?? []).find((x) => x.sn === pick.sn);
+  if (!machine) bad.push(`归还之后按 SN 查不到 ${pick.sn} 了`);
+  else {
+    if (machine.status !== 'IN_STOCK') bad.push(`归还后状态应是 IN_STOCK，接口给的是 ${machine.status}`);
+    if (locId && machine.locationId !== locId) bad.push(`归还后库位应是「${locCode}」，接口给的是 ${machine.locationId}`);
+  }
+  const stillOut = (await apiGet(`/loans?q=${pick.sn}&pageSize=5`)).items ?? [];
+  if (stillOut.some((x) => x.sn === pick.sn)) bad.push(`归还之后 ${pick.sn} 还挂在待还清单里`);
+
+  // 流水必须**恰好多一条**：少一条 = 归还没记账；多一条 = 顺手写了两笔（更难查）
+  const ledgerAfter = (await apiGet('/stock/ledger?pageSize=1')).total;
+  if (ledgerAfter !== ledgerBefore + 1) {
+    bad.push(`归还应当只写一条流水：${ledgerBefore} → ${ledgerAfter}`);
+  }
+
+  // 界面这一行要自己消失（靶子 = 成功后没刷新：数据其实变了，人却以为没生效）
+  await page.waitForTimeout(1500);
+  const rowGone = (await page.locator('.ant-table-tbody .ant-table-row').count()) === 0;
+  if (!rowGone) bad.push(`归还成功、接口里也没了，界面上却还留着 ${pick.sn} 这一行（刷新漏了）`);
+
+  if (bad.length) errors.push(`[loans-flow] ${bad.slice(0, 6).join(' ; ')}`);
+  else console.log(`     借出续借与归还动线 OK（默认 +30 天 / 改期落库 / 自动生成并确认 ${locCode} 的入库单 / 状态与库位与流水都对上）`);
+  await shot('17b-loans-flow');
+});
+
 // ---------------------------------------------------------------- 盘点
 await step('stocktake', async () => {
   await page.locator('.ant-menu-item', { hasText: '盘点' }).first().click();
