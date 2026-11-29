@@ -1,0 +1,213 @@
+/**
+ * 「界面走查」工装层 —— 与 `ui-check.mjs` 的分工必须说清，否则会被当成第二套自检：
+ *
+ * - `ui-check.mjs` 是**回归网**：它知道"点哪个按钮应该发生什么"，防的是"改坏了"。
+ *   它的步骤是写死的，**没写到的东西它不会去碰，也不会告诉你没碰过**。
+ * - 这里是**覆盖面台账**：它把「角色 × 页面 × 页面上每一个能操作的东西」摊开，
+ *   跑完必须能打印"谁被点过、谁从没被点过"，并把这份名单钉成只许变短的棘轮。
+ *   防的是另一类问题：**你以为测全了，其实漏了一整个入口**（`test:label-pages` 就是
+ *   选器坏了很久没人发现，因为它不在门禁里、也没人证明它跑到了东西）。
+ *
+ * 本文件只放"怎么开浏览器、怎么读导航表、怎么列控件、怎么记账"；
+ * 场景本身在 `scripts/walkthrough.mjs`。
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import { launchBrowser, WAIT } from './browser.mjs';
+import { checkTarget } from './instance.mjs';
+import { ROLE_PERMISSIONS } from '../../src/shared/constants.ts';
+
+const APP = path.resolve(path.dirname(new URL(import.meta.url).pathname).replace(/^\/([A-Za-z]:)/, '$1'), '../..');
+
+/**
+ * 从 `AppShell.tsx` 里读出导航表（页面 → 需要哪个权限 → 分组）。
+ *
+ * 为什么不 import 它，也不用手抄一份清单：那个文件里有 JSX，Node 的原生类型剥离不处理 JSX，
+ * 而手抄一份"页面要什么权限"正是这整套代码最忌的**第二处真相**（`LIMITS`、`specLine`、
+ * `RESTORE_PHRASE` 管的都是同一种病）。读源码 + 解析失败就报错，是唯一两边都不会漂的做法。
+ *
+ * **解析结果为空必须抛**，不能返回空数组往下跑：空表会让"菜单权限矩阵"变成一条
+ * 永远绿的死检查（这个仓库为这类事掉过五次）。
+ */
+export function readNav() {
+  const src = fs.readFileSync(path.join(APP, 'web', 'src', 'ui', 'AppShell.tsx'), 'utf8');
+  const start = src.indexOf('export const NAV');
+  const end = src.indexOf('] as const', start);
+  if (start < 0 || end < 0) throw new Error('AppShell.tsx 里找不到 `export const NAV = [...] as const`，导航表换了写法，走查台账需要先更新读法');
+  const out = [];
+  for (const line of src.slice(start, end).split('\n')) {
+    const m = line.match(/key:\s*'([^']+)'.*?label:\s*'([^']+)'.*?perm:\s*'([^']+)'/);
+    if (m) out.push({ key: m[1], label: m[2], perm: m[3] });
+  }
+  if (out.length < 8) {
+    throw new Error(`从 AppShell.tsx 只解析出 ${out.length} 个导航项（少于 8 个说明解析失败，不是"系统只有这么点页面"）`);
+  }
+  return out;
+}
+
+/** 这个角色**应该**看到哪些页面（取自 shared 的 ROLE_PERMISSIONS，与菜单过滤同一份依据） */
+export function pagesForRole(role) {
+  const perms = ROLE_PERMISSIONS[role];
+  if (!perms) throw new Error(`shared/constants.ts 里没有角色「${role}」`);
+  return readNav().filter((n) => perms.includes(n.perm));
+}
+
+/**
+ * 页面上"能操作的东西"清单。
+ *
+ * 排除侧栏菜单（那是导航，不是页面控件）与顶栏（全站共用，单独走一遍）；
+ * 只数**当前可见**的（隐藏的弹窗/抽屉里那些点不到，算进去会让台账永远补不完）。
+ *
+ * 键用 `kind|文本|同文本序号`：文本比 CSS 类名稳定（v6 把 `.ant-select-selector` 改成
+ * `.ant-select-content` 那次，散在各处的选择器一夜之间全成 null）。
+ */
+export async function inventory(page) {
+  const raw = await page.evaluate(() => {
+    const SEL = 'button, a, input, textarea, select, .ant-select, .ant-tabs-tab, .ant-switch, .ant-radio-button-wrapper, [role="button"]';
+    const skip = (el) =>
+      el.closest('.ant-menu') ||
+      el.closest('.ant-layout-header') ||
+      // 只排掉"根本看不见"的：隐藏的弹窗/抽屉里的控件点不到，算进台账永远补不完。
+      // 注意**不要**排掉弹窗底部的确定按钮 —— 那正是最该被记一笔的操作（第一版排掉了它，
+      // 于是"建盘点单"这条流程永远扫不到「开始盘点」，症状长得像界面少了按钮）。
+      !!el.closest('[style*="display: none"]') ||
+      el.getAttribute('type') === 'hidden';
+    const out = [];
+    const seen = new Map();
+    for (const el of document.querySelectorAll(SEL)) {
+      if (skip(el)) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width < 4 || r.height < 4) continue;
+      const tag = el.tagName.toLowerCase();
+      // 种类一律给中文名：这份台账是要给人读的（"按钮 / 下拉 / 输入框"），
+      // 而不是 DOM 标签名 —— 上一版把 <button> 记成 'button'，场景里写 '按钮' 就永远匹配不上，
+      // 症状是"扫不到控件"，看着像界面少了按钮。
+      let kind =
+        tag === 'button' ? '按钮'
+        : tag === 'a' ? '链接'
+        : tag === 'textarea' ? '文本框'
+        : tag === 'select' ? '下拉'
+        : tag === 'input'
+          ? (el.type === 'search' ? '搜索框' : el.type === 'checkbox' ? '复选框' : el.type === 'radio' ? '单选' : '输入框')
+          : tag;
+      if (el.classList.contains('ant-select')) kind = '下拉';
+      else if (el.classList.contains('ant-tabs-tab')) kind = '标签页';
+      else if (el.classList.contains('ant-switch')) kind = '开关';
+      else if (el.classList.contains('ant-radio-button-wrapper')) kind = '分段';
+      // 用 role="button" 标出来的可点卡片（大屏的库位格就是这种）落到了标签名 `div` 上，
+      // 台账里写 `div|库位 A-01-01…` 读不出它是什么，统一叫"可点格子"
+      else if (el.getAttribute('role') === 'button') kind = '可点格子';
+      else if (!/[一-龥]/.test(kind)) kind = '其它';
+      const text = (el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.textContent || '').replace(/\s+/g, ' ').trim();
+      if (!text && kind !== '输入框' && kind !== '搜索框' && kind !== '下拉') continue;
+      const label = text.slice(0, 26) || '(无名)';
+      const n = (seen.get(kind + label) ?? 0) + 1;
+      seen.set(kind + label, n);
+      out.push({ kind, label, nth: n, key: `${kind}|${label}` });
+    }
+    return out;
+  });
+  return raw;
+}
+
+/**
+ * 走查会话：一个临时实例 + 一个浏览器，按角色开独立上下文
+ * （会话是 Cookie，多身份必须各用各的罐子，否则后一个角色会顶掉前一个的登录态）。
+ */
+export async function startWalk({ name = 'walk' } = {}) {
+  const inst = await checkTarget({ name, web: true });
+  const browser = await launchBrowser();
+  const problems = [];
+  const opened = [];
+
+  /** 以某个账号身份开一个页面：走**界面登录**，不走接口塞 Cookie —— "能不能进系统"本身就是要验的一环 */
+  async function openAs(username, password) {
+    const context = await browser.newContext({ viewport: { width: 1600, height: 900 }, locale: 'zh-CN' });
+    await context.addInitScript(() => {
+      window.print = () => undefined;
+    });
+    const page = await context.newPage();
+    page.on('console', (m) => {
+      if (m.type() === 'error') problems.push(`[console:${username}] ${m.text()}`);
+    });
+    page.on('pageerror', (e) => problems.push(`[pageerror:${username}] ${e.message}`));
+    page.on('response', (res) => {
+      if (res.status() >= 400 && res.url().includes('/api/')) {
+        problems.push(`[http ${res.status()}:${username}] ${res.request().method()} ${res.url()}`);
+      }
+    });
+    await page.goto(inst.base, { waitUntil: 'domcontentloaded' });
+    await page.getByPlaceholder('用户名').waitFor({ timeout: WAIT });
+    await page.getByPlaceholder('用户名').fill(username);
+    await page.getByPlaceholder('密码').fill(password);
+    await page.getByRole('button', { name: /登\s*录/ }).click();
+    await page.waitForTimeout(1200);
+    opened.push({ context, page });
+    return { context, page };
+  }
+
+  async function stop() {
+    for (const o of opened) await o.context.close().catch(() => undefined);
+    await browser.close().catch(() => undefined);
+    await inst.stop().catch(() => undefined);
+  }
+
+  return { inst, browser, problems, openAs, stop, WAIT };
+}
+
+/**
+ * 台账：`touched` 是"这一轮真的被点过/填过"的控件键，`seen` 是"看见过"的。
+ * 未覆盖 = `seen - touched`。**只有 seen 没有 touched 的账，就等于没记**：
+ * 所以 `bless` 会把当前名单原样打出来，贴回脚本当棘轮基线（只许变短）。
+ */
+export class Ledger {
+  constructor() {
+    this.seen = new Map();
+  }
+
+  /**
+   * 登记某页面被看见的控件。
+   *
+   * 台账按「页面 × 控件」记，**不分角色**：同一个按钮仓管点过就算测过（它们是同一段代码），
+   * 角色这一维由身份矩阵单独负责（菜单可见集 + 直达 URL 的 403），别在两个地方各记一遍账。
+   * 但记下"哪些角色看得见它"，报告里能看出某个入口是不是只有 admin 才摸得到。
+   */
+  observe(pageKey, role, items) {
+    for (const it of items) {
+      const k = `${pageKey}::${it.key}`;
+      const cur = this.seen.get(k);
+      if (!cur) this.seen.set(k, { pageKey, roles: [role], touched: false, ...it });
+      else if (!cur.roles.includes(role)) cur.roles.push(role);
+    }
+    return this.seen.size;
+  }
+
+  /**
+   * 记一笔"这个控件真的被操作过"。
+   * 返回 false 表示台账里没有这个键 —— 调用方必须把这种"点了但没记账"报成失败：
+   * 否则场景里写错一个键名，每步都显示 ✓ 而覆盖率一步没动。
+   */
+  touch(pageKey, key) {
+    const k = `${pageKey}::${key}`;
+    const hit = this.seen.get(k);
+    if (!hit) return false;
+    hit.touched = true;
+    return true;
+  }
+
+  untouched() {
+    return [...this.seen.entries()].filter(([, v]) => !v.touched).map(([k]) => k);
+  }
+
+  /** 按页面汇总看见 / 点到多少（报告用，也是"台账自己在干活"的证据） */
+  statsByPage() {
+    const byPage = new Map();
+    for (const v of this.seen.values()) {
+      const row = byPage.get(v.pageKey) ?? { seen: 0, touched: 0 };
+      row.seen += 1;
+      if (v.touched) row.touched += 1;
+      byPage.set(v.pageKey, row);
+    }
+    return byPage;
+  }
+}
