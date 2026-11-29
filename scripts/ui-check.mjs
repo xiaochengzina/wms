@@ -2345,6 +2345,16 @@ if (!READONLY) await step('users-crud', async () => {
   };
 
   /**
+   * 只读**当前打开着**的那个弹窗里的输入框。
+   * 必须限定"没被 display:none 收起的 wrap"：上一个弹窗的离场动画期间 DOM 还在，
+   * 读错对象会把"自检自己的时序问题"报成产品的缺陷。
+   */
+  const openModalInputValues = async () =>
+    page
+      .locator('.ant-modal-wrap:not([style*="display: none"]) input')
+      .evaluateAll((els) => els.map((e) => (e.value ?? '').trim()));
+
+  /**
    * 独立于界面会话的一次登录。
    * 必须用 node 的 fetch，不能用 `context.request` —— 后者和页面共用 Cookie 罐，
    * 用它登录一次会把后面每一步的身份换成这个测试账号，表现成"别的面板忽然没权限"。
@@ -2367,9 +2377,10 @@ if (!READONLY) await step('users-crud', async () => {
     // ---- 1. 前端校验先拦一次：用户名 2 位不该发出 POST
     await page.getByRole('button', { name: '新增用户' }).click();
     await page.waitForTimeout(500);
-    // 新建态必须是空的：外部 form 实例的 store 不随弹窗重挂载重置，残留会直接写进新账号
-    const blankAtCreate = await page.locator('.ant-modal input').evaluateAll((els) => els.map((e) => e.value));
-    if (blankAtCreate.some((v) => v)) bad.push(`「新增用户」弹窗不是空的，残留了上一个对象的值：${JSON.stringify(blankAtCreate)}`);
+    // 新建态必须是空的。注意：**这一次还没有"编辑过别人"这个前情，所以它单独存在时是装饰**，
+    // 真正有咬合力的是第 3 步之后那一次（见 3b）。
+    const blankAtCreate = await openModalInputValues();
+    if (blankAtCreate.some((v) => v)) bad.push(`第一次打开「新增用户」就不是空的：${JSON.stringify(blankAtCreate)}`);
     await page.getByPlaceholder('用于登录，如 zhangsan').fill(USER.slice(0, 2));
     await page.getByPlaceholder('至少 6 位').fill(PWD1);
     await page.getByPlaceholder('真实姓名').fill(NAME);
@@ -2432,6 +2443,28 @@ if (!READONLY) await step('users-crud', async () => {
       if (afterEdit.displayName !== NAME2) bad.push(`姓名没落到库里：${afterEdit.displayName}`);
       if (afterEdit.role !== 'VIEWER') bad.push(`角色没落到库里：${afterEdit.role}`);
     }
+
+    // ---- 3b. 刚编辑过别人，再打开「新增用户」必须是空的
+    // 这条才是有咬合力的位置：`openCreate` 里那句显式清空一旦被删掉，store 还留着上一个账号的
+    // 姓名与角色（`preserve` 默认开着，字段卸载不清值），直接点保存就把**别人的角色**写进一个全新账号。
+    await page.getByRole('button', { name: '新增用户' }).click();
+    await page.waitForTimeout(600);
+    const staleAtCreate = await openModalInputValues();
+    if (staleAtCreate.some((v) => v)) {
+      bad.push(`编辑过「${NAME2}」之后再打开「新增用户」，表单里还留着值：${JSON.stringify(staleAtCreate)}`);
+    } else console.log('     新建表单没继承上一个账号的值');
+    // 角色那格不是 input（Select 的显示值在 `.ant-select-content` 上），只查 input 会漏掉它 ——
+    // 而漏掉的恰好是最贵的那一格：把上一个账号的角色带进一个全新账号。
+    const roleShown = await page
+      .locator('.ant-modal-wrap:not([style*="display: none"]) .ant-select-content')
+      .first()
+      .innerText()
+      .catch(() => '');
+    if (!roleShown.includes('仓管员')) {
+      bad.push(`编辑过别人之后打开「新增用户」，角色那格是「${roleShown}」，不是新建默认的「仓管员」`);
+    }
+    await page.getByRole('button', { name: /取\s*消/ }).click();
+    await page.waitForTimeout(500);
 
     // ---- 4. 停用 → 会话下线文案 → 启用（都按接口为准，不看界面自己说什么）
     const row = page.locator('.ant-table-tbody .ant-table-row').filter({ hasText: USER });
