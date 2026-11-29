@@ -112,18 +112,41 @@ function makeSn(i) {
 }
 
 console.log('1/7 基础资料…');
-const wh = await prisma.warehouse.upsert({ where: { code: 'WH001' }, create: { code: 'WH001', name: '总仓' }, update: {} });
-const existingLocs = await prisma.location.count({ where: { warehouseId: wh.id } });
-if (existingLocs < N_LOCS) {
-  await prisma.location.createMany({
-    data: Array.from({ length: N_LOCS - existingLocs }, (_, i) => ({
-      warehouseId: wh.id,
-      code: `L-${String(Math.floor(i / 10) + 1).padStart(2, '0')}-${String((i % 10) + 1).padStart(2, '0')}`,
-      name: `${Math.floor(i / 10) + 1}排${(i % 10) + 1}列`,
-    })),
-  });
+/**
+ * 两个仓库。**只有一个仓库的演示库点不出调拨** —— 界面上那条「一出一进两条流水、时间相同」
+ * 和「撤销调拨」都只能靠接口回归覆盖，2026-11-29 他要求把第二个仓造出来，让这条路能在界面上走。
+ * 分仓的机器有两个来源：一部分直接采购进分仓（分仓直采），一部分靠调拨过去（下面第 5 步）。
+ */
+const whMain = await prisma.warehouse.upsert({ where: { code: 'WH001' }, create: { code: 'WH001', name: '总仓' }, update: {} });
+const whBranch = await prisma.warehouse.upsert({
+  where: { code: 'WH002' },
+  create: { code: 'WH002', name: '分仓（华东）', address: '演示数据，可自行改', manager: '仓管2' },
+  update: {},
+});
+const warehouses = [whMain, whBranch];
+/** 每个仓自己的库位（分仓少一些，编码前缀也不同，界面上才好认） */
+async function ensureLocations(warehouseId, count, prefix, rows) {
+  const have = await prisma.location.count({ where: { warehouseId } });
+  if (have < count) {
+    await prisma.location.createMany({
+      data: Array.from({ length: count - have }, (_, i) => ({
+        warehouseId,
+        code: `${prefix}-${String(Math.floor(i / 10) + 1).padStart(2, '0')}-${String((i % 10) + 1).padStart(2, '0')}`,
+        name: `${prefix} ${Math.floor(i / 10) + 1}排${(i % 10) + 1}列`,
+      })),
+    });
+  }
+  rows.push(...(await prisma.location.findMany({ where: { warehouseId } })));
 }
-const locations = await prisma.location.findMany({ where: { warehouseId: wh.id } });
+const N_LOCS_BRANCH = Math.max(4, Math.round(N_LOCS / 5));
+const locsByWh = new Map();
+for (const [i, w] of warehouses.entries()) {
+  const list = [];
+  await ensureLocations(w.id, i === 0 ? N_LOCS : N_LOCS_BRANCH, i === 0 ? 'L' : 'F', list);
+  locsByWh.set(w.id, list);
+}
+const wh = whMain; // 下面大量"默认仓"的写法沿用它
+const locations = locsByWh.get(whMain.id);
 const users = await prisma.user.findMany();
 const admin = users.find((u) => u.username === 'admin') ?? users[0];
 if (!admin) {
@@ -234,16 +257,40 @@ const states = [
   ...Array(N_VOIDED).fill('VOIDED'),
 ];
 /**
- * 三批"整批到货"：约 18% 的机器属于某一天到的一批（同一张采购单、同一个库位）。
+ * 三批"整批到货" + 分仓一批：约 18% 的机器属于某一天到的一批（同一张采购单、同一个库位）。
  * 为什么要专门造这个大单形状：没有它，这份库里最大的单据只有几台，
  * "撤销一张几百台的单""一次入库一千台"这类要压的路径在演示库上根本点不到
  * （他实测报的第一条就是 7999 台的盘点差异出库）。批次日取得早，历史才装得下。
  */
-const BATCH_DAYS = [new Date(NOW.getTime() - 430 * DAY), new Date(NOW.getTime() - 320 * DAY), new Date(NOW.getTime() - 250 * DAY)];
+const BATCHES = [
+  { whId: whMain.id, day: new Date(NOW.getTime() - 430 * DAY) },
+  { whId: whMain.id, day: new Date(NOW.getTime() - 320 * DAY) },
+  { whId: whMain.id, day: new Date(NOW.getTime() - 250 * DAY) },
+  // 分仓也要有自己的到货，否则那个仓在界面上只是空壳
+  { whId: whBranch.id, day: new Date(NOW.getTime() - 180 * DAY) },
+].map((b, i) => {
+  // 一批到货落**同一个库位**：每台机器各挑一格的话，"一天一批"就散成每格几台，
+  // 大单形状根本聚不出来（这个错自检抓过一次：`大批量单据 0 条`）
+  const pool = locsByWh.get(b.whId);
+  return { ...b, locId: pool[(i * 3) % pool.length].id };
+});
 /** 多大算"大批量"：跟着台数缩，否则小尺度门禁（400 台）永远造不出大单 */
 const BULK_MIN = bulkMinFor(SCALE);
+/**
+ * 每批固定台数，并且**按下标分配**而不是随机掷骰子。
+ * 随机分配的坑是：每批摊到的台数会在阈值上下抖，于是这条门禁变成"换个种子就偶发红"——
+ * 而偶发红的门禁最后一定被人忽略（`test:roam` 固定种子买的就是这件事）。
+ */
+const PER_BATCH = Math.max(BULK_MIN, Math.round(SCALE * 0.06));
+/** 调拨去分仓的机器数（总仓 → 分仓；撤销调拨那条两腿路径由此才有现成数据可点） */
+const N_TRANSFER = Math.max(6, Math.round(SCALE * 0.02));
+/** 用得上几个批次（小尺度时可能只装得下一个），每台批次机器恰好 PER_BATCH 台 */
+const USED_BATCHES = Math.max(1, Math.min(BATCHES.length, Math.floor(N_IN_STOCK / PER_BATCH)));
 const machines = states.map((endState, i) => {
-  const batchIdx = rand() < 0.18 ? rnd(BATCH_DAYS.length) : -1;
+  const batchIdx = i < USED_BATCHES * PER_BATCH ? Math.floor(i / PER_BATCH) : -1;
+  const b = batchIdx < 0 ? null : BATCHES[batchIdx];
+  // 不属于批次的机器：两成直接采购进分仓（分仓直采），其余在总仓
+  const homeWh = b ? b.whId : rand() < 0.2 ? whBranch.id : whMain.id;
   return {
     id: `lt_s_${i}`,
     sn: makeSn(i),
@@ -251,11 +298,12 @@ const machines = states.map((endState, i) => {
     costCents: 100000 + rnd(1500000),
     endState,
     // 批次机器最多一轮往返：锚定日之后还要装得下整条历史
-    events: timelineFor(endState, batchIdx < 0 ? null : BATCH_DAYS[batchIdx], batchIdx < 0 ? 3 : 1),
-    // 一批到货落同一个库位：分机位落的话"一天一批"就散成每格几台，大单形状又没了
-    batchLoc: batchIdx < 0 ? null : locations[batchIdx % locations.length].id,
+    events: timelineFor(endState, b?.day ?? null, b ? 1 : 3),
+    // 一批到货落同一个库位（且必须是**那个仓**的库位）：分机位落的话大单形状就散了
+    batchLoc: b?.locId ?? null,
+    homeWh,
     status: 'IN_STOCK',
-    warehouseId: wh.id,
+    warehouseId: homeWh,
     locationId: null,
     inboundOrderNo: null,
     inboundAt: null,
@@ -263,11 +311,26 @@ const machines = states.map((endState, i) => {
     outboundAt: null,
   };
 });
+// 调拨只给"终态在库、且还在总仓"的机器，并且永远是最后一个事件
+let transferPlanned = 0;
+for (const m of machines) {
+  if (transferPlanned >= N_TRANSFER || m.endState !== 'IN_STOCK' || m.homeWh !== whMain.id) continue;
+  const last = m.events[m.events.length - 1];
+  const at = new Date(Math.min(NOW.getTime(), last.bizDate.getTime() + (2 + rnd(60)) * DAY));
+  if (at.getTime() <= last.bizDate.getTime()) continue; // 贴到今天的机器腾不出调拨那一格，跳过
+  m.events.push({ dir: 'OUT', type: 'TRANSFER', bizDate: at, toWhId: whBranch.id });
+  transferPlanned++;
+}
+if (transferPlanned) console.log(`  ${transferPlanned} 台走"调拨出库"去分仓（一出一进两条腿、同一时间）`);
 
 /**
- * 按时间线顺序把每台机器"走一遍"：入库决定它落在哪一格、出库记下它当时从哪一格走。
- * 这一步之后每个事件都带着 `locationId`（= 流水上那一腿的库位），
+ * 按时间线顺序把每台机器"走一遍"：入库决定它在哪个仓的哪一格、出库记下它当时从哪一格走。
+ * 这一步之后每个事件都带着 `whId` / `locationId`（= 流水那一腿的仓库与库位），
  * 而机器的终态、四个单号/时间字段也全部落定 —— 后面只是把它们写成行。
+ *
+ * 调拨是这里唯一的例外：**机器没有离开库存**，只换仓库，所以
+ * 状态仍是「在库」、不挂出库单号（哨兵 B1 查的就是这个）、库位清空（要落架得再去库位页移位），
+ * 而流水是一出一进两条腿、记同一个业务时间 —— 这两条都是真系统的口径，见 `services/stock/outbound.ts`。
  */
 for (const m of machines) {
   m.events.forEach((e, idx) => {
@@ -278,9 +341,11 @@ for (const m of machines) {
     // （自检抓到过 5 台）。真系统里这也是真约束：补录一张已经过期业务的出库单，
     // 账不能盖过后来那次归还。
     e.capAt = next ? new Date(Math.min(NOW.getTime(), next.bizDate.getTime() - 3600_000)) : NOW;
+    e.whId = m.warehouseId;
     if (e.dir === 'IN') {
       // 入库决定它落在哪一格；出库即清位（真系统如此，撤销时才把那一格还回去）
-      m.locationId = idx === 0 && m.batchLoc ? m.batchLoc : locations[rnd(locations.length)].id;
+      const pool = locsByWh.get(m.warehouseId) ?? locations;
+      m.locationId = idx === 0 && m.batchLoc ? m.batchLoc : pool[rnd(pool.length)].id;
       e.locationId = m.locationId;
       e.outLegLocationId = null;
       m.status = 'IN_STOCK';
@@ -290,9 +355,14 @@ for (const m of machines) {
     } else {
       e.outLegLocationId = m.locationId; // 撤销出库靠这条腿把机器还回原格
       e.locationId = null;
-      m.status = OUTBOUND_TYPES[e.type]?.serialStatus ?? 'SOLD';
       m.locationId = null;
-      m.outboundAt = e.bizDate;
+      if (e.type === 'TRANSFER') {
+        m.warehouseId = e.toWhId; // e.whId 是调出仓、e.toWhId 是调入仓，两条腿各记一边
+        m.status = 'IN_STOCK';
+      } else {
+        m.status = OUTBOUND_TYPES[e.type]?.serialStatus ?? 'SOLD';
+        m.outboundAt = e.bizDate;
+      }
     }
   });
   if (m.endState === 'VOIDED') {
@@ -300,20 +370,25 @@ for (const m of machines) {
     m.status = 'VOIDED';
     m.warehouseId = null;
     m.locationId = null;
-  } else {
-    m.warehouseId = m.endState === 'IN_STOCK' ? wh.id : null;
+  } else if (m.status !== 'IN_STOCK') {
+    m.warehouseId = null;
+    m.locationId = null;
   }
 }
 
 /**
- * 事件 → 单据：同方向 + 同类型 + 同业务日期（入库还要同库位，因为一张入库单只有一个落位）
- * 先归堆，再切成 1~6 台一张单 —— "一张单多台机器"这种真实形状上一版根本没有。
+ * 事件 → 单据：同方向 + 同类型 + 同业务日期 + 同仓库（入库还要同库位，因为一张入库单只有一个落位；
+ * 调拨还要同"调入仓"）。先归堆，再切成 1~6 台一张单 ——
+ * "一张单多台机器"这种真实形状上一版根本没有。
  */
 console.log('4/7 事件落成单据…');
 const buckets = new Map();
 for (const m of machines) {
   for (const e of m.events) {
-    const key = e.dir === 'IN' ? `IN|${e.type}|${e.bizDate.toISOString().slice(0, 10)}|${e.locationId ?? ''}|${m.endState === 'VOIDED' ? 'V' : ''}` : `OUT|${e.type}|${e.bizDate.toISOString().slice(0, 10)}`;
+    const day = e.bizDate.toISOString().slice(0, 10);
+    const key = e.dir === 'IN'
+      ? `IN|${e.type}|${day}|${e.whId}|${e.locationId ?? ''}|${m.endState === 'VOIDED' ? 'V' : ''}`
+      : `OUT|${e.type}|${day}|${e.whId}|${e.toWhId ?? ''}`;
     const arr = buckets.get(key) ?? [];
     arr.push({ m, e });
     buckets.set(key, arr);
@@ -322,7 +397,9 @@ for (const m of machines) {
 const orders = [];
 for (const [key, legs] of [...buckets.entries()].sort()) {
   // 日期取 legs[0].e.bizDate（分组键里那个是 ISO 文本，会丢本地时区）
-  const [dir, type, , locId, voided] = key.split('|');
+  const [dir, type, , whId, last, voided] = key.split('|');
+  const targetWarehouseId = dir === 'OUT' && type === 'TRANSFER' ? last || null : null;
+  const locId = dir === 'IN' ? last : '';
   const bizDate = legs[0].e.bizDate;
   let i = 0;
   while (i < legs.length) {
@@ -345,6 +422,8 @@ for (const [key, legs] of [...buckets.entries()].sort()) {
       confirmedAt,
       bookedAt,
       cancelled: !!voided,
+      warehouseId: whId,
+      targetWarehouseId,
       locationId: dir === 'IN' ? locId || null : null,
       partnerId: dir === 'OUT' && OUTBOUND_TYPES[type]?.requiresPartner ? customers[rnd(customers.length)].id : type === 'RETURN' ? customers[rnd(customers.length)].id : null,
       dueDate: type === 'LOAN' ? new Date(bookedAt.getTime() + (5 + rnd(40)) * DAY) : null,
@@ -377,8 +456,9 @@ for (const m of machines) {
       // 回来了就不该还挂着上一次出库的单号（哨兵 B1 正是查这个）
       m.outboundOrderNo = null;
       m.outboundAt = null;
-    } else if (!o.cancelled) {
-      // 作废的出库单不该还挂在机器身上（哨兵 B2 要求挂的是**已确认**的单）
+    } else if (!o.cancelled && e.type !== 'TRANSFER') {
+      // 作废的出库单不该还挂在机器身上（哨兵 B2 要求挂的是**已确认**的单）；
+      // 调拨也不挂 —— 机器仍是「在库」，挂一个出库单号直接违反不变量 B1（见 services/stock/outbound.ts）
       m.outboundOrderNo = o.orderNo;
       m.outboundAt = o.bookedAt;
     }
@@ -396,7 +476,7 @@ const ledgerRows = [];
 let ln = 0;
 let lgi = 0;
 
-/** 一张单 → 单据行 + 按商品合并的明细行 + 每台一条流水（作废的单再补一条反向腿） */
+/** 一张单 → 单据行 + 按商品合并的明细行 + 每台一条流水（调拨再补转入腿，作废再补反向腿） */
 function emitOrder(o, extra = {}) {
   const id = `${o.dir === 'IN' ? 'lt_i_' : 'lt_o_'}${o.orderNo}`;
   const amount = o.legs.reduce((n, { m }) => n + m.costCents, 0);
@@ -406,7 +486,7 @@ function emitOrder(o, extra = {}) {
     orderNo: o.orderNo,
     type: o.type,
     status: o.cancelled ? 'CANCELLED' : 'CONFIRMED',
-    warehouseId: wh.id,
+    warehouseId: o.warehouseId ?? wh.id,
     bizDate: o.bizDate,
     confirmedAt: o.confirmedAt,
     bookedAt: o.bookedAt,
@@ -440,7 +520,7 @@ function emitOrder(o, extra = {}) {
       ledgerRows.push({
         id: `lt_lg_${lgi++}`,
         productId: m.productId,
-        warehouseId: wh.id,
+        warehouseId: leg?.e.whId ?? o.warehouseId ?? wh.id,
         // 入库腿记这张单的库位，出库腿记它**当时所在**那一格（真系统就是这么写的，
         // 撤销出库靠这条腿把机器还回原格）
         locationId: o.dir === 'IN' ? o.locationId : leg?.e.outLegLocationId ?? null,
@@ -454,12 +534,31 @@ function emitOrder(o, extra = {}) {
         occurredAt: o.bookedAt,
         createdAt: o.confirmedAt,
       });
+      if (o.type === 'TRANSFER') {
+        // 调拨的转入腿：机器没有离开库存，只是换了仓库，所以两条腿必须**记同一个业务时间**
+        // （补录历史调拨时少了这条，一出一进跨两天，流水重放就串了 —— 见 docs/架构.md 的"两套时间"）
+        ledgerRows.push({
+          id: `lt_lg_${lgi++}`,
+          productId: m.productId,
+          warehouseId: o.targetWarehouseId ?? wh.id,
+          locationId: null, // 调入新仓后是"未归位"，要落架得再去库位页移位
+          qty: 1,
+          direction: 'IN',
+          bizType: 'TRANSFER_IN',
+          bizNo: o.orderNo,
+          serialId: m.id,
+          operatorId: o.operator.id,
+          remark: '调拨（转入）',
+          occurredAt: o.bookedAt,
+          createdAt: o.confirmedAt,
+        });
+      }
       if (o.cancelled) {
         // 撤销 = 反向冲销，且记在**被冲那一笔的时间**上（不变量 C：作废单在任何时间口径里净额都为零）
         ledgerRows.push({
           id: `lt_lg_${lgi++}`,
           productId: m.productId,
-          warehouseId: wh.id,
+          warehouseId: leg?.e.whId ?? o.warehouseId ?? wh.id,
           locationId: null,
           qty: o.dir === 'IN' ? -1 : 1,
           direction: o.dir === 'IN' ? 'OUT' : 'IN',
@@ -477,7 +576,7 @@ function emitOrder(o, extra = {}) {
   if (o.dir === 'IN') {
     inOrderRows.push({ ...base, locationId: o.locationId, partnerId: o.partnerId, refNo: null, handler: o.handler });
   } else {
-    outOrderRows.push({ ...base, partnerId: o.partnerId, dueDate: o.dueDate, targetWarehouseId: null });
+    outOrderRows.push({ ...base, partnerId: o.partnerId, dueDate: o.dueDate, targetWarehouseId: o.targetWarehouseId ?? null });
   }
 }
 for (const o of orders) emitOrder(o);
@@ -497,6 +596,8 @@ for (const m of machines) {
     confirmedAt: new Date(NOW.getTime() - rnd(30) * DAY),
     bookedAt: last.order?.bookedAt ?? last.bizDate,
     cancelled: true,
+    warehouseId: m.warehouseId ?? wh.id,
+    targetWarehouseId: null,
     locationId: null,
     partnerId: customers[rnd(customers.length)].id,
     dueDate: null,
@@ -617,11 +718,14 @@ for (let i = 0; i < movePool.length; i += 3) {
   const at = new Date(Math.min(NOW.getTime(), floor + rnd(Math.max(1, NOW.getTime() - floor))));
   const u = who();
   for (const m of movePool.slice(i, i + 3)) {
-    const from = locations.find((l) => l.id === m.locationId);
-    const to = locations[rnd(locations.length)];
+    // **同仓库内**才能移库（跨仓要走「调拨出库」，routes/stock/movement.ts 就是这么拒的），
+    // 所以候选库位只能取这台机器所在仓的那一批
+    const pool = locsByWh.get(m.warehouseId) ?? locations;
+    const from = pool.find((l) => l.id === m.locationId);
+    const to = pool[rnd(pool.length)];
     if (!from || to.id === from.id) continue;
     moves.push({
-      id: `${batch}_${m.id}`, batch, at, sn: m.sn, productId: m.productId, warehouseId: wh.id,
+      id: `${batch}_${m.id}`, batch, at, sn: m.sn, productId: m.productId, warehouseId: m.warehouseId,
       fromLocationId: from.id, fromCode: from.code, toLocationId: to.id, toCode: to.code,
       operatorId: u.id, operatorName: u.displayName ?? u.username,
     });
@@ -637,11 +741,12 @@ for (const [sn, toLocationId] of movedSns) {
   await prisma.serialItem.update({ where: { sn }, data: { locationId: toLocationId } });
 }
 
-// 盘点单：一张进行中 + 两张已完成（留一些未盘到，盘亏出库才有东西可点）
+// 盘点单：两个仓都要有（分仓也要能演示盘点），一张进行中 + 两张已完成（留一些未盘到，盘亏出库才有东西可点）
+const stLocs = [locsByWh.get(whMain.id)[0], locsByWh.get(whBranch.id)[0], locsByWh.get(whMain.id)[1]];
 const stocktakes = [];
 const stItems = [];
-for (let s = 0; s < 3; s++) {
-  const loc = locations[s];
+for (let s = 0; s < stLocs.length; s++) {
+  const loc = stLocs[s];
   const here = machines.filter((m) => m.status === 'IN_STOCK' && m.locationId === loc.id).slice(0, 60);
   const done = s > 0;
   const at = new Date(NOW.getTime() - (done ? 20 + rnd(40) : 0) * DAY);
@@ -657,7 +762,7 @@ for (let s = 0; s < 3; s++) {
     });
   });
   stocktakes.push({
-    id, code: `PDL${String(s + 1).padStart(4, '0')}${ymd(at)}`, warehouseId: wh.id, locationId: loc.id,
+    id, code: `PDL${String(s + 1).padStart(4, '0')}${ymd(at)}`, warehouseId: loc.warehouseId, locationId: loc.id,
     status: done ? 'DONE' : 'DRAFT', expectedCount: here.length, scannedCount: scanned,
     createdById: admin.id, remark: done ? '例行抽盘' : '进行中（演示用，别提交）', createdAt: at,
     finishedAt: done ? new Date(Math.min(NOW.getTime(), at.getTime() + DAY)) : null,
@@ -665,6 +770,32 @@ for (let s = 0; s < 3; s++) {
 }
 await chunkWrite(prisma.stocktake, stocktakes, 100);
 await chunkWrite(prisma.stocktakeItem, stItems, 2000);
+
+/**
+ * 库位容量上限：给几个货架设上限，其中**每个仓各留一个正好放满**的 ——
+ * 他 2026-11-29 报的第 4 件事就是"满位要拦下来让人指定别的格子"，
+ * 库里没有现成的满位，那个 400 就只能靠手工堆数据才点得出来。
+ *
+ * 刻意保证 `capacity >= 现有台数`：`docs/接口清单.md` 里写明"限容 0 台却有 3 台"是要避免的怪状态，
+ * 而容量只在"进入那一刻"拦、不清退存量（改上限是收紧规则，不是让人搬家）。
+ * 所以这里必须放在库位移动之后算 —— 搬完才是最终占用。
+ */
+const occupancy = new Map();
+for (const m of machines) {
+  if (m.status === 'IN_STOCK' && m.locationId) occupancy.set(m.locationId, (occupancy.get(m.locationId) ?? 0) + 1);
+}
+const capped = [];
+for (const [whId, list] of locsByWh) {
+  const withStock = list.filter((l) => (occupancy.get(l.id) ?? 0) >= 5).sort((a, b) => (occupancy.get(b.id) ?? 0) - (occupancy.get(a.id) ?? 0));
+  for (const [i, l] of withStock.slice(0, whId === whMain.id ? 5 : 2).entries()) {
+    const n = occupancy.get(l.id);
+    // 第一个正好放满（演示"必须指定库位"），其余留点余量（界面上"剩余 N 台"才有得看）
+    capped.push({ id: l.id, capacity: i === 0 ? n : n + 1 + rnd(4) });
+  }
+}
+for (const c of capped) await prisma.location.update({ where: { id: c.id }, data: { capacity: c.capacity } });
+const fullLocs = capped.filter((c) => c.capacity === occupancy.get(c.id)).length;
+console.log(`  ${capped.length} 个货架设了容量上限，其中 ${fullLocs} 个正好放满（用来演示"满位拦下"）`);
 
 const audits = [];
 for (let i = 0; i < N_AUDITS; i++) {

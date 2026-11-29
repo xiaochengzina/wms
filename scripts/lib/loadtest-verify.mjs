@@ -114,8 +114,18 @@ export async function checkDemoData(prisma, verify, opts = {}) {
          OR t.scannedCount != (SELECT COUNT(*) FROM StocktakeItem i WHERE i.stocktakeId = t.id AND i.scannedAt IS NOT NULL)`);
   await at('VOIDED 档案不带仓库/库位/出库单号', `SELECT COUNT(*) AS n FROM SerialItem
       WHERE status = 'VOIDED' AND (warehouseId IS NOT NULL OR locationId IS NOT NULL OR outboundOrderNo IS NOT NULL)`);
-  await at('在库机器都有仓库和库位', `SELECT COUNT(*) AS n FROM SerialItem
-      WHERE status = 'IN_STOCK' AND (warehouseId IS NULL OR locationId IS NULL)`);
+  await at('在库机器都有仓库', `SELECT COUNT(*) AS n FROM SerialItem
+      WHERE status = 'IN_STOCK' AND warehouseId IS NULL`);
+  await at('库位容量不许小于现有台数（"限容 0 台却有 3 台"是文档点名要避免的怪状态）', `SELECT COUNT(*) AS n FROM Location l
+      WHERE l.capacity IS NOT NULL AND l.capacity < (
+        SELECT COUNT(*) FROM SerialItem s WHERE s.locationId = l.id AND s.status = 'IN_STOCK')`);
+  await at('调拨单的两条腿记同一个业务时间（否则流水重放会跨天串）', `SELECT COUNT(*) AS n FROM StockLedger
+      WHERE bizType = 'TRANSFER_IN' AND NOT EXISTS (
+        SELECT 1 FROM StockLedger o WHERE o.bizNo = StockLedger.bizNo AND o.serialId = StockLedger.serialId
+          AND o.bizType = 'TRANSFER_OUT' AND o.occurredAt = StockLedger.occurredAt)`);
+  await at('调拨过去的机器仍是「在库」且没挂出库单号（不变量 B1）', `SELECT COUNT(*) AS n FROM StockLedger l
+      JOIN SerialItem s ON s.id = l.serialId WHERE l.bizType = 'TRANSFER_IN'
+        AND (s.status != 'IN_STOCK' OR s.outboundOrderNo IS NOT NULL)`);
   await at('借出/送修的机器都挂了到期日以外的完整凭据（出库单已确认）', `SELECT COUNT(*) AS n FROM SerialItem s
       WHERE s.status IN ('SOLD','LOANED','REPAIR','SCRAP')
         AND NOT EXISTS (SELECT 1 FROM OutboundOrder o WHERE o.orderNo = s.outboundOrderNo AND o.status = 'CONFIRMED')`);
@@ -139,8 +149,19 @@ export async function checkDemoData(prisma, verify, opts = {}) {
         UNION ALL SELECT confirmedAt - bookedAt FROM OutboundOrder WHERE bookedAt IS NOT NULL) e
         WHERE e.gap > ${7 * DAY}`).then((r) => Number(r[0]?.n ?? 0)),
     未盘到的盘点明细: await prisma.stocktakeItem.count({ where: { scannedAt: null } }),
+    // 下面四项是"演示形状"本身：它们消失不代表报错，只代表界面上某条路径点不出来了
+    第二个仓库的在库机器: await prisma.$queryRawUnsafe(`SELECT COUNT(*) AS n FROM SerialItem s
+        WHERE s.status = 'IN_STOCK' AND s.warehouseId != (SELECT id FROM Warehouse ORDER BY code LIMIT 1)`)
+      .then((r) => Number(r[0]?.n ?? 0)),
+    调拨单: await prisma.outboundOrder.count({ where: { type: 'TRANSFER', status: 'CONFIRMED' } }),
+    满位货架: await prisma.$queryRawUnsafe(`SELECT COUNT(*) AS n FROM Location l
+        WHERE l.capacity IS NOT NULL AND l.capacity = (
+          SELECT COUNT(*) FROM SerialItem s WHERE s.locationId = l.id AND s.status = 'IN_STOCK')`)
+      .then((r) => Number(r[0]?.n ?? 0)),
+    设了上限的货架: await prisma.location.count({ where: { capacity: { not: null } } }),
+    未归位的在库机器: await prisma.serialItem.count({ where: { status: 'IN_STOCK', locationId: null } }),
   };
-  const MIN = { 机器: 50, 流水: 100, 已作废单据: 1, 草稿单据: 5, 多明细单据: 1, 大批量单据: 1, 库位移动记录: 20, 盘点单: 2, 补录单: 1, 未盘到的盘点明细: 1 };
+  const MIN = { 机器: 50, 流水: 100, 已作废单据: 1, 草稿单据: 5, 多明细单据: 1, 大批量单据: 1, 库位移动记录: 20, 盘点单: 2, 补录单: 1, 未盘到的盘点明细: 1, 第二个仓库的在库机器: 1, 调拨单: 1, 满位货架: 1, 设了上限的货架: 2, 未归位的在库机器: 1 };
   // 加了 counts 却忘了登记 MIN = 这条"非空断言"根本不跑，而输出的 ✓ 看起来和跑了没两样。
   // 我自己刚踩过一次（大批量单据那条就这么静默消失过），所以这里直接断言两边对齐。
   const orphan = Object.keys(counts).filter((k) => MIN[k] === undefined);

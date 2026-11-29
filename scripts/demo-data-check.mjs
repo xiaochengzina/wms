@@ -95,6 +95,9 @@ const INJECTORS = {
   noledger: () => sql(`UPDATE StockLedger SET bizNo = 'GHOST-ORDER' WHERE bizNo = (SELECT orderNo FROM InboundOrder WHERE status = 'CONFIRMED' LIMIT 1);`),
   nobooked: () => sql(`UPDATE InboundOrder SET bookedAt = NULL WHERE status = 'CONFIRMED' AND rowid = (SELECT MIN(rowid) FROM InboundOrder WHERE status = 'CONFIRMED');`),
   emptystocktake: () => sql(`DELETE FROM Stocktake;`),
+  // ↓ 这一轮新加的两条结构断言各自的靶子（非空断言那一族已用 emptystocktake 证明会红）
+  overcap: () => sql(`UPDATE Location SET capacity = 0 WHERE capacity IS NOT NULL;`),
+  badtransfer: () => sql(`UPDATE StockLedger SET occurredAt = occurredAt + 86400000 WHERE bizType = 'TRANSFER_IN' AND rowid = (SELECT MIN(rowid) FROM StockLedger WHERE bizType = 'TRANSFER_IN');`),
 };
 if (!INJECTORS[INJECT]) {
   console.error(`✗ 不认识要注入什么：${INJECT}（可选 ${Object.keys(INJECTORS).join(' / ')}）`);
