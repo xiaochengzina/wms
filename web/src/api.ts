@@ -21,7 +21,7 @@ async function toResult<T>(res: Response): Promise<T> {
   }
 
   const text = await res.text();
-  let data: any = null;
+  let data: ParsedBody = null;
   if (text) {
     try {
       data = JSON.parse(text);
@@ -31,11 +31,14 @@ async function toResult<T>(res: Response): Promise<T> {
   }
 
   if (!res.ok) {
-    const msg = (data && (data.message || data.error)) || `请求失败（HTTP ${res.status}）`;
+    const msg = (typeof data === 'object' && data !== null && (data.message || data.error)) || `请求失败（HTTP ${res.status}）`;
     throw new ApiError(msg, res.status);
   }
   return data as T;
 }
+
+/** 响应体可能的三种样子：JSON 对象、裸文本（服务端没回 JSON 时）、没有体 */
+type ParsedBody = { message?: string; error?: string } | string | null;
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const res = await fetch(`/api${path}`, {

@@ -210,6 +210,9 @@ const NOT_PROBED = {
   UpgradePending: '只有真做过一次升级/回退才不是 null，临时实例里没有；它的字段由 test:upgrade 直接读 pending.json 核对',
   UpgradeInspect: '要先上传一份升级包才有响应；它的字段由接口回归那批断言逐条打到（problems/warnings/pendingMigrations 都被断言过）',
   Paged: '泛型包装层。探针取的是 items[0]，比 Paged 自己那四个键没有意义——它们由列表端点现场给出',
+  // 2026-11-29 从 `timeline?: any[]` 换成具名类型时才需要登记：没有端点直接返回它，
+  // 它是 `SerialItem.timeline` 的元素类型，字段仍然被 SerialItem 那条探针逐个核过
+  MachineTimelineItem: '不是某个端点的响应体，而是 SerialItem.timeline 的元素类型，由 SerialItem 的探针覆盖',
 };
 
 /**

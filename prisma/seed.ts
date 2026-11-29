@@ -106,6 +106,9 @@ async function seedDemo(adminId: string, warehouseId: string) {
     { name: '华为 MateBook X Pro 2024', brand: '华为', model: 'MateBook X Pro', cpu: 'Ultra 9 185H', ram: '32G', disk: '2T SSD', gpu: '集显', screen: '14.2英寸 3.1K', color: '星闪银', costCents: 1199900, priceCents: 1399900, minStock: 2 },
   ];
 
+  // 演示数据生成器：这里的形状只对本文件负责，用 any[] 是有意的 ——
+  // 换成 Prisma 的 CreateInput 之后要把下面几十处下标访问都补上空值判断，
+  // 而那些数字全是编出来的假数据（AGENTS 第六节：造数工具不进任何门禁判据）。
   const products: any[] = [];
   for (let i = 0; i < productDefs.length; i += 1) {
     const def = productDefs[i];

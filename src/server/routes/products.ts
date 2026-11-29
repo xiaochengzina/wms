@@ -1,7 +1,8 @@
+import { Prisma } from '@prisma/client';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { prisma } from '../db.ts';
-import { badRequest, conflict, listQuery, notFound, pageParams, paged, parse } from '../lib/http.ts';
+import { badRequest, conflict, listQuery, notFound, paged, pageParams, parse } from '../lib/http.ts';
 import { requirePermission } from '../lib/auth.ts';
 import { writeAudit } from '../lib/audit.ts';
 import { bumpProductSkuPast, nextProductSku, specKeyOf } from '../lib/sku.ts';
@@ -31,7 +32,7 @@ export default async function productRoutes(app: FastifyInstance) {
     const q = listQuery(req);
     const { page, pageSize, skip, take } = pageParams(q);
 
-    const where: any = {};
+    const where: Prisma.ProductWhereInput = {};
     if (q.q) {
       where.OR = [
         { sku: { contains: q.q } },

@@ -71,8 +71,11 @@ export async function selfCheck(): Promise<string[]> {
 
   // 3. 磁盘剩余空间（Node 20.12+ 提供 statfs）
   try {
-    if (typeof (fs as any).statfsSync === 'function') {
-      const st: any = (fs as any).statfsSync(path.dirname(config.dbFile));
+    // Node 20.12+ 才有 statfsSync，类型里也可能还没有：用可选签名而不是 any，
+    // 这样 bavail / bsize 两个字段仍然是被检查的（写错成 bAvail 就会红）
+    const statfsSync = (fs as unknown as { statfsSync?: (p: string) => { bavail: number; bsize: number } }).statfsSync;
+    if (typeof statfsSync === 'function') {
+      const st = statfsSync(path.dirname(config.dbFile));
       const freeGb = (st.bavail * st.bsize) / 1073741824;
       if (freeGb < 1) warnings.push(`磁盘剩余仅 ${freeGb.toFixed(1)} GB，建议清理 backups/ 或换盘`);
     }

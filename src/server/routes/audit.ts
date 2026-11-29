@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
+import { Prisma } from '@prisma/client';
 import { prisma } from '../db.ts';
-import { endOfDay, listQuery, pageParams, paged, toDate } from '../lib/http.ts';
+import { dateRange, listQuery, paged, pageParams } from '../lib/http.ts';
 import { requirePermission } from '../lib/auth.ts';
 
 export default async function auditRoutes(app: FastifyInstance) {
@@ -8,14 +9,11 @@ export default async function auditRoutes(app: FastifyInstance) {
     const q = listQuery(req);
     const { page, pageSize, skip, take } = pageParams(q);
 
-    const where: any = {};
+    const where: Prisma.AuditLogWhereInput = {};
     if (q.action && q.action !== 'ALL') where.action = q.action;
     if (q.username) where.username = { contains: q.username };
-    if (q.from || q.to) {
-      where.at = {};
-      if (q.from) where.at.gte = toDate(q.from, '起始日期');
-      if (q.to) where.at.lte = endOfDay(q.to);
-    }
+    const at = dateRange(q.from, q.to);
+    if (at) where.at = at;
 
     const [items, total] = await Promise.all([
       prisma.auditLog.findMany({ where, orderBy: { at: 'desc' }, skip, take }),

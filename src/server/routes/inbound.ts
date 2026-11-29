@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { prisma, writeTx } from '../db.ts';
-import { conflict, forbidden, listQuery, notFound, pageParams, paged, parse, toDate } from '../lib/http.ts';
+import { conflict, forbidden, listQuery, notFound, paged, pageParams, parse, toDate } from '../lib/http.ts';
 import { currentUser, requirePermission } from '../lib/auth.ts';
 import { writeAudit } from '../lib/audit.ts';
 import { cancelInboundOrder, confirmInboundOrder } from '../services/stock.ts';

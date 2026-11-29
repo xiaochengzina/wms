@@ -37,7 +37,7 @@ export function lineSns(line?: { serials?: { sn: string }[] } | null): string[] 
  * 幂等性：已经处理过的 `lines`（`sns` 已填、`serials` 已删）再包一次不会变空，
  * 因为 `lineSns` 遇到没有 `serials` 的行时保留原有 `sns`。
  */
-export function withSns<T extends { lines?: any[] }>(order: T): T {
+export function withSns<T extends { lines?: Array<{ snList?: string | null; serials?: { sn: string }[] | null; sns?: string[] }> }>(order: T): T {
   return {
     ...order,
     lines: (order.lines ?? []).map((l) => ({

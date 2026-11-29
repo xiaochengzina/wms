@@ -8,6 +8,7 @@ import { conflict, notFound } from '../../lib/http.ts';
 import { releaseHolds } from '../orderSerials.ts';
 import { INBOUND_TYPES, OUTBOUND_TYPES } from '../../../shared/constants.ts';
 import { TX_OPTIONS, statusLabel, bookingTimeOf, bumpBalance, docStatusMap, validLedgerRows } from './shared.ts';
+import { Prisma } from '@prisma/client';
 import type { OpCtx } from './shared.ts';
 
 export async function cancelInboundOrder(orderId: string, ctx: OpCtx, executor?: Tx) {
@@ -52,7 +53,7 @@ async function cancelInboundTx(tx: Tx, orderId: string, ctx: OpCtx) {
     where: { bizNo: order.orderNo, direction: 'IN' },
     select: { serialId: true },
   });
-  const serialIds = [...new Set(forwardRows.map((r: any) => r.serialId).filter(Boolean) as string[])];
+  const serialIds = [...new Set(forwardRows.map((r) => r.serialId).filter(Boolean) as string[])];
   if (serialIds.length === 0) throw conflict('未找到该单入库的序列号，无法撤销');
   const serials = await tx.serialItem.findMany({ where: { id: { in: serialIds } } });
 
@@ -67,10 +68,10 @@ async function cancelInboundTx(tx: Tx, orderId: string, ctx: OpCtx) {
     },
     select: { serialId: true, bizNo: true },
   });
-  const laterStatus = await docStatusMap(tx, laterRows.map((r: any) => r.bizNo));
+  const laterStatus = await docStatusMap(tx, laterRows.map((r) => r.bizNo));
   for (const r of laterRows) {
     if (laterStatus.get(r.bizNo) !== 'CANCELLED') {
-      const s = serials.find((x: any) => x.id === r.serialId);
+      const s = serials.find((x) => x.id === r.serialId);
       throw conflict(
         `序列号 ${s?.sn ?? r.serialId} 在本单之后还有有效业务（单据 ${r.bizNo}），不能撤销本单，请先作废后续单据`,
       );
@@ -95,7 +96,7 @@ async function cancelInboundTx(tx: Tx, orderId: string, ctx: OpCtx) {
   }
 
   // ---------- 反向流水 + 回滚余额 ----------
-  const reverseRows: any[] = [];
+  const reverseRows: Prisma.StockLedgerCreateManyInput[] = [];
   // 键里编码两个字段、回头再 split 拆回来，是这个函数里最容易被改坏的地方：
   // `wh` 是 `string | null`，模板串会把 null 变成字面量 'null'，split 之后拿到的是
   // **truthy 的字符串 'null'** —— 于是撤销一张无仓库的流水时，余额会被记到一个
@@ -157,7 +158,7 @@ async function cancelInboundTx(tx: Tx, orderId: string, ctx: OpCtx) {
       });
       const history = await validLedgerRows(tx, rows, order.orderNo);
 
-      const priorOut = [...history].reverse().find((r: any) => r.direction === 'OUT' && r.bizType !== 'TRANSFER_OUT');
+      const priorOut = [...history].reverse().find((r) => r.direction === 'OUT' && r.bizType !== 'TRANSFER_OUT');
       if (!priorOut) {
         throw conflict(`序列号 ${s.sn} 无法确定归还前的状态（流水里没有有效的出库记录），请改用反向出库单冲销`);
       }
@@ -170,7 +171,7 @@ async function cancelInboundTx(tx: Tx, orderId: string, ctx: OpCtx) {
       // 归还前挂在哪个入库单：该出库之前的最后一笔有效入库流水
       const priorIn = [...history]
         .reverse()
-        .find((r: any) => r.direction === 'IN' && r.bizType !== 'TRANSFER_IN' && r.createdAt <= priorOut.createdAt);
+        .find((r) => r.direction === 'IN' && r.bizType !== 'TRANSFER_IN' && r.createdAt <= priorOut.createdAt);
 
       const restoredLoc = priorOut.locationId
         ? await tx.location.findUnique({ where: { id: priorOut.locationId }, select: { id: true } })

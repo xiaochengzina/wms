@@ -2,9 +2,10 @@
  * routes/stock.ts 的 handler 实现，从那里搬过来 —— 注册语句仍在原文件，
  * 这样 test:docs 的端点识别不用扩（它只扫顶层路由文件）。
  */
+import { Prisma } from '@prisma/client';
 import type { FastifyRequest } from 'fastify';
 import { prisma } from '../../db.ts';
-import { notFound, endOfDay, listQuery, pageParams, paged, parse, toDate } from '../../lib/http.ts';
+import { dateRange, listQuery, notFound, paged, pageParams, parse } from '../../lib/http.ts';
 import { z } from 'zod';
 import { LIMITS, OUTBOUND_TYPES } from '../../../shared/constants.ts';
 import { handlerFromRemark, orderHandler } from '../../../shared/remark.ts';
@@ -38,7 +39,7 @@ export async function summaryHandler(req: FastifyRequest) {
   const q = listQuery(req);
   const { page, pageSize, skip, take } = pageParams(q);
 
-  const productWhere: any = { active: true };
+  const productWhere: Prisma.ProductWhereInput = { active: true };
   if (q.q) {
     productWhere.OR = [
       { sku: { contains: q.q } },
@@ -48,7 +49,7 @@ export async function summaryHandler(req: FastifyRequest) {
     ];
   }
 
-  const balanceWhere: any = { product: productWhere };
+  const balanceWhere: Prisma.StockBalanceWhereInput = { product: productWhere };
   if (q.warehouseId) balanceWhere.warehouseId = q.warehouseId;
   if (q.onlyPositive === '1') balanceWhere.qty = { gt: 0 };
 
@@ -78,7 +79,7 @@ export async function serialsHandler(req: FastifyRequest) {
   const q = listQuery(req);
   const { page, pageSize, skip, take } = pageParams(q);
 
-  const where: any = {};
+  const where: Prisma.SerialItemWhereInput = {};
   if (q.q) {
     where.OR = [
       { sn: { contains: q.q.toUpperCase() } },
@@ -101,7 +102,7 @@ export async function serialsHandler(req: FastifyRequest) {
   if (q.sn) where.sn = { contains: q.sn.trim().toUpperCase() };
 
   // 按机器的配置属性查：型号 / CPU / 显卡 / 内存 / 硬盘，都支持模糊匹配
-  const productWhere: any = {};
+  const productWhere: Prisma.ProductWhereInput = {};
   if (q.model) productWhere.name = { contains: q.model.trim() };
   if (q.cpu) productWhere.cpu = { contains: q.cpu.trim() };
   if (q.gpu) productWhere.gpu = { contains: q.gpu.trim() };
@@ -110,7 +111,7 @@ export async function serialsHandler(req: FastifyRequest) {
   if (Object.keys(productWhere).length) where.product = productWhere;
 
   // 库位查询页按库位排序，找"这一排货架有什么"更直观
-  const orderBy: any =
+  const orderBy: Prisma.SerialItemOrderByWithRelationInput[] =
     q.sort === 'location' ? [{ location: { code: 'asc' } }, { sn: 'asc' }] : [{ updatedAt: 'desc' }];
 
   const [items, total] = await Promise.all([
@@ -167,7 +168,7 @@ export async function serialDetailHandler(req: FastifyRequest) {
   // 库位：流水上只有 locationId（StockLedger 没有到库位的关系，只有这个标量列），
   // 所以按 id 批量查一次再映射。查不到 = 那个库位后来被删了，
   // 这和"当时没归位"是两回事，必须分开显示，不然历史会被读成"机器乱放"。
-  const locIds = [...new Set(serial.ledgers.map((l: any) => l.locationId).filter(Boolean))] as string[];
+  const locIds = [...new Set(serial.ledgers.map((l) => l.locationId).filter(Boolean))] as string[];
   const [moves, outOrder, locRows] = await Promise.all([
     prisma.locationMove.findMany({
       where: { sn },
@@ -184,7 +185,7 @@ export async function serialDetailHandler(req: FastifyRequest) {
       ? prisma.location.findMany({ where: { id: { in: locIds } }, select: { id: true, code: true, name: true } })
       : Promise.resolve([]),
   ]);
-  const locById = new Map(locRows.map((l: any) => [l.id, l]));
+  const locById = new Map(locRows.map((l) => [l.id, l]));
 
   // 每一笔事件"关联的是哪个客户/供应商"：流水上只有单号，往来单位在单据那边。
   // 原来只有当前那张出库单显示得出客户，历史上借给过谁、从哪家供应商进的货都查不到。
@@ -249,15 +250,14 @@ export async function ledgerHandler(req: FastifyRequest) {
   const q = listQuery(req);
   const { page, pageSize, skip, take } = pageParams(q);
 
-  const where: any = {};
+  const where: Prisma.StockLedgerWhereInput = {};
   if (q.productId) where.productId = q.productId;
   if (q.direction && q.direction !== 'ALL') where.direction = q.direction;
   if (q.bizNo) where.bizNo = { contains: q.bizNo };
   if (q.warehouseId) where.warehouseId = q.warehouseId;
   if (q.from || q.to) {
-    where.occurredAt = {};
-    if (q.from) where.occurredAt.gte = toDate(q.from, '起始日期');
-    if (q.to) where.occurredAt.lte = endOfDay(q.to);
+    const occurredAt = dateRange(q.from, q.to);
+    if (occurredAt) where.occurredAt = occurredAt;
   }
   if (q.q) {
     // 以前这里是 `{ serialId: { contains: q.q } }` —— `serialId` 是 cuid，操作员输入的是机身上

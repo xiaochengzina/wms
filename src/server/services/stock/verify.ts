@@ -6,6 +6,23 @@
 
 import { prisma } from '../../db.ts';
 
+/** 一条对账不通过的原因（`/api/stock/verify` 的 issues 就是这个数组）。
+ *  `sku` / `warehouse` 允许 undefined：它们来自 `key.split('::')`，而拆不出仓库的行确实存在。
+ */
+type VerifyIssue = {
+  type: string;
+  sku: string | undefined;
+  productName: string;
+  warehouse: string | undefined;
+  balanceQty: number;
+  ledgerQty?: number;
+  serialQty?: number;
+  diff: number;
+  count?: number;
+  /** 哨兵类问题给人看的那句说明（业务对账问题不用它） */
+  detail?: string;
+};
+
 export async function verifyBalances() {
   const [balances, grouped] = await Promise.all([
     prisma.stockBalance.findMany({
@@ -22,7 +39,7 @@ export async function verifyBalances() {
     map.set(`${g.productId}::${g.warehouseId ?? ''}`, g._sum.qty ?? 0);
   }
 
-  const issues: any[] = [];
+  const issues: VerifyIssue[] = [];
   for (const b of balances) {
     const expected = map.get(`${b.productId}::${b.warehouseId}`) ?? 0;
     if (expected !== b.qty) {

@@ -90,7 +90,7 @@ export async function ensureCertificate(): Promise<CertBundle> {
       { name: 'keyUsage', digitalSignature: true, keyEncipherment: true },
       { name: 'extKeyUsage', serverAuth: true },
       { name: 'subjectAltName', altNames },
-    ] as any,
+    ],
   });
 
   fs.writeFileSync(KEY_FILE, pems.private);

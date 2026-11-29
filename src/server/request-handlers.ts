@@ -48,7 +48,7 @@ export function applyRequestHandlers(app: FastifyInstance): void {
     if (err instanceof AppError) {
       return reply.code(err.statusCode).send({ message: err.message, code: err.code });
     }
-    const anyErr = err as any;
+    const anyErr = err as { statusCode?: number; message?: string; code?: string };
     if (anyErr.statusCode === 400 && anyErr.message) {
       return reply.code(400).send({ message: anyErr.message });
     }

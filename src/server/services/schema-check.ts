@@ -108,12 +108,12 @@ export interface SchemaDrift {
 
 /** 实际库里的表与列 */
 async function readActualDb(): Promise<Map<string, Set<string>>> {
-  const tables: any[] = await prisma.$queryRawUnsafe(
+  const tables: { name: string }[] = await prisma.$queryRawUnsafe(
     `SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'`,
   );
   const out = new Map<string, Set<string>>();
   for (const t of tables) {
-    const info: any[] = await prisma.$queryRawUnsafe(`PRAGMA table_info("${t.name}")`);
+    const info: { name: string; notnull: number; pk: number }[] = await prisma.$queryRawUnsafe(`PRAGMA table_info("${t.name}")`);
     out.set(t.name, new Set(info.map((c) => String(c.name))));
   }
   return out;

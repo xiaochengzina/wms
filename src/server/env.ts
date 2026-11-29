@@ -22,7 +22,7 @@ if (fs.existsSync(envFile)) {
   } catch (err) {
     // 静默吞掉是最坏的处理：一个写坏的 .env 会让人以为 PORT/HTTPS 改了没生效。
     // Node < 20.12 没有 loadEnvFile，这种情况不提；其余一律说出来。
-    if (typeof (process as any).loadEnvFile !== 'function') {
+    if (typeof (process as NodeJS.Process & { loadEnvFile?: (f: string) => void }).loadEnvFile !== 'function') {
       console.warn(`当前 Node ${process.version} 不支持 process.loadEnvFile（需 >= 20.12），.env 未被读取。`);
     } else {
       console.warn(`读取 .env 失败（${envFile}）：${errMessage(err)} —— 其中的配置不会生效。`);

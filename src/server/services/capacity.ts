@@ -13,6 +13,7 @@
  * 界面上仍会显示剩余容量，所以正常操作不会撞上去。
  */
 import { conflict } from '../lib/http.ts';
+import { Prisma } from '@prisma/client';
 import type {Tx} from '../db.ts';
 
 export interface CapacityCheck {
@@ -36,7 +37,7 @@ export async function assertLocationCapacity(tx: Tx, c: CapacityCheck): Promise<
   // 没设上限 = 无限制；库位查不到交给上层校验存在性，这里不越权报错
   if (!loc || loc.capacity == null) return;
 
-  const where: any = { locationId: c.locationId, status: 'IN_STOCK' };
+  const where: Prisma.SerialItemWhereInput = { locationId: c.locationId, status: 'IN_STOCK' };
   if (c.excludeSerialIds?.length) where.id = { notIn: c.excludeSerialIds };
   const occupied = await tx.serialItem.count({ where });
 

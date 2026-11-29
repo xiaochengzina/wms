@@ -155,10 +155,33 @@ export interface SerialItem {
   outboundOrderNo?: string | null;
   outboundAt?: string | null;
   updatedAt: string;
-  timeline?: any[];
+  /**
+   * 这个 SN 的流水履历（`/stock/serial/:sn` 才带，列表接口没有）。
+   * 以前这里是 `any[]`：后端少给一个字段，界面只是那一格空着，没人发现。
+   */
+  timeline?: MachineTimelineItem[];
   dueDate?: string | null;
   customer?: string | null;
   overdueDays?: number | null;
+}
+
+/** 机器履历里的一条流水（字段与 `GET /stock/serial/:sn` 的 `timeline` 项一致） */
+export interface MachineTimelineItem {
+  at: string;
+  bizType: string;
+  bizNo: string | null;
+  direction?: string;
+  warehouse?: string | null;
+  location?: string | null;
+  locationName?: string | null;
+  /** 库位后来被删了：与"当时就没归位"是两件事，界面要分开显示 */
+  locationGone?: boolean;
+  operator?: string | null;
+  partner?: string | null;
+  refNo?: string | null;
+  dueDate?: string | null;
+  product?: string | null;
+  remark?: string | null;
 }
 
 export interface LedgerRow {

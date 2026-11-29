@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { prisma } from '../../db.ts';
 import { endOfDay, toDate } from '../../lib/http.ts';
 import { lineSns } from '../../services/orderSerials.ts';
@@ -49,9 +50,17 @@ export function splitType(raw?: string): { value: string; dir: 'ALL' | 'IN' | 'O
   return { value: t, dir: 'ALL' };
 }
 
+/**
+ * 入库 / 出库两张表共用的筛选形状。
+ * 用两个 WhereInput 的**交集**而不是自己拼一份字段清单：自己拼就会漏（`lines: { some: … }` 这种
+ * 嵌套写法第一次就漏了），而交集保证两边能用的字段完全一致 —— 这正是这张共用筛选的前提。
+ * 原来这里是 `const common: any`：字段名拼错编译得过，运行时才变成一条 Prisma 的 500。
+ */
+type CommonWhere = Prisma.InboundOrderWhereInput & Prisma.OutboundOrderWhereInput;
+
 /** 把筛选条件翻译成 Prisma where（入库、出库两张表共用同一套结构） */
 export function buildWhere(f: HistoryFilter) {
-  const common: any = {};
+  const common: CommonWhere = {};
 
   // 日期范围按「业务日期」过滤 —— 界面上那一列就是业务日期；
   // 按录入时间过滤的话，批量导入的历史单会全部挤在导入那一天，筛选形同虚设
@@ -88,10 +97,32 @@ export function buildWhere(f: HistoryFilter) {
   return common;
 }
 
+/**
+ * 两边共用的一份 include。**放在 normalize 之前**是因为下面要用 `typeof include` 推行类型。
+ */
+const include = {
+  warehouse: { select: { id: true, name: true } },
+  operator: { select: { displayName: true } },
+  partner: { select: { name: true } },
+  lines: { include: { product: { select: { name: true, sku: true, cpu: true, gpu: true, ram: true, disk: true } }, serials: true } },
+} as const;
+
+/** 入库单行 / 出库单行（带明细与商品）—— normalize 的入参形状 */
+type OrderRow =
+  | Prisma.InboundOrderGetPayload<{ include: typeof include }>
+  | Prisma.OutboundOrderGetPayload<{ include: typeof include }>;
+
+/**
+ * 明细行的联合类型。**必须显式写出来**：`o.lines` 是两个数组类型的联合，
+ * 直接 `.map((l: OrderLine) => …)` 时 TS 不会替我们分发（报"隐式 any"），
+ * 而原来这里是 `(l: any)` —— 一个 any 掩盖的正是这一步没写出来的联合。
+ */
+type OrderLine = OrderRow extends { lines: (infer L)[] } ? L : never;
+
 /** 把入库单/出库单统一成界面要的形状 */
-export function normalize(o: any, direction: 'IN' | 'OUT') {
-  const sns = (o.lines ?? []).flatMap((l: any) => lineSns(l));
-  const names = Array.from(new Set((o.lines ?? []).map((l: any) => l.product?.name).filter(Boolean)));
+export function normalize(o: OrderRow, direction: 'IN' | 'OUT') {
+  const sns = (o.lines ?? []).flatMap((l: OrderLine) => lineSns(l));
+  const names = Array.from(new Set((o.lines ?? []).map((l: OrderLine) => l.product?.name).filter(Boolean)));
   return {
     id: o.id,
     direction,
@@ -115,7 +146,7 @@ export function normalize(o: any, direction: 'IN' | 'OUT') {
     partner: o.partner?.name ?? '',
     productNames: names,
     /** 明细行上的商品（带配置字段）：流水表要显示「配置」列，只有型号名拼不出来 */
-    products: (o.lines ?? []).map((l: any) => l.product).filter(Boolean),
+    products: (o.lines ?? []).map((l: OrderLine) => l.product).filter(Boolean),
     sns,
     /** 入库人：新单取 extra.handler，老单从备注前缀兜底；备注列只留人写真备注 */
     handler: direction === 'IN' ? orderHandler(o) : null,
@@ -124,13 +155,6 @@ export function normalize(o: any, direction: 'IN' | 'OUT') {
 }
 
 export type HistoryRow = ReturnType<typeof normalize>;
-
-const include = {
-  warehouse: { select: { id: true, name: true } },
-  operator: { select: { displayName: true } },
-  partner: { select: { name: true } },
-  lines: { include: { product: { select: { name: true, sku: true, cpu: true, gpu: true, ram: true, disk: true } }, serials: true } },
-} as const;
 
 /** 拉取符合条件的记录（已合并、已按时间倒序） */
 export async function fetchHistory(f: HistoryFilter, opts: { take: number; skip?: number }) {
@@ -148,18 +172,18 @@ export async function fetchHistory(f: HistoryFilter, opts: { take: number; skip?
   const [ins, outs, inTotal, outTotal] = await Promise.all([
     wantIn
       ? prisma.inboundOrder.findMany({ where, orderBy: [{ bizDate: 'desc' }, { createdAt: 'desc' }], take: deep, include })
-      : Promise.resolve([] as any[]),
+      : Promise.resolve([] as OrderRow[]),
     wantOut
       ? prisma.outboundOrder.findMany({ where, orderBy: [{ bizDate: 'desc' }, { createdAt: 'desc' }], take: deep, include })
-      : Promise.resolve([] as any[]),
+      : Promise.resolve([] as OrderRow[]),
     wantIn ? prisma.inboundOrder.count({ where }) : Promise.resolve(0),
     wantOut ? prisma.outboundOrder.count({ where }) : Promise.resolve(0),
   ]);
 
   // 按「业务日期」倒序排（补录的历史单据才有正确的时间顺序），同一天再按录入时间
   const merged = [
-    ...ins.map((o: any) => normalize(o, 'IN')),
-    ...outs.map((o: any) => normalize(o, 'OUT')),
+    ...ins.map((o) => normalize(o, 'IN')),
+    ...outs.map((o) => normalize(o, 'OUT')),
   ].sort((a, b) => {
     const byBiz = new Date(b.bizDate).getTime() - new Date(a.bizDate).getTime();
     if (byBiz !== 0) return byBiz;

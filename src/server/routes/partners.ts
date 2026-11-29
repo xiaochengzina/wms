@@ -1,8 +1,9 @@
+import { Prisma } from '@prisma/client';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import {prisma, writeTx, type Tx} from '../db.ts';
 import { queuedWrite } from '../services/writeQueue.ts';
-import { conflict, listQuery, notFound, pageParams, paged, parse } from '../lib/http.ts';
+import { conflict, listQuery, notFound, paged, pageParams, parse } from '../lib/http.ts';
 import { requirePermission } from '../lib/auth.ts';
 import { writeAudit } from '../lib/audit.ts';
 
@@ -58,7 +59,7 @@ export default async function partnerRoutes(app: FastifyInstance) {
     const q = listQuery(req);
     const { page, pageSize, skip, take } = pageParams(q);
 
-    const where: any = {};
+    const where: Prisma.PartnerWhereInput = {};
     if (q.q) where.OR = [{ name: { contains: q.q } }, { code: { contains: q.q } }, { phone: { contains: q.q } }, { contact: { contains: q.q } }];
     if (q.type && q.type !== 'ALL') where.type = { in: [q.type, 'BOTH'] };
     if (q.active === '0') where.active = false;

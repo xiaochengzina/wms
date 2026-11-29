@@ -56,7 +56,7 @@
     "test:load": "node scripts/make-loadtest.mjs && node scripts/load-bench.mjs",
     "test:qr:fixture": "node scripts/make-qr-video.mjs",
     "test:browser": "npm run test:ui && npm run test:mobile && npm run test:label && npm run test:label-pages && npm run test:label-shot && npm run test:camera && npm run test:qr",
-    "test:lint": "eslint .",
+    "test:lint": "node scripts/lint-check.mjs",
     "test:conventions": "node scripts/conventions-check.mjs",
     "verify": "npm run check && npm run test:browser && npm run test:upgrade",
     "test:querykey": "node scripts/querykey-check.mjs",

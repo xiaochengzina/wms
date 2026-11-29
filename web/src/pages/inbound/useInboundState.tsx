@@ -13,6 +13,7 @@
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { App as AntApp, Form } from 'antd';
+import type { TextAreaRef } from 'antd/es/input/TextArea';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import dayjs from 'dayjs';
 import { api } from '../../api';
@@ -31,7 +32,7 @@ export function useInboundState() {
   const queryClient = useQueryClient();
 
   const [form] = Form.useForm<InboundForm>();
-  const pasteRef = useRef<any>(null);
+  const pasteRef = useRef<TextAreaRef>(null);
   const [rawText, setRawText] = useState('');
   const [parsed, setParsed] = useState<PastedRow | null>(null);
   const [warehouseId, setWarehouseId] = useState<string | undefined>();

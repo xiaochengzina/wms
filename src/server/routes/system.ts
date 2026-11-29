@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import fs from 'node:fs';
 import { z } from 'zod';
-import { badRequest, forbidden, localEndpointAllowed, notFound, parse, unauthorized, errMessage } from '../lib/http.ts';
+import { badRequest, errMessage, forbidden, localEndpointAllowed, notFound, parse, unauthorized } from '../lib/http.ts';
 import { currentUser, requirePermission, verifyPassword } from '../lib/auth.ts';
 import { prisma } from '../db.ts';
 import { writeAudit } from '../lib/audit.ts';

@@ -1,4 +1,6 @@
-import writeXlsxFile from 'write-excel-file/node';
+import writeXlsxFile, { type Cell } from 'write-excel-file/node';
+import type { FastifyReply } from 'fastify';
+
 
 /**
  * 导出表格的统一工具：一份数据结构，同时能出 CSV 和 Excel。
@@ -42,7 +44,7 @@ export function sheetToCsv(sheet: Sheet): string {
 
 /** 生成真正的 .xlsx（表头加粗灰底、冻结首行、列宽预设、数字保持数字） */
 export async function sheetToXlsx(sheet: Sheet): Promise<Buffer> {
-  const data: any[][] = [
+  const data: Cell[][] = [
     sheet.header.map((h) => ({ value: h, fontWeight: 'bold', backgroundColor: '#F2F2F2' })),
     ...sheet.rows,
   ];
@@ -59,7 +61,7 @@ export async function sheetToXlsx(sheet: Sheet): Promise<Buffer> {
  *
  * truncated：数据超过导出上限被截断时传 true，前端据此提示用户缩小范围。
  */
-export function sendSheet(reply: any, sheet: Sheet, ext: 'csv' | 'xlsx', truncated = false) {
+export function sendSheet(reply: FastifyReply, sheet: Sheet, ext: 'csv' | 'xlsx', truncated = false) {
   const mime =
     ext === 'xlsx'
       ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'

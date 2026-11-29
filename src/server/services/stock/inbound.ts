@@ -3,12 +3,14 @@
  * 校验必须整批跑在落库之前，否则半单落库后才发现冲突，机器已经"进来"了。
  */
 
+import type { SerialItem } from '@prisma/client';
 import {writeTx, type Tx} from '../../db.ts';
 import { badRequest, conflict, notFound } from '../../lib/http.ts';
 import { assertLocationCapacity } from '../capacity.ts';
 import { lineSns, releaseHolds } from '../orderSerials.ts';
 import { INBOUND_TYPES, INBOUND_BIZ_TYPE, RETURN_INBOUND_STATUS } from '../../../shared/constants.ts';
 import { TX_OPTIONS, statusLabel, orderStatusLabel, bookingTimeOf, bumpBalance } from './shared.ts';
+import { Prisma } from '@prisma/client';
 import type { OpCtx } from './shared.ts';
 
 /**
@@ -46,7 +48,9 @@ async function confirmInboundTx(tx: Tx, orderId: string, ctx: OpCtx) {
   if (!meta) throw badRequest(`未知的入库类型：${order.type}`);
 
   // ---------- 第一步：先做全量校验，任何一条不通过就整单拒绝 ----------
-  const planned: { line: any; sn: string; existing: any }[] = [];
+  // line 用 `(typeof order.lines)[number]`：它就是上面那条 include 查出来的行类型，
+  // 写死字段名等于再抄一份真相（原来这里是 line: any，改一个字段名不会报错）。
+  const planned: { line: (typeof order.lines)[number]; sn: string; existing: SerialItem | null }[] = [];
   const seenInOrder = new Set<string>();
 
   for (const line of order.lines) {
@@ -113,7 +117,7 @@ async function confirmInboundTx(tx: Tx, orderId: string, ctx: OpCtx) {
     orderNo: order.orderNo,
   });
 
-  const ledgerRows: any[] = [];
+  const ledgerRows: Prisma.StockLedgerCreateManyInput[] = [];
   const bizType = INBOUND_BIZ_TYPE[order.type as keyof typeof INBOUND_BIZ_TYPE] ?? 'ADJUST_IN';
   let totalQty = 0;
   let totalAmount = 0;

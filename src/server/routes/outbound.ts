@@ -1,7 +1,8 @@
+import { Prisma } from '@prisma/client';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { prisma, writeTx } from '../db.ts';
-import { badRequest, conflict, endOfDay, forbidden, listQuery, notFound, pageParams, paged, parse, toDate } from '../lib/http.ts';
+import { badRequest, conflict, dateRange, forbidden, listQuery, notFound, paged, pageParams, parse, toDate } from '../lib/http.ts';
 import { nextOrderNo } from '../lib/sku.ts';
 import { readExtra } from '../lib/extra.ts';
 import { currentUser, requirePermission } from '../lib/auth.ts';
@@ -119,18 +120,15 @@ export default async function outboundRoutes(app: FastifyInstance) {
     const q = listQuery(req);
     const { page, pageSize, skip, take } = pageParams(q);
 
-    const where: any = {};
+    const where: Prisma.OutboundOrderWhereInput = {};
     if (q.status && q.status !== 'ALL') where.status = q.status;
     if (q.type && q.type !== 'ALL') where.type = q.type;
     if (q.warehouseId) where.warehouseId = q.warehouseId;
     if (q.q) {
       where.OR = [{ orderNo: { contains: q.q } }, { refNo: { contains: q.q } }, { partner: { name: { contains: q.q } } }];
     }
-    if (q.from || q.to) {
-      where.bizDate = {};
-      if (q.from) where.bizDate.gte = toDate(q.from, '起始日期');
-      if (q.to) where.bizDate.lte = endOfDay(q.to);
-    }
+    const bizDate = dateRange(q.from, q.to);
+    if (bizDate) where.bizDate = bizDate;
 
     const [items, total] = await Promise.all([
       prisma.outboundOrder.findMany({

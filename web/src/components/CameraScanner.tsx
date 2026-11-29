@@ -107,7 +107,7 @@ export default function CameraScanner({ open, onClose, onDetect, title = '相机
         const { BrowserMultiFormatReader, BarcodeFormat } = await import('@zxing/browser');
         const { DecodeHintType } = await import('@zxing/library');
 
-        const hints: any = new Map();
+        const hints = new Map<number, unknown>();
         hints.set(
           DecodeHintType.POSSIBLE_FORMATS,
           mode === 'qr' ? [BarcodeFormat.QR_CODE] : [BarcodeFormat.CODE_128],
@@ -127,7 +127,7 @@ export default function CameraScanner({ open, onClose, onDetect, title = '相机
         canvas.height = Math.round((canvas.width * sh) / sw);
         const ctx = canvas.getContext('2d', { willReadFrequently: true });
 
-        setTorchable(!!(track?.getCapabilities?.() as any)?.torch);
+        setTorchable(!!(track?.getCapabilities?.() as { torch?: unknown } | undefined)?.torch);
 
         const loop = () => {
           if (stopped) return;
@@ -155,8 +155,8 @@ export default function CameraScanner({ open, onClose, onDetect, title = '相机
 
         setReady(true);
         loop();
-      } catch (err: any) {
-        const name = err?.name ?? '';
+      } catch (err) {
+        const name = err instanceof Error ? err.name : '';
         if (name === 'NotAllowedError') {
           setError('摄像头权限被拒绝。请点浏览器地址栏左边的图标，把摄像头改成「允许」，然后重新打开。');
         } else if (name === 'NotFoundError') {
@@ -166,7 +166,7 @@ export default function CameraScanner({ open, onClose, onDetect, title = '相机
         } else if (name === 'OverconstrainedError') {
           setError('这台设备的摄像头不支持请求的分辨率，请重试一次。');
         } else {
-          setError(`打开摄像头失败：${err?.message ?? err}`);
+          setError(`打开摄像头失败：${err instanceof Error ? err.message : String(err)}`);
         }
       }
     };
@@ -202,7 +202,7 @@ export default function CameraScanner({ open, onClose, onDetect, title = '相机
     const track = trackRef.current;
     if (!track) return;
     try {
-      await track.applyConstraints({ advanced: [{ torch: !torchOn } as any] });
+      await track.applyConstraints({ advanced: [{ torch: !torchOn } as MediaTrackConstraintSet] });
       setTorchOn((v) => !v);
     } catch {
       setTorchable(false);

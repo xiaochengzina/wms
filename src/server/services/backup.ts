@@ -51,7 +51,7 @@ export async function verifySnapshot(file: string): Promise<void> {
     datasources: { db: { url: `file:${file.replace(/\\/g, '/')}` } },
   });
   try {
-    const rows: any[] = await probe.$queryRawUnsafe('PRAGMA quick_check;');
+    const rows: Record<string, string>[] = await probe.$queryRawUnsafe('PRAGMA quick_check;');
     const verdict = String(Object.values(rows[0] ?? {})[0] ?? '');
     if (verdict !== 'ok') {
       throw new Error(`备份快照自检未通过：${verdict.slice(0, 300)}`);

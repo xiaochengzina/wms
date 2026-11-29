@@ -1,4 +1,5 @@
-import { endOfDay, toDate } from '../../lib/http.ts';
+import { Prisma } from '@prisma/client';
+import { dateRange } from '../../lib/http.ts';
 
 /**
  * 入库单列表的筛选条件（从 `routes/inbound.ts` 切出来）。
@@ -10,19 +11,16 @@ import { endOfDay, toDate } from '../../lib/http.ts';
  * 因为 `scripts/docs-drift-check.mjs` 只静态扫顶层路由文件。
  */
 
-/** 把 query 翻译成 Prisma where（`any` 与 `routes/history/query.ts` 同：where 拼装是本仓库既有的写法） */
-export function buildListWhere(q: Record<string, string>) {
-  const where: any = {};
+/** 把 query 翻译成 Prisma where。返回类型写明：字段名拼错从此是编译错误，而不是运行时一条看不懂的 500 */
+export function buildListWhere(q: Record<string, string>): Prisma.InboundOrderWhereInput {
+  const where: Prisma.InboundOrderWhereInput = {};
   if (q.status && q.status !== 'ALL') where.status = q.status;
   if (q.type && q.type !== 'ALL') where.type = q.type;
   if (q.warehouseId) where.warehouseId = q.warehouseId;
   if (q.q) {
     where.OR = [{ orderNo: { contains: q.q } }, { refNo: { contains: q.q } }, { partner: { name: { contains: q.q } } }];
   }
-  if (q.from || q.to) {
-    where.bizDate = {};
-    if (q.from) where.bizDate.gte = toDate(q.from, '起始日期');
-    if (q.to) where.bizDate.lte = endOfDay(q.to);
-  }
+  const bizDate = dateRange(q.from, q.to);
+  if (bizDate) where.bizDate = bizDate;
   return where;
 }

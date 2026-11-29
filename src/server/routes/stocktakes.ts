@@ -1,8 +1,9 @@
+import { Prisma } from '@prisma/client';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { prisma, writeTx } from '../db.ts';
 import { queuedWrite } from '../services/writeQueue.ts';
-import { badRequest, listQuery, notFound, pageParams, paged, parse } from '../lib/http.ts';
+import { badRequest, listQuery, notFound, paged, pageParams, parse } from '../lib/http.ts';
 import { nextOrderNo } from '../lib/sku.ts';
 import { claimDraft } from '../services/orderSerials.ts';
 import { currentUser, requirePermission } from '../lib/auth.ts';
@@ -36,7 +37,7 @@ export default async function stocktakeRoutes(app: FastifyInstance) {
     const q = listQuery(req);
     const { page, pageSize, skip, take } = pageParams(q);
 
-    const where: any = {};
+    const where: Prisma.StocktakeWhereInput = {};
     if (q.status && q.status !== 'ALL') where.status = q.status;
 
     const [rows, total] = await Promise.all([

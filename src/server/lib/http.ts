@@ -1,5 +1,6 @@
 import type { FastifyRequest } from 'fastify';
 import { z } from 'zod';
+import { Prisma } from '@prisma/client';
 import type { ZodTypeAny } from 'zod';
 import { LIMITS, PAGINATION } from '../../shared/constants.ts';
 
@@ -169,9 +170,25 @@ export function endOfDay(value: unknown, label = '截止日期'): Date {
   return toDate(`${String(value)} 23:59:59`, label);
 }
 
+/**
+ * 起止日期 → Prisma 的时间过滤条件；两端都没给就返回 undefined（不参与筛选）。
+ *
+ * 加它不是为了少写两行，是为了让 `where` 能被类型检查：
+ * `where.bizDate = {}; where.bizDate.gte = …` 这种写法只有在 `where: any` 下才编得过，
+ * 换成 `const r = dateRange(q.from, q.to); if (r) where.bizDate = r;` 之后
+ * `where` 可以标成 `Prisma.InboundOrderWhereInput` —— 字段名拼错就变成编译错误，
+ * 而不是"筛选静默失效"或线上一条看不懂的 500。
+ */
+export function dateRange(from?: string | null, to?: string | null): Prisma.DateTimeFilter | undefined {
+  const r: Prisma.DateTimeFilter = {};
+  if (from) r.gte = toDate(from, '起始日期');
+  if (to) r.lte = endOfDay(to);
+  return r.gte || r.lte ? r : undefined;
+}
+
 /** 校验"确实是日期"的 zod 字段：接受 'YYYY-MM-DD' / ISO / 毫秒时间戳，返回 Date */
 export const dateField = (label: string) =>
-  z.union([z.string(), z.number()]).refine((v) => !Number.isNaN(new Date(v as any).getTime()), {
+  z.union([z.string(), z.number()]).refine((v) => !Number.isNaN(new Date(v as string | number).getTime()), {
     message: `${label}不是合法日期`,
   });
 

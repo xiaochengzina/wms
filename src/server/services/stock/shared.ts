@@ -110,7 +110,10 @@ export async function docStatusMap(tx: Tx, orderNos: unknown[]): Promise<Map<str
 }
 
 /** 流水行去噪：去掉挂在本单和已作废单据上的行，剩下的才是"真实续接的历史" */
-export async function validLedgerRows(tx: Tx, rows: any[], excludeOrderNo: string) {
+// 只约束"必须有 bizNo"，其余字段用类型参数原样带回去：
+// 这个函数做的是去噪，不是投影 —— 写成固定行类型会把调用方 include 进来的东西抹掉，
+// 而原来这里的 `any[]` 是让两边各自瞎猜。
+export async function validLedgerRows<T extends { bizNo: string }>(tx: Tx, rows: T[], excludeOrderNo: string): Promise<T[]> {
   const statuses = await docStatusMap(tx, rows.map((r) => r.bizNo));
   return rows.filter((r) => r.bizNo !== excludeOrderNo && statuses.get(r.bizNo) !== 'CANCELLED');
 }

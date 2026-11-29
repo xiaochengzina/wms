@@ -9,6 +9,7 @@ import { assertLocationCapacity } from '../capacity.ts';
 import { releaseHolds } from '../orderSerials.ts';
 import { OUTBOUND_TYPES } from '../../../shared/constants.ts';
 import { TX_OPTIONS, statusLabel, bookingTimeOf, bumpBalance, validLedgerRows } from './shared.ts';
+import { Prisma } from '@prisma/client';
 import type { OpCtx } from './shared.ts';
 
 export async function cancelOutboundOrder(orderId: string, ctx: OpCtx) {
@@ -48,7 +49,7 @@ export async function cancelOutboundOrder(orderId: string, ctx: OpCtx) {
       where: { bizNo: order.orderNo, direction: 'OUT' },
       select: { serialId: true },
     });
-    const serialIds = [...new Set(forwardRows.map((r: any) => r.serialId).filter(Boolean) as string[])];
+    const serialIds = [...new Set(forwardRows.map((r) => r.serialId).filter(Boolean) as string[])];
     if (serialIds.length === 0) throw conflict('未找到该单出库的序列号，无法撤销');
     const serials = await tx.serialItem.findMany({ where: { id: { in: serialIds } } });
 
@@ -72,10 +73,13 @@ export async function cancelOutboundOrder(orderId: string, ctx: OpCtx) {
         select: { bizNo: true, serialId: true, createdAt: true },
       });
       const laterValid = await validLedgerRows(tx, laterRaw, order.orderNo);
-      if (laterValid.length) {
-        const hit = serials.find((s: any) => s.id === laterValid[0].serialId);
+      // 先取出来再判：`if (arr.length)` 之后写 `arr[0].x` 在 noUncheckedIndexedAccess 下
+      // 并不是"已经被证明存在"，绑成变量才是
+      const [firstLater] = laterValid;
+      if (firstLater) {
+        const hit = serials.find((s) => s.id === firstLater.serialId);
         throw conflict(
-          `序列号 ${hit?.sn ?? '?'} 在本单之后还有有效业务（单据 ${laterValid[0].bizNo}），不能撤销本单，请先作废后续单据`,
+          `序列号 ${hit?.sn ?? '?'} 在本单之后还有有效业务（单据 ${firstLater.bizNo}），不能撤销本单，请先作废后续单据`,
         );
       }
     } else {
@@ -96,7 +100,7 @@ export async function cancelOutboundOrder(orderId: string, ctx: OpCtx) {
       }
     }
 
-    const reverseRows: any[] = [];
+    const reverseRows: Prisma.StockLedgerCreateManyInput[] = [];
     const balanceDelta = new Map<string, { productId: string; warehouseId: string; delta: number }>();
 
     for (const s of serials) {

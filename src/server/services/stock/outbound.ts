@@ -3,7 +3,8 @@
  * 调拨是这里唯一的特例：同一件写一出一进两条腿，两腿必须记同一个 occurredAt。
  */
 
-import {writeTx, type Tx} from '../../db.ts';
+import { Prisma, type SerialItem } from '@prisma/client';
+import { writeTx, type Tx } from '../../db.ts';
 import { badRequest, conflict, notFound } from '../../lib/http.ts';
 import { readExtra } from '../../lib/extra.ts';
 import { lineSns, releaseHolds } from '../orderSerials.ts';
@@ -15,7 +16,7 @@ export async function confirmOutboundOrder(orderId: string, ctx: OpCtx, executor
   // executor 传入既有事务时，"建草稿 + 确认"原子完成 —— 与 confirmInboundOrder 同一条路子。
   // 出库页原来是两次 HTTP 调用（POST /outbound 再 POST /:id/confirm），
   // 后一步失败就留下一张孤儿草稿：机器没动、单据却挂着，界面上还看不见。
-  const body = async (tx: Tx): Promise<any> => {
+  const body = async (tx: Tx) => {
     const order = await tx.outboundOrder.findUnique({
       where: { id: orderId },
       include: { lines: { include: { product: true, serials: true } } },
@@ -50,7 +51,7 @@ export async function confirmOutboundOrder(orderId: string, ctx: OpCtx, executor
     }
 
     // ---------- 全量校验 ----------
-    const planned: { line: any; sns: string[]; serials: any[] }[] = [];
+    const planned: { line: (typeof order.lines)[number]; sns: string[]; serials: SerialItem[] }[] = [];
     const seenInOrder = new Set<string>();
 
     for (const line of order.lines) {
@@ -63,7 +64,7 @@ export async function confirmOutboundOrder(orderId: string, ctx: OpCtx, executor
         );
       }
 
-      const serials: any[] = [];
+      const serials: SerialItem[] = [];
       for (const sn of sns) {
         if (seenInOrder.has(sn)) throw badRequest(`序列号 ${sn} 在本单中重复出现`);
         seenInOrder.add(sn);
@@ -88,7 +89,7 @@ export async function confirmOutboundOrder(orderId: string, ctx: OpCtx, executor
     }
 
     // ---------- 落库 ----------
-    const ledgerRows: any[] = [];
+    const ledgerRows: Prisma.StockLedgerCreateManyInput[] = [];
     const bizType = OUTBOUND_BIZ_TYPE[order.type as keyof typeof OUTBOUND_BIZ_TYPE] ?? 'ADJUST_OUT';
     let totalQty = 0;
     let totalAmount = 0;

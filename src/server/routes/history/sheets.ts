@@ -1,5 +1,5 @@
 import { ORDER_STATUS } from '../../../shared/constants.ts';
-import { specLine } from '../../../shared/spec.ts';
+import { specLine, type SpecFields } from '../../../shared/spec.ts';
 import type { Sheet } from '../../lib/sheet.ts';
 import type { HistoryRow } from './query.ts';
 import type { MoveBatch } from './moves.ts';
@@ -54,7 +54,7 @@ export function buildHistorySheet(merged: HistoryRow[]): Sheet {
       r.typeLabel,
       ORDER_STATUS[r.status as keyof typeof ORDER_STATUS]?.label ?? r.status,
       r.productNames.join('、'),
-      Array.from(new Set(r.products.map((p: any) => specLine(p)).filter(Boolean))).join('、'),
+      Array.from(new Set(r.products.map((p: SpecFields) => specLine(p)).filter(Boolean))).join('、'),
       r.sns.join(' '),
       r.totalQty,
       Number((r.totalAmountCents / 100).toFixed(2)),

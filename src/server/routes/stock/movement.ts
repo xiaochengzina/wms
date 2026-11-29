@@ -77,7 +77,7 @@ export async function moveLocationHandler(req: FastifyRequest) {
       // 但界面的「库位移动记录」读这张表 —— 审计日志的保留期不该能带走业务数据。
       const batch = randomUUID();
       await tx.locationMove.createMany({
-        data: serials.map((s: any) => ({
+        data: serials.map((s) => ({
           batch,
           sn: s.sn,
           productId: s.productId,
@@ -101,8 +101,8 @@ export async function moveLocationHandler(req: FastifyRequest) {
     targetId: target.id,
     detail: {
       count: moved.serials.length,
-      sns: moved.serials.map((s: any) => s.sn),
-      from: Array.from(new Set(moved.serials.map((s: any) => s.location?.code ?? '未归位'))).join(','),
+      sns: moved.serials.map((s) => s.sn),
+      from: Array.from(new Set(moved.serials.map((s) => s.location?.code ?? '未归位'))).join(','),
       to: target.code,
       warehouse: target.warehouse.name,
     },
