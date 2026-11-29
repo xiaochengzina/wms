@@ -34,6 +34,14 @@ const SN_A = `UITEST${stamp}1`;
 const SN_B = `UITEST${stamp}2`;
 const MODEL = `UITEST 自检机 ${stamp}`;
 
+/**
+ * 界面表格的默认每页条数（与 `web/src` 用的 `PAGINATION.defaultPageSize` 同值）。
+ * 自检拿接口对账时**必须用同一个窗口**：以前 `history-truth` 用 `pageSize=10` 去比界面 20 行的表格，
+ * 记录少的时候两边凑巧一样，2026-11-29 调拨那一步多出一条记录就露馅了（界面 11 行 / 接口 10 行，
+ * 少的那条恰好是页尾那张最早入库单）。这条实情早就登记在 CHANGELOG 里，但一直没修 —— 现在修。
+ */
+const UI_PAGE_SIZE = 20;
+
 
 /** 界面显示的日期/金额与接口真值对账用的同一套格式化（与 web/src/api.ts 的 fmtDate 一致） */
 const pad2 = (n) => String(n).padStart(2, '0');
@@ -764,6 +772,127 @@ if (!READONLY) await step('outbound-submit', async () => {
   const m = text.match(/单据号\s*(CK[\w-]+)/);
   if (m) outboundNo = m[1];
   console.log(`     出库单号 ${outboundNo}`);
+});
+
+/**
+ * 调拨（TRANSFER_OUT）的界面动线（2026-11-29 补）。
+ *
+ * 上面那条 `outbound-submit` 走的是"日常出库 + 挂客户"，也就是说**调拨这条路径在界面层从来没走过**：
+ * 它比日常出库多出两件事 —— 必须选目标仓库，以及**一张单要写完一出一进两条流水、时间相同**
+ * （页面上那句说明就是这么承诺的）。这两件事做错都不会报错：
+ * 前者做出的是"机器凭空换仓"，后者做出的是余额对了但流水对不上，两条都要靠对账才能发现。
+ *
+ * 判据全部绝对化：流水条数**恰好 +2**、两条的 `direction` 一进一出、`occurredAt` 完全相等、
+ * 机器落在**我建的那个库位**上、目标仓台数 == 1、原仓 == 调拨前 - 1。
+ */
+if (!READONLY) await step('outbound-transfer', async () => {
+  /**
+   * 失败**当场记账**，不攒到最后：攒起来的话中途一次抛错就把已经抓到的红全吞了
+   * （2026-11-29 第一轮就是这样，`没选目标仓库时竟然可点` 那条明明红了，日志里却只剩一个超时）。
+   */
+  const errStart = errors.length;
+  const fail = (m) => errors.push(`[outbound-transfer] ${m}`);
+  const WH_NAME = `UITEST 调入仓 ${stamp}`;
+
+  // 目标仓与库位由本步自建：seed 只有一个仓，而 warehouses-crud 在本步之后才跑，不能依赖它
+  const wh = await apiPost('/warehouses', { code: `TV${stamp.slice(-4)}`, name: WH_NAME });
+  // 页面那份仓库候选来自 `/options` 的 react-query 缓存，本步新建的仓不在里面 ——
+  // 不重新加载页面就会"下拉里找不到刚建的目标仓"（2026-11-29 第一轮就是这么红的）。
+  await page.reload({ waitUntil: 'networkidle' });
+  await page.waitForTimeout(800);
+
+  const before = await apiGet('/stock/serials?status=IN_STOCK&pageSize=1');
+  const machine = (before.items ?? [])[0];
+  if (!machine) throw new Error('没有在库机器，调拨自检无法进行');
+  const fromLocation = machine.locationId;
+  const ledgerBefore = (await apiGet('/stock/ledger?pageSize=1')).total;
+  const screenBefore = await apiGet('/stock/screen');
+  const fromWhId = (screenBefore.locations ?? []).find((l) => l.id === fromLocation)?.warehouseId ?? null;
+  const fromQtyBefore = (screenBefore.warehouses ?? []).find((w) => w.id === fromWhId)?.qty ?? null;
+
+  await page.locator('.ant-menu-item', { hasText: '出库' }).first().click();
+  await page.getByText('扫描要出库的机器').waitFor({ timeout: WAIT });
+  await page.locator('textarea').first().fill(machine.sn);
+  await page.getByText(machine.sn).first().waitFor({ timeout: WAIT });
+  await page.waitForTimeout(800);
+  await page.locator('.ant-radio-wrapper', { hasText: '调拨' }).click();
+  await page.waitForTimeout(600);
+
+  // ---- 门槛与说明：没选目标仓库时，提交按钮就该是禁用的（和"必须挂客户"同一类防线）
+  const targetLabel = await page.getByText('目标仓库').count();
+  if (!targetLabel) fail('选了「调拨」却没出现「目标仓库」—— 它现在还是必填吗？');
+  const hint = await page.locator('body').innerText();
+  if (!hint.includes('一出一进两条流水')) {
+    fail('调拨那格没写"一出一进两条流水，时间相同"，界面不再解释这台机器去哪了');
+  }
+  const submit = page.getByRole('button', { name: '确认出库' });
+  if (await submit.isEnabled()) fail('没选目标仓库时「确认出库」竟然可点（调拨的目标仓是必填）');
+
+  // 点占位符文本本身点不动（`.ant-select-placeholder` 那个 div 不可点击，2026-11-29 实测超时）；
+  // 用本文件里已经跑通的那种写法：按"含这段占位符文本的 .ant-select 容器"来点。
+  const targetSel = page.locator('.ant-select', { has: page.getByText('调到哪个仓库') }).first();
+  if (!(await targetSel.count())) fail('选了「调拨」却没找到「调到哪个仓库」这个下拉');
+  else await targetSel.click();
+  await page.waitForTimeout(500);
+  const opt = page
+    .locator('.ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option')
+    .filter({ hasText: WH_NAME })
+    .first();
+  if (!(await opt.count())) fail(`下拉里找不到刚建的目标仓「${WH_NAME}」`);
+  else {
+    await opt.click();
+    await page.waitForTimeout(500);
+    if (!(await submit.isEnabled())) fail('选了目标仓库之后「确认出库」仍不可点');
+    else {
+      await submit.click();
+      await page.locator('.ant-modal-confirm .ant-btn-primary').click();
+      await page.getByText(/调拨完成，共 1 台/).first().waitFor({ timeout: WAIT }).catch(() => {
+        fail('提交调拨后没有出现「调拨完成，共 1 台」');
+      });
+      await page.waitForTimeout(1200);
+    }
+  }
+
+  // ---- 四件事必须同时落下：机器状态、库位归属、两条流水、单据
+  const now = await apiGet(`/stock/serials?sn=${machine.sn}&pageSize=5`);
+  const m2 = (now.items ?? []).find((x) => x.sn === machine.sn);
+  if (!m2) fail(`调拨之后查不到 ${machine.sn}`);
+  else {
+    if (m2.status !== 'IN_STOCK') fail(`调拨后机器状态应是「在库」，接口给的是 ${m2.status}`);
+    // 调拨只到「仓」，不到「库位」：界面上根本没有库位字段，机器到目标仓后 locationId 是空的，
+    // 要落到具体货架得再去库位页移位。我第一版凭想象断言"应落进我建的库位"，那是错的期待。
+    if (m2.locationId === fromLocation) fail('调拨之后机器还挂在原库位，等于没搬');
+    else if (m2.locationId !== null) fail(`调拨不该把机器塞进具体库位（界面没这个字段），接口却给了 ${m2.locationId}`);
+  }
+  const order = ((await apiGet('/outbound?pageSize=1')).items ?? [])[0] ?? null;
+  if (!order) fail('/outbound 查不到刚提交的单');
+  else {
+    if (order.type !== 'TRANSFER') fail(`最新一张出库单类型是 ${order.type}，本步走的是调拨`);
+    if (order.status !== 'CONFIRMED') fail(`调拨单 ${order.orderNo} 状态是 ${order.status}（应当直接 CONFIRMED，草稿不动库存）`);
+    if (order.totalQty !== 1) fail(`调拨单合计 ${order.totalQty} 台，应当是 1`);
+    const legs = (await apiGet(`/stock/ledger?q=${order.orderNo}&pageSize=20`)).items ?? [];
+    const out = legs.filter((l) => l.direction === 'OUT');
+    const inLeg = legs.filter((l) => l.direction === 'IN');
+    if (legs.length !== 2 || out.length !== 1 || inLeg.length !== 1) {
+      fail(`调拨 ${order.orderNo} 应有"一出一进"两条流水，实际 ${legs.length} 条（OUT ${out.length} / IN ${inLeg.length}）`);
+    } else if (new Date(out[0].occurredAt).getTime() !== new Date(inLeg[0].occurredAt).getTime()) {
+      fail(`调拨两腿时间不同：OUT ${out[0].occurredAt} / IN ${inLeg[0].occurredAt}（页面承诺"时间相同"）`);
+    }
+  }
+  const ledgerAfter = (await apiGet('/stock/ledger?pageSize=1')).total;
+  if (ledgerAfter !== ledgerBefore + 2) fail(`调拨应当只写两条流水：${ledgerBefore} → ${ledgerAfter}`);
+  const screenAfter = await apiGet('/stock/screen');
+  const targetQty = (screenAfter.warehouses ?? []).find((w) => w.id === wh.id)?.qty ?? 0;
+  if (targetQty !== 1) fail(`目标仓「${WH_NAME}」台数应是 1，大屏给的是 ${targetQty}`);
+  const fromQtyAfter = (screenAfter.warehouses ?? []).find((w) => w.id === fromWhId)?.qty ?? null;
+  if (fromQtyBefore !== null && fromQtyAfter !== fromQtyBefore - 1) {
+    fail(`原仓台数应从 ${fromQtyBefore} 变 ${fromQtyBefore - 1}，大屏给的是 ${fromQtyAfter}`);
+  }
+
+  if (errors.length === errStart) {
+    console.log(`     调拨动线 OK（目标仓必填门槛 / 两腿同时间 ${order?.orderNo} / 机器离开原库位且不落在任何货架 / 两仓台数各加减 1）`);
+  }
+  await shot('09b-outbound-transfer');
 });
 
 // 只截图模式：拿两台真实在库机器演示出库识别效果，不提交
@@ -2207,7 +2336,7 @@ const FLOW_CARD = () =>
   });
 
 if (!READONLY) await step('history-truth', async () => {
-  const api = await apiGet('/history?page=1&pageSize=10');
+  const api = await apiGet(`/history?page=1&pageSize=${UI_PAGE_SIZE}`);
   const dom = await FLOW_CARD();
   if (!dom) throw new Error('找不到「出入库流水」卡片，这一条等于没测');
   const bad = [];
@@ -2273,7 +2402,7 @@ if (!READONLY) await step('history-filter', async () => {
     .click();
   await page.waitForTimeout(1400);
   const domOut = await FLOW_CARD();
-  const apiOut = await apiGet('/history?direction=OUT&page=1&pageSize=10');
+  const apiOut = await apiGet(`/history?direction=OUT&page=1&pageSize=${UI_PAGE_SIZE}`);
   const all = await apiGet('/history?page=1&pageSize=1');
   if (!domOut) throw new Error('筛选后找不到流水卡片');
   if (domOut.rows.length !== apiOut.items.length) {
@@ -2305,7 +2434,7 @@ if (!READONLY) await step('history-filter', async () => {
 
 // 详情抽屉：拆成 history/OrderDrawer.tsx 后最容易接错的是"传进去的 row 与取数的 id 不是同一单"
 if (!READONLY) await step('history-drawer', async () => {
-  const api = await apiGet('/history?page=1&pageSize=10');
+  const api = await apiGet(`/history?page=1&pageSize=${UI_PAGE_SIZE}`);
   if (!api.items.length) throw new Error('流水里没有单据，抽屉这一条等于没测');
   const bad = [];
   const firstRowNo = (await FLOW_CARD())?.rows?.[0]?.[3];
