@@ -274,9 +274,13 @@ const SIZE_SOFT = 400;
 // （ScanCard 56 / VerifyCard 168 / ReasonCard 220）+ types.ts 36（TYPE_KEYS、MAX_RESOLVE、分组类型）。
 // 这一刀又犯了一次"为了搬家新增机制"：初稿在状态层里凭空造了个 useOutboundOptions hook 把两份下拉
 // 包起来 —— 那是原文件里没有的东西，已退回成原样的 useQuery + useMemo。
+// 2026-11-29 第十刀：Settings.tsx 632 → 73。这一页本来就有三个内部组件（BackupSection / AuditSection /
+// 页面装配），切法只是把整块搬进 settings/ 目录（constants.ts 106 / BackupSection 262 / AuditSection 196），
+// 所以没有 props 化带来的胶水：631 → 637 行，只多 6 行。
+// 这一刀多做了机器核对：四段正文与搬家前逐行比，只允许多出 import 与 export 行，结果全部逐字节一致。
+// **搬整块文件比搬重写过的 JSX 好证明**，剩下的巨页优先用这种切法。
 const SIZE_BASELINE = {
   'web/src/pages/Stocktake.tsx': 775,
-  'web/src/pages/Settings.tsx': 632,
 };
 {
   const hits = [];

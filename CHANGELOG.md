@@ -345,6 +345,28 @@ import 清单。换到的是根文件从 683 降到 157、三块渲染各自能�
 成本照实记：591 → 111 + 259 + 56 + 168 + 220 + 36 = **850 行（+259）**。
 `Outbound.tsx` 退出名单，棘轮 3 → 2（只剩 `Stocktake.tsx` 775 与 `Settings.tsx` 632）。
 
+### 第 10 条第十刀：`Settings.tsx` 632 → 73，并且这一刀是**机器证明过纯搬家**的
+
+这一页和别几页不一样：它内部本来就有三个块（`BackupSection` 243 行、`AuditSection` 176 行、
+页面装配 55 行），只差"搬进 `settings/` 目录"。所以切法是**整块搬文件**而不是 props 化：
+
+- `settings/constants.ts`（106 行）：`BackupResp` 等三个类型 + `INTERVAL_OPTIONS` + `sizeText`
+  + 审计那三张表（`ACTION_LABELS` / `actionColor` / `detailText`）。
+- `settings/BackupSection.tsx`（262 行）、`settings/AuditSection.tsx`（196 行），各自保留自己的
+  hooks 与 mutation，不往外提。
+- `Settings.tsx`（73 行）：三个 Tab 的装配。
+
+**成本是历次最低的一刀**：631 → 637 行，只多 6 行（三张卡本来就不读页面状态）。
+
+而且这一刀可以证明"没改行为"：搬完之后拿备份文件逐行比对新文件里对应的正文，
+只允许多出 `import` 与 `export` 行 —— 四段全部**逐字节一致**（99 / 243 / 176 / 55 行）。
+核对脚本是一次性的，跑完删掉。前四刀做不到这种证明，因为那些切了 props，正文必然被改写过。
+**结论写进 `scripts/conventions-check.mjs`：能整块搬的就别 props 化**，剩下那页（Stocktake 775）
+先看它内部有没有现成的块可以整搬。
+
+棘轮 2 → 1（只剩 `Stocktake.tsx` 775）。
+
+
 
 
 ---
