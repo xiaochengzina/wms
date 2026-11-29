@@ -270,10 +270,13 @@ const SIZE_SOFT = 400;
 // （LoansHeader 汇总与筛选 128 / LoanTable 表格与 DueTag 226 / LoanModals 归还与续借 174）+ types.ts 68。
 // 这一刀的失误值得记：删登记时手快把**没拆过的 Stocktake 775** 那一行也删了，
 // 补回后才跑门禁 —— 删名单行要一次只删那一刀对应的那一行，别整段重写。
+// 2026-11-29 第九刀：Outbound.tsx 592 → 111，状态层 useOutboundState.tsx（259）+ 三张卡
+// （ScanCard 56 / VerifyCard 168 / ReasonCard 220）+ types.ts 36（TYPE_KEYS、MAX_RESOLVE、分组类型）。
+// 这一刀又犯了一次"为了搬家新增机制"：初稿在状态层里凭空造了个 useOutboundOptions hook 把两份下拉
+// 包起来 —— 那是原文件里没有的东西，已退回成原样的 useQuery + useMemo。
 const SIZE_BASELINE = {
   'web/src/pages/Stocktake.tsx': 775,
   'web/src/pages/Settings.tsx': 632,
-  'web/src/pages/Outbound.tsx': 592,
 };
 {
   const hits = [];
