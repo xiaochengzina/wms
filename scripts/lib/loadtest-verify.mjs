@@ -161,7 +161,7 @@ export async function checkDemoData(prisma, verify, opts = {}) {
     设了上限的货架: await prisma.location.count({ where: { capacity: { not: null } } }),
     未归位的在库机器: await prisma.serialItem.count({ where: { status: 'IN_STOCK', locationId: null } }),
   };
-  const MIN = { 机器: 50, 流水: 100, 已作废单据: 1, 草稿单据: 5, 多明细单据: 1, 大批量单据: 1, 库位移动记录: 20, 盘点单: 2, 补录单: 1, 未盘到的盘点明细: 1, 第二个仓库的在库机器: 1, 调拨单: 1, 满位货架: 1, 设了上限的货架: 2, 未归位的在库机器: 1 };
+  const MIN = { 机器: 50, 流水: 100, 已作废单据: 1, 草稿单据: 2, 多明细单据: 1, 大批量单据: 1, 库位移动记录: 20, 盘点单: 2, 补录单: 1, 未盘到的盘点明细: 1, 第二个仓库的在库机器: 1, 调拨单: 1, 满位货架: 1, 设了上限的货架: 2, 未归位的在库机器: 1 };
   // 加了 counts 却忘了登记 MIN = 这条"非空断言"根本不跑，而输出的 ✓ 看起来和跑了没两样。
   // 我自己刚踩过一次（大批量单据那条就这么静默消失过），所以这里直接断言两边对齐。
   const orphan = Object.keys(counts).filter((k) => MIN[k] === undefined);

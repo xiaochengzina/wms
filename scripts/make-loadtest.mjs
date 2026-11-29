@@ -27,7 +27,7 @@
  * 规模比例刻意跟着台数缩（只缩机器不缩单据，"每库位多少台""待还清单多少条"这类界面观就失真）：
  *   型号 = 台数/50、库位 = 台数/167、审计 = 4×台数，
  *   状态 = 在库 80 / 已售 10 / 借出 5 / 维修 4 / 报废 1，另外划出 0.5% 做"采购被撤销的 VOIDED 档案"、
- *   0.6% 做"确认后作废"的出库单、几十台做 DRAFT 占位、200 台做库位移动记录、3 张盘点单。
+ *   0.6% 做"确认后作废"的出库单、各留一张 DRAFT 草稿、200 台做库位移动记录、3 张盘点单。
  */
 import path from 'node:path';
 import { specKeyOf } from '../src/server/lib/sku.ts';
@@ -609,10 +609,14 @@ for (const m of machines) {
 }
 if (cancelledOut) console.log(`  ${cancelledOut} 张"确认后作废"的出库单（净额必须为零）`);
 
-// DRAFT 草稿：`heldSn` 占位只在草稿期间生效（真系统确认/作废后置 null）
+// DRAFT 草稿：`heldSn` 占位只在草稿期间生效（真系统确认/作废后置 null）。
+// **只造一单一单两张**：界面上没有任何入口会产生草稿（出库页与两个入库入口都是建单+确认同一事务，
+// 就是为了让界面上留不下孤儿草稿），所以真实库里草稿只可能是导入/对接留下的尾巴。
+// 上一版造了 52 张，结果他第一次看历史就以为系统坏了 —— 演示数据不该制造这种误读。
+// 留两张是为了让收货入库页那张「待确认入库单」卡不空、占位这件事有数据可演示。
 const draftPool = machines.filter((m) => m.status === 'IN_STOCK');
 let draftN = 0;
-for (let i = 0; i + 3 < Math.min(160, draftPool.length); i += 4) {
+for (let i = 0; i + 3 < Math.min(4, draftPool.length); i += 4) {
   const chunk = draftPool.slice(i, i + 3);
   if (!chunk.length) break;
   const day = new Date();
@@ -646,7 +650,7 @@ for (let i = 0; i + 3 < Math.min(160, draftPool.length); i += 4) {
   }
 }
 // 草稿入库单：SN 还没建档，只有占位行（真系统的"粘贴入库/新建草稿"就是这个形状）
-for (let i = 1; i <= 12; i++) {
+for (let i = 1; i <= 1; i++) {
   const day = new Date();
   const id = `lt_draft_i_${i}`;
   const prod = products[rnd(products.length)];
