@@ -253,13 +253,15 @@ const SIZE_SOFT = 400;
 // 跨文件引用的类型另放 pages/inbound/types.ts（45 行）：原先 InboundPanels.tsx 反向
 // `import type { QuickResult } from '../Inbound'`，类型住在页面根文件里，页面一变薄它就断。
 // 这一页没有"展示块"可切了（那五块 11-28 已切走），剩下的可切物只有状态层。
+// 2026-11-29 第五刀：Users.tsx 500 → 330，同一形状（状态层 pages/users/useUsersState.tsx 190 行，
+// 角色三张表 + 类型 pages/users/types.ts 54 行）。这一页是"编辑甲再编辑乙会把甲的角色写给乙"
+// 那个真缺陷的现场，动它之前 `users-crud` 那条界面自检已在守，切完照跑。
 const SIZE_BASELINE = {
   'web/src/pages/Screen.tsx': 683,
   'web/src/pages/Settings.tsx': 632,
   'web/src/pages/Stocktake.tsx': 775,
   'web/src/pages/Loans.tsx': 692,
   'web/src/pages/Outbound.tsx': 592,
-  'web/src/pages/Users.tsx': 500,
   'src/server/index.ts': 463,
 };
 {

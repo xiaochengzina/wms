@@ -232,6 +232,26 @@ import 清单和那一段 return 的名字映射。**换到的不是行数，是
 `labelData` 那段"必须 useMemo，否则打印弹窗无限弹"的注释跟着代码一起搬进状态层，没缩写 ——
 那是这条路径上唯一一处踩过坑的地方，搬家把它搬丢了就等于把教训搬丢了。
 
+### 第 10 条第五刀：`Users.tsx` 500 → 330（同一形状，纯搬家）
+
+- `web/src/pages/users/useUsersState.tsx`（190 行）：筛选状态 + 分页 + `/users` 取数 + 前端筛选派生、
+  三个变更（存账号 / 启停 / 重置密码）、两个危险确认（停用、重置密码前先讲清"会话立即下线"）、
+  三个 Form 实例。
+- `web/src/pages/Users.tsx`（330 行）：表格列 + 筛选卡 + 两个弹窗的渲染。
+- `web/src/pages/users/types.ts`（54 行）：`UserRow` / `UserFormValues` / `FilterValues` 与角色那三张表。
+
+**这一刀的特别之处是它动的正是那条真缺陷的现场。**「编辑甲再编辑乙，甲的角色被写给乙」的修法
+是 `openCreate` / `openEdit` 里显式 `setFieldsValue`，那段解释"为什么 `key` + `initialValues` 挡不住"
+的注释跟着代码一起搬进状态层，一字未缩 —— 搬家最容易丢的就是这种注释，而它比代码贵。
+
+成本照实记：搬家前 495 行，搬家后 330 + 190 + 54 = **574 行**，多出的 79 行是文件头、import
+和 return 的名字映射。`Users.tsx` 从此退出 `SIZE_BASELINE`（名单 7 → 6）。
+另外把状态层给渲染的口子收紧了两处：弹窗的「确定」只暴露 `okUser` / `okPwd`（触发 submit），
+真正发请求的 `saveUser` / `savePwd` 挂在 Form 的 `onFinish` 上 —— 渲染不再直接摸 mutation 对象。
+
+实测：typecheck 0、`test:conventions` 0（棘轮名单 6 个）、`test:ui` 0（`users-crud` 七段全过，
+含"停用后新密码登得进、旧密码登不进"那条真登录）、`test:mobile` 0。
+
 ---
 
 ## 未发布 —— Windows 安装程序 Setup.exe（2026-11-28，接在自启那一笔之后）
