@@ -286,7 +286,13 @@ export function useInboundState() {
     retForm,
     returnOpen,
     openReturn: () => setReturnOpen(true),
-    closeReturn: () => setReturnOpen(false),
+    // 关闭时显式清空：`retForm` 是外部 Form 实例，`destroyOnHidden` 卸载了子树也不会清它的 store，
+    // 于是"填了 SN → 取消 → 再打开"会把上一次的机器带进来（2026-11-29 界面自检第一次跑到这条就红了）。
+    // 放在关闭而不是打开时清：字段此刻还挂着，resetFields 才连得上。
+    closeReturn: () => {
+      retForm.resetFields();
+      setReturnOpen(false);
+    },
     returnPending: returnInbound.isPending,
     onReturnSubmit: (v: Record<string, unknown>) => returnInbound.mutate(v),
     /* 相机扫码 */

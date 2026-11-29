@@ -503,6 +503,27 @@ await step('return-modal', async () => {
   }
   await shot('05b-return-modal');
 
+  // 填点东西 → 取消 → 重开，检查它是空的。
+  // 位置很要紧：**必须在"填过再取消"之后**才读得到这条缺陷；
+  // 放在第一次打开时检查，那时本来就还没填，断言就是装饰（Users 那一刀已经错过一次）。
+  // 机制与 Users / LocationFormModal 同一个：`retForm` 是页面根上的外部 Form 实例，
+  // `destroyOnHidden` 卸载了子树也不会清空它的 store。
+  const snBox = modal.locator('.ant-input').first();
+  await snBox.fill('REOPENPROBE');
+  await modal.getByRole('button', { name: /取\s*消/ }).click({ timeout: 5000 });
+  await page.waitForTimeout(400);
+  await page.getByRole('button', { name: /客户退货入库/ }).first().click();
+  const again = page.locator('.ant-modal', { hasText: '客户退货入库' }).last();
+  await again.waitFor({ timeout: WAIT });
+  const left = await again.locator('.ant-input').first().inputValue().catch(() => null);
+  if (left === null) errors.push('[return-modal] 重开后读不到序列号框，这条"残留"断言等于没测');
+  else if (left.trim()) {
+    errors.push(
+      `[return-modal] 取消后重开，序列号框里还留着「${left}」—— 退货弹窗是一次性用途，每次打开都该是空的` +
+        `（外部 Form 实例不会随弹窗卸载自己清空）`,
+    );
+  }
+
   // 一定要关干净：留着遮罩会把后面每一步的点击都吃掉（表现成全线超时，看不出根因在这）
   await page.locator('.ant-modal .ant-modal-close').last().click({ timeout: 5000 }).catch(() => {});
   await page
