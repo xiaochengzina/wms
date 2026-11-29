@@ -261,8 +261,12 @@ const SIZE_SOFT = 400;
 // /api/health 与 /api/system/shutdown 两个顶层端点的注册、以及被三处动态 import 的 shutdown() 都留在
 // index.ts —— docs-drift 只认这一层，挪走就等于把端点从文档门禁里摘掉。
 // 顺带堵掉一处双真相：services/https.ts 里原本有一份逐字相同的 lanAddresses()，现在两边引同一份。
+// 2026-11-29 第七刀：Screen.tsx 683 → 157。这一页早就切过两块（Trend / LocationHeatPanel），
+// 剩下的 526 行里 470 行是渲染，所以一刀分成六片：状态层 useScreenState.tsx（163）+
+// TopCards 192 / StatCards 94 / SidePanels 159 / ScreenModals 161，根文件只剩装配与 PANEL_H。
+// 代价比前两刀大（同一家族 1083 → 1327 行，多 244）：分成五个文件就有五份文件头和 import 清单。
+// 换到的是"改一张卡的间距不再要在四段 useQuery 之间跳"，以及这页的三块渲染各自能单独读懂。
 const SIZE_BASELINE = {
-  'web/src/pages/Screen.tsx': 683,
   'web/src/pages/Settings.tsx': 632,
   'web/src/pages/Stocktake.tsx': 775,
   'web/src/pages/Loans.tsx': 692,

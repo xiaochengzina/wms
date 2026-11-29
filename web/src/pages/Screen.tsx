@@ -1,62 +1,22 @@
-import { useMemo, useState } from 'react';
-import {
-  Alert,
-  App as AntApp,
-  Button,
-  Card,
-  Col,
-  Empty,
-  Flex,
-  Input,
-  Modal,
-  Row,
-  Skeleton,
-  Table,
-  Tag,
-  Typography,
-  theme,
-} from 'antd';
-import {
-  ArrowRightOutlined,
-  CloseCircleFilled,
-  DatabaseOutlined,
-  DesktopOutlined,
-  ExportOutlined,
-  FieldTimeOutlined,
-  ImportOutlined,
-  LaptopOutlined,
-  PayCircleOutlined,
-  ReloadOutlined,
-  RightOutlined,
-  ScanOutlined,
-} from '@ant-design/icons';
-import { useNavigate } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
-import { api, fmtDate, fmtDateTime } from '../api';
-import type { LedgerRow, ScreenData, SerialItem } from '../types';
-import { LIMITS, SERIAL_STATUS } from '@shared/constants';
-import { BRAND, CHART_COLORS } from '../theme';
-import { heatRange } from '../utils';
-import { specLine } from '@shared/spec';
-import PageContainer from '../ui/PageContainer';
-import { EmptyCell, LoadError, Money, SnText } from '../ui/Bits';
-import { stockKey } from '../queryKeys';
-import { TREND_IN, TREND_OUT, dayLabel, niceCeil, TrendCard } from './screen/Trend';
-import LocationHeatPanel from './screen/LocationHeatPanel';
-
-interface ActiveLoc {
-  id: string;
-  code: string;
-  name: string;
-}
-
 /**
- * 库位明细弹窗一次拉多少台 —— 这是**界面取数条数**，不是后端会拒的上界，
- * 所以不进 `LIMITS`（那里只放"超了后端就 400"的数字），但要在这里具名并和
- * `LIMITS.pageSizeMax` 绑在一起：写超了后端整页 400，弹窗就变成"这个库位是空的"。
- * 拉到的条数小于 `total` 时上方有 Alert 明说"只列出前 N 台"。
+ * 库存大屏
+ *
+ * 这个文件只管装配：六块可视组件 + 两条弹窗，状态都在 [screen/useScreenState.tsx](file:///D:/Dev/wms/web/src/pages/screen/useScreenState.tsx)。
+ *
+ * 大屏是给"站在电视前"或"手机上看"的人用的，所以取数失败必须明说 ——
+ * 否则四个 KPI 全是 0，值班的人会把"接口挂了"读成"库存空了"（那张 Alert 在这页的根上，
+ * 不在组件里，因为它盖的是整屏的数据可信度）。
  */
-const LOCATION_ROWS = Math.min(200, LIMITS.pageSizeMax);
+import { Alert, Button, Col, Flex, Row, Typography } from 'antd';
+import { ExportOutlined, ImportOutlined, ReloadOutlined } from '@ant-design/icons';
+import PageContainer from '../ui/PageContainer';
+import { TREND_IN, TREND_OUT, TrendCard } from './screen/Trend';
+import LocationHeatPanel from './screen/LocationHeatPanel';
+import { ScanHero, TodayInOutCard } from './screen/TopCards';
+import StatCards from './screen/StatCards';
+import { LedgerRecentCard, ModelsPanel } from './screen/SidePanels';
+import { LocationSerialsModal, LocateModal } from './screen/ScreenModals';
+import { useScreenState } from './screen/useScreenState';
 
 /**
  * 中部两卡固定等高。
@@ -69,97 +29,14 @@ const LOCATION_ROWS = Math.min(200, LIMITS.pageSizeMax);
 const PANEL_H = 452;
 
 export default function Screen() {
-  const navigate = useNavigate();
-  const { message } = AntApp.useApp();
-  const { token } = theme.useToken();
-  const [keyword, setKeyword] = useState('');
-  const [locating, setLocating] = useState(false);
-  const [hit, setHit] = useState<SerialItem | null>(null);
-  const [miss, setMiss] = useState<string | null>(null);
-  const [activeLoc, setActiveLoc] = useState<ActiveLoc | null>(null);
-
-  const { data, dataUpdatedAt, isFetching, isError, error, refetch } = useQuery({
-    queryKey: stockKey('screen'),
-    queryFn: () => api.get<ScreenData>('/stock/screen'),
-    refetchInterval: 30_000,
-  });
-
-  const locSerials = useQuery({
-    queryKey: stockKey('screen-location-serials', activeLoc?.id),
-    queryFn: () =>
-      api.get<{ items: SerialItem[]; total: number }>('/stock/serials', {
-        locationId: activeLoc!.id,
-        pageSize: LOCATION_ROWS,
-      }),
-    enabled: !!activeLoc,
-  });
-
-  const recent = useQuery({
-    queryKey: stockKey('screen-recent'),
-    queryFn: () => api.get<{ items: LedgerRow[] }>('/stock/ledger', { pageSize: 8 }),
-    refetchInterval: 30_000,
-  });
-
-  const totals = data?.totals;
-
-  const byWarehouse = useMemo(() => {
-    const groups = new Map<string, { id: string; name: string; items: ScreenData['locations'] }>();
-    for (const l of data?.locations ?? []) {
-      const g = groups.get(l.warehouseId) ?? { id: l.warehouseId, name: l.warehouseName, items: [] };
-      g.items.push(l);
-      groups.set(l.warehouseId, g);
-    }
-    return Array.from(groups.values());
-  }, [data?.locations]);
-
-  /** 热力取色的归一区间：整屏所有库位一起算，切仓库不会让颜色整体变浅 */
-  const heatAll = useMemo(() => heatRange((data?.locations ?? []).map((l) => l.qty)), [data?.locations]);
-
-  const locate = async (raw?: string) => {
-    const sn = (raw ?? keyword).trim().toUpperCase();
-    if (!sn) return;
-    setLocating(true);
-    setMiss(null);
-    setHit(null);
-    try {
-      const res = await api.post<{ items: (SerialItem & { found: boolean })[] }>('/stock/resolve', { sns: [sn] });
-      const item = res.items[0];
-      if (!item?.found) setMiss(sn);
-      else if (item.status !== 'IN_STOCK')
-        setMiss(`${sn} 不在库（状态：${SERIAL_STATUS[item.status]?.label ?? item.status}）`);
-      else setHit(item);
-    } catch (err) {
-      message.error((err as Error).message);
-    } finally {
-      setLocating(false);
-      setKeyword('');
-    }
-  };
-
-  const maxModel = Math.max(1, data?.models?.[0]?.qty ?? 1);
-
-  const trend = useMemo(() => data?.trend ?? [], [data?.trend]);
-  const trendSum = useMemo(
-    () =>
-      trend.reduce(
-        (s, d) => ({ in: s.in + d.inQty, out: s.out + d.outQty, inOrders: s.inOrders + d.inOrders, outOrders: s.outOrders + d.outOrders }),
-        { in: 0, out: 0, inOrders: 0, outOrders: 0 },
-      ),
-    [trend],
-  );
-  /** 今日那一格：大屏 30 秒轮询，出入库数字要跟着当天走，不能显示成 7 日合计 */
-  const todayPoint = useMemo(() => trend.find((d) => dayLabel(d.day).label === '今天') ?? null, [trend]);
-  /** 两张卡共用同一 y 轴上限，否则出库会被自己的峰值拉满，看着和入库一样多 */
-  const trendTop = useMemo(() => niceCeil(Math.max(1, ...trend.map((d) => Math.max(d.inQty, d.outQty))) / 4) * 4, [trend]);
-  const inPoints = useMemo(() => trend.map((d) => ({ day: d.day, qty: d.inQty, orders: d.inOrders })), [trend]);
-  const outPoints = useMemo(() => trend.map((d) => ({ day: d.day, qty: d.outQty, orders: d.outOrders })), [trend]);
+  const s = useScreenState();
 
   return (
     <PageContainer
       title={
         <Flex align="center" gap={10}>
           库存大屏
-          {isFetching && (
+          {s.isFetching && (
             <Typography.Text type="secondary" style={{ fontSize: 12, fontWeight: 400 }}>
               刷新中…
             </Typography.Text>
@@ -167,24 +44,24 @@ export default function Screen() {
         </Flex>
       }
       desc={`数据每 30 秒自动刷新 · 更新于 ${
-        dataUpdatedAt ? new Date(dataUpdatedAt).toLocaleTimeString('zh-CN', { hour12: false }) : '—'
+        s.dataUpdatedAt ? new Date(s.dataUpdatedAt).toLocaleTimeString('zh-CN', { hour12: false }) : '—'
       }`}
       extra={
-        <Button icon={<ReloadOutlined />} loading={isFetching} onClick={() => refetch()}>
+        <Button icon={<ReloadOutlined />} loading={s.isFetching} onClick={() => s.refetch()}>
           刷新
         </Button>
       }
     >
-      {isError && (
+      {s.isError && (
         // 大屏取不到数时必须明说：否则四个 KPI 全是 0，值班的人会把"接口挂了"读成"库存空了"
         <Alert
           type="error"
           showIcon
           style={{ marginBottom: 16 }}
           title="库存数据没取到"
-          description={`${(error as Error)?.message ?? '网络或服务异常'} · 下面显示的是上一次成功的数据（若有）`}
+          description={`${(s.error as Error)?.message ?? '网络或服务异常'} · 下面显示的是上一次成功的数据（若有）`}
           action={
-            <Button size="small" onClick={() => refetch()}>
+            <Button size="small" onClick={() => s.refetch()}>
               重试
             </Button>
           }
@@ -193,218 +70,20 @@ export default function Screen() {
       {/* 顶部：扫码定位 + 核心指标 */}
       <Row gutter={[16, 16]}>
         <Col xs={24} lg={15}>
-          <div
-            style={{
-              borderRadius: 12,
-              padding: '28px 28px 22px',
-              background: `linear-gradient(120deg, ${BRAND.siderTo} 0%, ${BRAND.scanMid} 45%, ${BRAND.primary} 100%)`,
-              color: '#fff',
-              height: '100%',
-              position: 'relative',
-              overflow: 'hidden',
-              boxShadow: '0 12px 32px rgba(9, 40, 90, 0.28)',
-            }}
-          >
-            {/* 装饰光圈 */}
-            <div
-              style={{
-                position: 'absolute',
-                inset: '-40% -10% auto auto',
-                width: 320,
-                height: 320,
-                borderRadius: '50%',
-                background: 'radial-gradient(circle, rgba(255,255,255,0.16), transparent 60%)',
-                pointerEvents: 'none',
-              }}
-            />
-            <Flex gap={24} wrap align="center" justify="space-between">
-              <div style={{ flex: '1 1 340px', minWidth: 0 }}>
-                <Typography.Text style={{ color: 'rgba(255,255,255,0.92)', fontSize: 18, fontWeight: 600 }}>
-                  <ScanOutlined style={{ marginRight: 8 }} />
-                  找机器，扫一下就行
-                </Typography.Text>
-                <div style={{ marginTop: 6, color: 'rgba(255,255,255,0.6)', fontSize: 13 }}>
-                  扫码枪或输入序列号，立刻知道这台笔记本放在哪个库位
-                </div>
-                <Input.Search autoComplete="off"
-                  size="large"
-                  allowClear
-                  autoFocus
-                  value={keyword}
-                  onChange={(e) => setKeyword(e.target.value)}
-                  onSearch={locate}
-                  placeholder="扫描 / 输入序列号后回车"
-                  enterButton="定位库位"
-                  loading={locating}
-                  style={{ marginTop: 18, maxWidth: 520 }}
-                />
-              </div>
-              {/* 三步引导：新仓管一眼看懂流程，挂在电视上也能当操作提示。
-                  只留序号+文字：带上图标时手机端第三步会带着箭头换到第二行。 */}
-              <Flex align="center" gap={8} wrap style={{ flex: '0 1 auto', minWidth: 0 }}>
-                {['扫码', '识别', '看库位'].map((label, i) => (
-                  <Flex key={label} align="center" gap={8}>
-                    {i > 0 && <RightOutlined style={{ fontSize: 10, color: 'rgba(255,255,255,0.35)' }} />}
-                    <Flex
-                      align="center"
-                      gap={7}
-                      style={{
-                        padding: '6px 11px 6px 7px',
-                        borderRadius: 999,
-                        background: 'rgba(255,255,255,0.10)',
-                        border: '1px solid rgba(255,255,255,0.16)',
-                        color: 'rgba(255,255,255,0.88)',
-                        fontSize: 13,
-                        whiteSpace: 'nowrap',
-                      }}
-                    >
-                      <span
-                        className="wms-num"
-                        style={{
-                          width: 18,
-                          height: 18,
-                          borderRadius: '50%',
-                          background: 'rgba(255,255,255,0.2)',
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          fontSize: 11,
-                          color: '#fff',
-                        }}
-                      >
-                        {i + 1}
-                      </span>
-                      {label}
-                    </Flex>
-                  </Flex>
-                ))}
-              </Flex>
-            </Flex>
-          </div>
+          <ScanHero
+            keyword={s.keyword}
+            locating={s.locating}
+            onKeywordChange={s.onKeywordChange}
+            onLocate={s.onLocate}
+          />
         </Col>
         <Col xs={24} lg={9}>
-          <Card
-            className="wms-card"
-            style={{ height: '100%' }}
-            styles={{ body: { padding: 18 } }}
-          >
-            <Typography.Text type="secondary" style={{ fontSize: 13 }}>
-              今日出入库
-            </Typography.Text>
-            {totals === undefined ? (
-              <Skeleton active paragraph={{ rows: 2 }} title={false} style={{ marginTop: 12 }} />
-            ) : (
-              <Flex gap={16} wrap style={{ marginTop: 12 }}>
-                {(
-                  [
-                    {
-                      label: '今日入库',
-                      icon: <ImportOutlined style={{ color: TREND_IN }} />,
-                      qty: todayPoint?.inQty,
-                      orders: todayPoint?.inOrders,
-                      sum: trendSum.in,
-                    },
-                    {
-                      label: '今日出库',
-                      icon: <ExportOutlined style={{ color: TREND_OUT }} />,
-                      qty: todayPoint?.outQty,
-                      orders: todayPoint?.outOrders,
-                      sum: trendSum.out,
-                    },
-                  ] as const
-                ).map((s) => (
-                  <div key={s.label} style={{ flex: '1 1 180px', minWidth: 0 }}>
-                    <Flex align="center" gap={8}>
-                      <span style={{ fontSize: 18 }}>{s.icon}</span>
-                      <Typography.Text type="secondary" style={{ fontSize: 13 }}>
-                        {s.label}
-                      </Typography.Text>
-                    </Flex>
-                    <div className="wms-num" style={{ marginTop: 6, fontSize: 26, fontWeight: 600, whiteSpace: 'nowrap' }}>
-                      {s.qty ?? 0}
-                      <span style={{ fontSize: 13, fontWeight: 400, color: 'rgba(0,0,0,0.45)', marginLeft: 5 }}>
-                        台
-                      </span>
-                    </div>
-                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                      近 7 日 {s.sum} 台 · 今日 {s.orders ?? 0} 单
-                    </Typography.Text>
-                  </div>
-                ))}
-              </Flex>
-            )}
-          </Card>
+          <TodayInOutCard totals={s.totals} todayPoint={s.todayPoint} trendSum={s.trendSum} />
         </Col>
       </Row>
 
       {/* 核心指标：拆出今日卡后右侧放不下 2×2，改成通栏一行四张 */}
-      <Row gutter={[16, 16]} style={{ marginTop: 16 }}>
-        {(
-          [
-            {
-              title: '在库机器',
-              value: totals?.qty,
-              prefix: undefined,
-              suffix: '台',
-              icon: <DatabaseOutlined />,
-              color: CHART_COLORS[0],
-              hint: '当前状态为「在库」的序列号总数',
-            },
-            {
-              title: '在库货值',
-              value: totals ? (totals.valueCents / 100).toLocaleString('zh-CN', { maximumFractionDigits: 0 }) : undefined,
-              prefix: '¥',
-              suffix: '元',
-              icon: <PayCircleOutlined />,
-              color: CHART_COLORS[2],
-              hint: '按各机入库成本合计',
-            },
-            {
-              title: '在库机型',
-              value: totals?.productKinds,
-              prefix: undefined,
-              suffix: '种',
-              icon: <LaptopOutlined />,
-              color: CHART_COLORS[4],
-              hint: (data?.modelsTotal ?? 0) > 0 ? `细分配置 ${data?.modelsTotal} 种` : '含不同 CPU / 显卡配置',
-            },
-            {
-              title: '外借未还',
-              value: totals?.loaned,
-              prefix: undefined,
-              suffix: '台',
-              icon: <FieldTimeOutlined />,
-              color: (totals?.loaned ?? 0) > 0 ? token.colorWarning : CHART_COLORS[1],
-              hint: '借出 + 送修，需走归还流程',
-            },
-          ] as const
-        ).map((k) => (
-          <Col xs={12} lg={6} key={k.title}>
-            <Card className="wms-card" styles={{ body: { padding: 18 } }} style={{ height: '100%' }}>
-              <Flex align="center" gap={8}>
-                <span style={{ color: k.color, fontSize: 18 }}>{k.icon}</span>
-                <Typography.Text type="secondary" style={{ fontSize: 13 }}>
-                  {k.title}
-                </Typography.Text>
-              </Flex>
-              {totals === undefined ? (
-                <Skeleton active paragraph={false} title={{ width: '50%' }} style={{ marginTop: 12 }} />
-              ) : (
-                <div className="wms-num" style={{ marginTop: 6, fontSize: 26, fontWeight: 600, whiteSpace: 'nowrap' }}>
-                  {k.prefix ?? ''}
-                  {k.value ?? 0}
-                  <span style={{ fontSize: 13, fontWeight: 400, color: 'rgba(0,0,0,0.45)', marginLeft: 5 }}>
-                    {k.suffix}
-                  </span>
-                </div>
-              )}
-              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                {k.hint}
-              </Typography.Text>
-            </Card>
-          </Col>
-        ))}
-      </Row>
+      <StatCards totals={s.totals} modelsTotal={s.data?.modelsTotal ?? 0} />
 
       {/* 近 7 日出入库：入库、出库各一张卡 */}
       <Row gutter={[16, 16]} style={{ marginTop: 16 }}>
@@ -413,11 +92,11 @@ export default function Screen() {
             icon={<ImportOutlined style={{ color: TREND_IN }} />}
             title="近 7 日入库"
             color={TREND_IN}
-            points={inPoints}
-            top={trendTop}
-            total={trendSum.in}
-            loading={totals === undefined}
-            empty={trend.length === 0}
+            points={s.inPoints}
+            top={s.trendTop}
+            total={s.trendSum.in}
+            loading={s.loading}
+            empty={s.trend.length === 0}
           />
         </Col>
         <Col xs={24} lg={12}>
@@ -425,11 +104,11 @@ export default function Screen() {
             icon={<ExportOutlined style={{ color: TREND_OUT }} />}
             title="近 7 日出库"
             color={TREND_OUT}
-            points={outPoints}
-            top={trendTop}
-            total={trendSum.out}
-            loading={totals === undefined}
-            empty={trend.length === 0}
+            points={s.outPoints}
+            top={s.trendTop}
+            total={s.trendSum.out}
+            loading={s.loading}
+            empty={s.trend.length === 0}
           />
         </Col>
       </Row>
@@ -438,245 +117,41 @@ export default function Screen() {
       <Row gutter={[16, 16]} style={{ marginTop: 16 }}>
         <Col xs={24} lg={15}>
           <LocationHeatPanel
-            groups={byWarehouse}
-            heatAll={heatAll}
-            totals={totals}
-            onSelect={setActiveLoc}
+            groups={s.byWarehouse}
+            heatAll={s.heatAll}
+            totals={s.totals}
+            onSelect={s.onSelectLocation}
             panelHeight={PANEL_H}
           />
         </Col>
-
         <Col xs={24} lg={9}>
-          <Card
-            className="wms-card"
-            style={{ height: PANEL_H, display: 'flex', flexDirection: 'column' }}
-            title={
-              <Flex align="center" gap={8}>
-                <LaptopOutlined style={{ color: BRAND.primary }} />
-                在库机型 TOP
-              </Flex>
-            }
-            extra={
-              <Typography.Link onClick={() => navigate('/models')}>
-                查看全部 <ArrowRightOutlined style={{ fontSize: 11 }} />
-              </Typography.Link>
-            }
-            styles={{
-              header: { flex: 'none' },
-              body: { flex: 1, minHeight: 0, overflowY: 'auto' },
-            }}
-          >
-            {!data ? (
-              <Skeleton active paragraph={{ rows: 6 }} />
-            ) : data.models.length === 0 ? (
-              <Empty description="暂无在库机器" />
-            ) : (
-              <Flex vertical gap={14}>
-                {data.models.map((p) => {
-                  const pct = Math.round((p.qty / maxModel) * 100);
-                  return (
-                    <div
-                      key={`${p.name}|${p.cpu}|${p.gpu}`}
-                      role="button"
-                      onClick={() => navigate('/models')}
-                      style={{ cursor: 'pointer', textAlign: 'left' }}
-                    >
-                      <Flex justify="space-between" gap={8} style={{ fontSize: 13 }}>
-                        <Typography.Text ellipsis style={{ maxWidth: '75%' }} strong>
-                          {p.name}
-                        </Typography.Text>
-                        <span className="wms-num" style={{ color: BRAND.primary, fontWeight: 600 }}>
-                          {p.qty}
-                        </span>
-                      </Flex>
-                      <Typography.Text type="secondary" style={{ fontSize: 12 }} ellipsis>
-                        {specLine(p)}
-                      </Typography.Text>
-                      <div style={{ height: 6, background: BRAND.trackBg, borderRadius: 999, marginTop: 6 }}>
-                        <div
-                          style={{
-                            width: `${pct}%`,
-                            height: '100%',
-                            borderRadius: 999,
-                            background: `linear-gradient(90deg, ${BRAND.primary}, ${BRAND.primaryLight})`,
-                            transition: 'width .4s ease',
-                          }}
-                        />
-                      </div>
-                    </div>
-                  );
-                })}
-                {data.modelsTotal > data.models.length && (
-                  <Typography.Text type="secondary" style={{ fontSize: 12, textAlign: 'center' }}>
-                    还有 {data.modelsTotal - data.models.length} 种配置 · 点「查看全部」
-                  </Typography.Text>
-                )}
-                <Flex justify="space-between" style={{ borderTop: '1px dashed ' + BRAND.hairline, paddingTop: 12 }}>
-                  <Typography.Text type="secondary">在库成本合计</Typography.Text>
-                  <Money cents={totals?.valueCents} />
-                </Flex>
-              </Flex>
-            )}
-          </Card>
+          <ModelsPanel
+            models={s.data?.models ?? []}
+            modelsTotal={s.data?.modelsTotal ?? 0}
+            maxModel={s.maxModel}
+            totals={s.totals}
+            loading={s.loading}
+            panelHeight={PANEL_H}
+          />
         </Col>
       </Row>
 
       {/* 底部：最近出入库（通栏，宽度够放配置列） */}
-      <Card
-        className="wms-card"
-        style={{ marginTop: 16 }}
-        title={
-          <Flex align="center" gap={8}>
-            <DesktopOutlined style={{ color: BRAND.primary }} />
-            最近出入库
-          </Flex>
-        }
-        styles={{ body: { padding: 0 } }}
-        extra={
-          <Typography.Link onClick={() => navigate('/history')}>
-            全部记录 <ArrowRightOutlined style={{ fontSize: 11 }} />
-          </Typography.Link>
-        }
-      >
-        <Table
-          size="middle"
-          rowKey="id"
-          pagination={false}
-          scroll={{ x: 1150 }}
-          loading={recent.isLoading}
-          dataSource={recent.data?.items ?? []}
-          locale={{ emptyText: <Empty description="暂无流水记录" /> }}
-          columns={[
-            { title: '时间', dataIndex: 'occurredAt', width: 150, render: (v) => <span className="wms-num">{fmtDateTime(v)}</span> },
-            {
-              title: '方向',
-              dataIndex: 'direction',
-              width: 76,
-              align: 'center',
-              render: (v: string) => (v === 'IN' ? <Tag color="success">入库</Tag> : <Tag color="warning">出库</Tag>),
-            },
-            { title: '商品', width: 220, render: (_, r) => r.product?.name ?? <EmptyCell />, ellipsis: true },
-            {
-              title: '配置',
-              width: 300,
-              ellipsis: true,
-              render: (_, r) => specLine(r.product) || <EmptyCell />,
-            },
-            { title: '序列号', width: 170, render: (_, r) => <SnText value={r.serial?.sn} /> },
-            { title: '数量', dataIndex: 'qty', width: 64, align: 'right', render: (v: number) => <span className="wms-num">{v}</span> },
-            { title: '单号', dataIndex: 'bizNo', width: 170, render: (v) => <span className="wms-sn">{v}</span> },
-          ]}
-        />
-      </Card>
+      <LedgerRecentCard rows={s.recentRows} loading={s.recentLoading} />
 
-      {/* 定位结果弹窗 */}
-      <Modal open={!!hit || !!miss} footer={null} width={520} centered onCancel={() => { setHit(null); setMiss(null); }}>
-        {hit ? (
-          <Flex vertical align="center" style={{ padding: '18px 0 10px', textAlign: 'center' }}>
-            <Typography.Text type="secondary" style={{ letterSpacing: 4 }}>
-              这台机器在库位
-            </Typography.Text>
-            <div
-              className="wms-num"
-              style={{
-                fontSize: 72,
-                fontWeight: 800,
-                lineHeight: 1.15,
-                letterSpacing: 4,
-                background: `linear-gradient(135deg, ${BRAND.primary}, ${BRAND.primaryBright})`,
-                WebkitBackgroundClip: 'text',
-                WebkitTextFillColor: 'transparent',
-              }}
-            >
-              {hit.location?.code ?? '未归位'}
-            </div>
-            {hit.location?.name && (
-              <Typography.Text type="secondary">{hit.location.name}</Typography.Text>
-            )}
-            <div style={{ marginTop: 18, fontSize: 14 }}>
-              {hit.product?.name}
-              <span style={{ margin: '0 10px', color: BRAND.divider }}>|</span>
-              <SnText value={hit.sn} />
-            </div>
-            <Typography.Text type="secondary" style={{ marginTop: 6, fontSize: 12 }}>
-              {hit.warehouse?.name} · 入库 {fmtDate(hit.inboundAt)}
-            </Typography.Text>
-          </Flex>
-        ) : (
-          <Flex vertical align="center" style={{ padding: '24px 0 16px', textAlign: 'center' }}>
-            <CloseCircleFilled style={{ fontSize: 44, color: token.colorError }} />
-            <Typography.Title level={4} style={{ margin: '12px 0 4px' }}>
-              未找到
-            </Typography.Title>
-            <Typography.Text>{miss}</Typography.Text>
-            <Typography.Text type="secondary" style={{ fontSize: 12, marginTop: 8 }}>
-              可能已出库，或者序列号输错了
-            </Typography.Text>
-          </Flex>
-        )}
-      </Modal>
+      <LocateModal hit={s.hit} miss={s.miss} onClose={s.closeLocate} />
 
-      {/* 库位明细弹窗 */}
-      <Modal
-        open={!!activeLoc}
-        onCancel={() => setActiveLoc(null)}
-        footer={null}
-        width={720}
-        centered
-        title={
-          activeLoc && (
-            <Flex align="baseline" gap={10}>
-              <span>
-                <Typography.Text type="secondary" style={{ fontSize: 14, fontWeight: 400 }}>
-                  库位{' '}
-                </Typography.Text>
-                <span style={{ color: BRAND.primary, fontWeight: 700 }}>{activeLoc.code}</span>
-              </span>
-              <Typography.Text type="secondary" style={{ fontSize: 13, fontWeight: 400 }}>
-                {activeLoc.name}
-              </Typography.Text>
-            </Flex>
-          )
-        }
-      >
-        {(locSerials.data?.total ?? 0) > (locSerials.data?.items?.length ?? 0) && (
-          <Alert
-            type="warning"
-            showIcon
-            style={{ marginBottom: 12 }}
-            title={`这个库位共 ${locSerials.data?.total} 台，此处只列出前 ${locSerials.data?.items?.length} 台`}
-            description="到「库位管理」或「库位查询」看完整清单（那边可以分页与导出）。"
-          />
-        )}
-        <Table
-          size="middle"
-          rowKey="id"
-          loading={locSerials.isLoading}
-          pagination={false}
-          dataSource={locSerials.data?.items ?? []}
-          locale={{
-            // 这个分支必须分开写：locSerials 失败时 dataSource 也是空数组，
-            // 沿用"这个库位目前是空的"就等于对着网络抖动宣告"这里的货不见了"。
-            // 大屏是仓管核对库存的第一屏，这句话误导的代价比报错大得多。
-            emptyText: locSerials.isError ? (
-              <LoadError
-                error={locSerials.error}
-                onRetry={() => locSerials.refetch()}
-                retrying={locSerials.isFetching}
-                what={`库位 ${activeLoc?.code ?? ''} 的机器`}
-              />
-            ) : (
-              <Empty description="这个库位目前是空的" />
-            ),
-          }}
-          columns={[
-            { title: '序列号', dataIndex: 'sn', render: (v) => <SnText value={v} /> },
-            { title: '型号', ellipsis: true, render: (_, r) => r.product?.name ?? '—' },
-            { title: '配置', render: (_, r) => specLine(r.product) || <EmptyCell /> },
-            { title: '入库日期', dataIndex: 'inboundAt', width: 120, render: (v) => fmtDate(v) },
-          ]}
-        />
-      </Modal>
+      <LocationSerialsModal
+        activeLoc={s.activeLoc}
+        rows={s.locRows}
+        total={s.locTotal}
+        loading={s.locLoading}
+        isError={s.locIsError}
+        error={s.locError}
+        fetching={s.locFetching}
+        onRetry={s.locRetry}
+        onClose={s.closeLocation}
+      />
     </PageContainer>
   );
 }
