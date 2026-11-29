@@ -110,7 +110,7 @@ async function call(p, method = 'GET', body) {
     if (kv.startsWith('wms_sid=')) cookie = kv;
   }
   const text = await res.text();
-  let data = null;
+  let data;
   try {
     data = text ? JSON.parse(text) : null;
   } catch {

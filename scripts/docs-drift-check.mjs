@@ -212,7 +212,7 @@ let failed = false;
 {
   const statFile = path.join(ROOT, '.artifacts', 'assert-count.json');
   if (fs.existsSync(statFile)) {
-    let actual = 0;
+    let actual;
     try {
       actual = Number(JSON.parse(read(path.join('.artifacts', 'assert-count.json'))).assertions) || 0;
     } catch {
@@ -243,8 +243,7 @@ let failed = false;
 
 // 同一套办法管住第二个手抄数字：文档里"queryKey 约定 N 项"
 {
-  const statFile = path.join(ROOT, '.artifacts', 'assert-count.json');
-  let qk = 0;
+  let qk;
   try {
     qk = Number(JSON.parse(read(path.join('.artifacts', 'assert-count.json'))).querykey) || 0;
   } catch {

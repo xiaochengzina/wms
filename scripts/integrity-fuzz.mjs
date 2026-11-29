@@ -44,7 +44,7 @@ const chance = (p) => rnd() < p;
  */
 let PARTNER_TYPES = [];
 let TARGET_WH_TYPES = [];
-let OUTBOUND_POOL = [];
+let OUTBOUND_POOL;
 
 /**
  * 临时环境：独立临时库 + 空闲端口 + 基础 seed（**不灌演示数据**）。

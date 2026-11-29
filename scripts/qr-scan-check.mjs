@@ -64,8 +64,8 @@ await page.waitForTimeout(800);
 await page.getByRole('button', { name: '扫二维码' }).click();
 
 console.log('\n等待识别（最多 40 秒）…');
-let count = 0;
-let elapsed = 0;
+let count;
+let elapsed;
 const t0 = Date.now();
 while (Date.now() - t0 < 40_000) {
   count = await page.locator('.ant-modal .ant-tag').count();

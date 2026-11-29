@@ -26,7 +26,7 @@ async function raw(path, method = 'GET', body) {
   }
   const text = await res.text();
   const ms = performance.now() - t0;
-  let data = null;
+  let data;
   try {
     data = text ? JSON.parse(text) : null;
   } catch {

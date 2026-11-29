@@ -67,7 +67,7 @@ async function call(path, method = 'GET', body) {
     if (kv.startsWith('wms_sid=')) cookie = kv;
   }
   const text = await res.text();
-  let data = null;
+  let data;
   try {
     data = text ? JSON.parse(text) : null;
   } catch {
@@ -1272,7 +1272,7 @@ async function main() {
       body: bytes,
     });
     const text = await res.text();
-    let data = null;
+    let data;
     try {
       data = JSON.parse(text);
     } catch {
@@ -1427,7 +1427,7 @@ async function main() {
       if (name !== null) headers['X-File-Name'] = encodeURIComponent(name);
       const res = await fetch(`${BASE}/system/upgrade/upload`, { method: 'POST', headers, body: bytes });
       const text = await res.text();
-      let data = null;
+      let data;
       try {
         data = JSON.parse(text);
       } catch {
@@ -1984,6 +1984,19 @@ async function main() {
     JSON.stringify(novOrder.data?.total),
   );
   const today = new Date().toISOString().slice(0, 10);
+  // 上面那条只证了「按单据日期查得到」；注释还说了「按今天反而查不到」，那一半以前没跑过。
+  // 少了它，`bizDate` 写成 `createdAt` 照样全绿 —— 而那正是压测暴露过的那个 bug。
+  if (today === '2026-11-20') {
+    console.log('  · 今天正好等于那笔粘贴单的单据日期，"按今天查不到"这条跳过（否则自相矛盾）');
+  } else {
+    const todayOnly = await call(`/history?from=${today}&to=${today}&q=${quickSn}`);
+    const hitToday = (todayOnly.data?.items ?? []).some((i) => i.sns?.includes(quickSn));
+    check(
+      '日期筛选不按录入时间（按今天查不到那笔补录单）',
+      !hitToday,
+      `今天 ${today} 那一格竟然命中了 —— 说明筛选走的是 createdAt`,
+    );
+  }
   const wrongRange = await call('/history?from=2027-01-01&to=2027-01-02');
   check('未来日期区间应为空（证明不是全放行）', wrongRange.data?.total === 0, String(wrongRange.data?.total));
 

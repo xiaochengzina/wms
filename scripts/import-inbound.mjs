@@ -49,7 +49,7 @@ async function call(pathname, method = 'GET', body) {
     if (kv.startsWith('wms_sid=')) cookie = kv;
   }
   const text = await res.text();
-  let data = null;
+  let data;
   try {
     data = text ? JSON.parse(text) : null;
   } catch {
@@ -160,7 +160,7 @@ const failures = [];
 let cursor = 0;
 const t0 = Date.now();
 
-async function worker(id) {
+async function worker() {
   while (true) {
     const i = cursor++;
     if (i >= todo.length) return;

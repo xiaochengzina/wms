@@ -127,9 +127,9 @@ const child = spawn(process.execPath, [entry], {
   stdio: ['ignore', logFd, logFd],
 });
 
-let exited = false;
+// （原来这里还有个 `let exited` 只写不读：脚本在 unref 之后就退出了，拿不到这个信号）
 child.on('exit', (code) => {
-  exited = true;
+
   if (code !== 0) {
     // 启动过程中就挂了，把日志尾巴弹出来
     let tail = '';

@@ -16,7 +16,7 @@
  *
  * 注意路径要**绝对**：脚本直接把 WMS_DB_FILE 拼成 `file:` URL，相对路径会打不开库。
  */
-import fs from 'node:fs';
+// （不再需要 fs：落盘都交给下面的写函数）
 import { PrismaClient } from '@prisma/client';
 import { specKeyOf } from '../src/server/lib/sku.ts';
 

@@ -286,12 +286,34 @@ const DOC_TEXT = DOC.join('\n');
 function docBlockFor(method, p) {
   const sec = sections.get(`${method} ${p}`);
   if (sec) return { lines: sec.lines, strict: true };
+  // 一个端点在文档里可能被提到**好几次**（§八 的表格行、§九 的字段清单、某节的正文）。
+  // 只取第一次出现的那个位置当"讲它的那一段"会误判：`POST /users` 的字段写在后面一节里，
+  // 于是必填字段明明登记过却报"没点名"。所以把所有提到的位置都算进来。
   const needle = `\`${p}\``;
   const plain = `${method} ${p}`;
-  let at = DOC.findIndex((l) => l.startsWith('|') && l.includes(needle));
-  if (at < 0) at = DOC.findIndex((l) => l.includes(plain));
-  if (at < 0) return null;
-  return { lines: DOC.slice(at, Math.min(DOC.length, at + 14)), strict: false };
+  const at = [];
+  DOC.forEach((l, i) => {
+    if ((l.startsWith('|') && l.includes(needle)) || l.includes(plain) || (l.includes(needle) && l.includes('`' + method + ' '))) at.push(i);
+  });
+  if (!at.length) return null;
+  const out = [];
+  const seen = new Set();
+  for (const start0 of at) {
+    let s0 = start0;
+    while (s0 > 0 && !/^## /.test(DOC[s0])) s0--;
+    let e0 = start0 + 1;
+    while (e0 < DOC.length && !/^## /.test(DOC[e0])) e0++;
+    // 以"提及它的那一行"为中心开窗，而不是从节首数 240 行：
+    // 从节首数会漏掉长节里靠后的字段清单（`POST /users` 那行在节首之后 257 行，就被截掉过）
+    const from = Math.max(s0, start0 - 80);
+    const to = Math.min(e0, start0 + 120);
+    for (let i = from; i < to; i++) {
+      if (seen.has(i)) continue;
+      seen.add(i);
+      out.push(DOC[i]);
+    }
+  }
+  return { lines: out, strict: false };
 }
 
 /** 文档是否"提到过"这个字段名 */
@@ -491,6 +513,8 @@ for (const ep of code) {
     else if (u.where === 'query' || q.bags.has(u.where)) for (const f of fields.keys()) q.fields.add(f);
     else notes.push(`  · 无证据（${key} 的 parse 目标 \`${u.where}\` 既不是请求体也不是查询袋子）`);
   }
+
+
   if (!bodyMaps.length && !q.fields.size) {
     // 有袋子却一个字段都没抽出来 = 抽取器没看见，不是"这个端点没有入参"。
     // 让它静默退出判定就等于把漏测藏进通过里 —— 必须报出来。
@@ -505,6 +529,20 @@ for (const ep of code) {
     continue;
   }
   checked++;
+  // 弱层加严一档：**必填字段必须在讲这个端点的那一段里点名**，不是"全文随便哪儿出现过"。
+  // 为什么不建 13 张小表：必填性只有在"真有必填参数"的地方会咬人，
+  // 而那 13 处的字段名本来就该出现在它自己的行/段里 —— 缺了就是文档没写清。
+  if (!block.strict) {
+    const required = [...new Set(bodyMaps.flatMap((m) => [...m].filter(([, r]) => r).map(([k]) => k)))];
+    for (const f of required) {
+      judgedFields++;
+      const inBlock = mentionsField({ ...block, strict: true }, f);
+      if (!inBlock) {
+        if (PARAM_DOC_GAPS[`${key} · ${f}(必填)`]) gapHits.add(`${key} · ${f}(必填)`);
+        else fails.push(`${key}：\`${f}\` 是必填参数，但讲这个端点的那一段里没点名它（全文别处出现过不算）`);
+      }
+    }
+  }
   if (q.unresolved) notes.push(`  · ${key} 的查询参数传进了追不进去的函数：${[...new Set(q.misses)].join(", ")}`);
 
   const accepted = new Set([...q.fields]);

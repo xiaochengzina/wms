@@ -23,6 +23,9 @@ const ANY_BASELINE = {
   'prisma/seed.ts': 1,
 };
 
+/** 除 any 之外的 eslint 警告上限：2026-11-29 把 17 条清到 0，所以这里是 0 */
+const OTHER_BASELINE = 0;
+
 /**
  * 直接用 node 跑 eslint 的入口，不走 `npx`：
  * `execFileSync('npx', …)` 在 Windows 上没有 shell 时根本起不来（npx 是 .cmd），
@@ -72,6 +75,16 @@ for (const f of json) {
   const rel = path.relative(ROOT, f.filePath).replace(/\\/g, '/');
   const n = f.messages.filter((m) => m.ruleId === '@typescript-eslint/no-explicit-any').length;
   if (n) counts[rel] = n;
+}
+
+// 其余规则也一起做棘轮：`no-useless-assignment` / `no-unused-vars` 那 17 条清完之后，
+// 没有这条的话它们会像 any 一样悄悄涨回来（any 躺了 131 条就是没人看见的前例）。
+let otherNow = 0;
+for (const f of json) for (const m of f.messages) if ((m.ruleId || '') !== '@typescript-eslint/no-explicit-any') otherNow++;
+if (otherNow > OTHER_BASELINE) {
+  fails.push(`除 any 之外还有 ${otherNow} 条 eslint 警告，登记上限 ${OTHER_BASELINE} 条 —— 一条条改掉，别调高这个数（能调高的门禁等于没有）`);
+} else if (otherNow < OTHER_BASELINE) {
+  notes.push(`  · 非 any 警告已降到 ${otherNow} 条（登记 ${OTHER_BASELINE}），把 OTHER_BASELINE 调低`);
 }
 const seen = new Set();
 for (const [rel, n] of Object.entries(counts)) {

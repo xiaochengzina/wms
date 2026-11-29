@@ -193,8 +193,8 @@ export async function prepareRestore(req: RestoreRequest) {
     throw badRequest('请只选一种恢复来源：备份列表里的文件，或先上传一个备份文件');
   }
 
-  let source = '';
-  let sourceLabel = '';
+  let source: string;
+  let sourceLabel: string;
 
   if (hasName) {
     const found = listBackups().find((f) => f.name === req.backupName);
