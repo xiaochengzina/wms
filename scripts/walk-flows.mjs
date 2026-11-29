@@ -130,6 +130,39 @@ export const FLOWS = [
       return `备份 ${before} → ${after} 份`;
     },
   },
+  {
+    page: '/screen',
+    role: 'ADMIN',
+    label: '顶栏「修改密码」：原密码填错必须当场被拒、弹窗不许自己关、登录态不能被改掉',
+    async run(t) {
+      // 这条是 2026-11-29 弹窗对账（`test:conventions` 第 16 条）补上的：
+      // 「修改密码」以前从来没有被任何自检点开过，接口侧也没有一条断言（`e2e-api` 零命中）。
+      // 只走**失败**那一支 —— 成功改密会把后面所有步骤的登录态换掉，那是 ui-check 该管的，不是走查。
+      await t.goto('/screen');
+      await t.openMenu('@header', '账号菜单', '修改密码');
+      await t.fillField('@header', '原密码', '绝不可能是真的旧口令');
+      await t.fillField('@header', '新密码', 'walk-new-pass-12345');
+      // 这一下 POST 就该被后端拒（拒不了才是缺陷），先登记，免得全局监听器把它记成真问题
+      t.planReject?.('POST', /\/auth\/change-password/);
+      await t.tapModal('@header', '确认修改');
+      await t.page.waitForTimeout(1500);
+      const toast = await t.toastText();
+      if (!toast.includes('原密码')) {
+        t.fail(`原密码填错却没有被拒（提示：${toast.slice(0, 80) || '一条提示都没有'}）`);
+      }
+      const modal = t.page.locator('.ant-modal-wrap', { hasText: '修改密码' }).last();
+      if (!(await modal.isVisible().catch(() => undefined))) {
+        t.fail('改密码被拒之后弹窗自己关了 —— 用户得从头再填一遍');
+      }
+      const me = await t.api('/auth/me');
+      if (me?.user?.username !== 'admin') {
+        t.fail(`改密码失败之后登录态出了问题：/auth/me 的 user = ${JSON.stringify(me?.user ?? null).slice(0, 60)}`);
+      }
+      await t.tapModal('@header', '取 消');
+      await t.waitForOverlayGone();
+      return toast.slice(0, 24);
+    },
+  },
 ];
 
 async function pickInStock(t) {

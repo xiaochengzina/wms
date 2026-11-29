@@ -726,6 +726,43 @@ const SIZE_BASELINE = {
   }
 }
 
+// ---------------------------------------------------------------- 17) CHANGELOG 的分隔线后面必须有标题
+// 今天三次撞上同一个 Edit 失误：用"在某节标题之前插入新节"的写法改 CHANGELOG，
+// `new_string` 结尾只写了 `---` 没把下一节的标题写回去 —— 标题静默消失、正文还在，
+// 目录里少一节而全文看起来没毛病。人眼查不出这种缺失，所以给它一条断言。
+{
+  const src = fs.readFileSync(path.join(ROOT, 'CHANGELOG.md'), 'utf8').split('\n');
+  const hits = [];
+  let fence = false;
+  src.forEach((line, i) => {
+    if (line.startsWith('```')) { fence = !fence; return; }
+    if (fence || line.trim() !== '---') return;
+    let k = i + 1;
+    while (k < src.length && src[k].trim() === '') k += 1;
+    const next = k < src.length ? src[k] : '<文件结束>';
+    if (!/^#{1,4} /.test(next)) {
+      hits.push(`CHANGELOG.md:${i + 1} —— 分隔线后面不是标题（${next.slice(0, 40)}），大概率是上一节被吃掉的那行标题`);
+    }
+  });
+  // 非空断言：一条规则如果什么都扫不到，得能看出是"文件变了"还是"判据空转"
+  const seps = src.filter((l) => l.trim() === '---').length;
+  if (seps < 5) {
+    fails.push({
+      label: 'CHANGELOG 分隔线对账没干活（扫到的分隔线少于 5 条）',
+      hits: [`实际 ${seps} 条`],
+      hint: '要么文件格式变了，要么这条判据该跟着改读法 —— 别让它悄悄变成一条永远绿的检查。',
+    });
+  } else if (hits.length) {
+    fails.push({
+      label: 'CHANGELOG 里有分隔线后面没有标题（标题被编辑吃掉了）',
+      hits,
+      hint: '把那一节的标题补回去（`## 未发布 —— …`）。这种缺失正文里看不出来，只在目录里少一节。',
+    });
+  } else {
+    notes.push(`✓ CHANGELOG 的 ${seps} 条分隔线后面都有标题（没有整节标题被编辑吃掉）`);
+  }
+}
+
 for (const n of notes) console.log('  ' + n);
 if (fails.length) {
   console.log(`\n✗ 工程约定自检：${fails.length} 条规则不通过`);

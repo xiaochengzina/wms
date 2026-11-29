@@ -233,6 +233,7 @@ async function flows() {
           baseUrl: inst.base,
           fail,
           WAIT,
+          planReject: walk.planReject,
         }),
       );
     }
@@ -253,6 +254,13 @@ function report() {
   const stats = ledger.statsByPage();
   const seenTotal = [...stats.values()].reduce((a, b) => a + b.seen, 0);
   const touchedTotal = [...stats.values()].reduce((a, b) => a + b.touched, 0);
+
+  // 登记过"就该被拒"的请求如果没发生，说明断言放错了位置（或者那条分支根本走不到）——
+  // 这比漏登记更隐蔽：流程显示 ✓，实际什么都没测
+  if (walk.planned?.length) {
+    fail(`登记了 ${walk.planned.length} 条"预期被拒"的请求但没有发生：`
+      + walk.planned.map((x) => `${x.method} ${x.url}`).join('、'));
+  }
 
   // 台账自己不能是空的：空台账 = 扫不到控件 = 这条门禁在骗人
   if (seenTotal < 60) {

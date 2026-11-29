@@ -154,6 +154,13 @@ export async function startWalk({ name = 'walk' } = {}) {
    */
   const issues = [];
   const opened = [];
+  /**
+   * 流程**故意**触发的 4xx（例如"填错原密码必须被拒"那条走查流程）。
+   * 不登记的话下面那个响应监听器会把它记成"界面放行了后端拒绝的输入"—— 那是真缺陷的判据，
+   * 而这里被拒本身就是断言目标。和 `ui-check` 的 `plannedFail` 是同一件事，只是按流程消费。
+   */
+  const planned = [];
+  const planReject = (method, urlRe) => planned.push({ method, url: urlRe });
 
   /** 以某个账号身份开一个页面：走**界面登录**，不走接口塞 Cookie —— "能不能进系统"本身就是要验的一环 */
   async function openAs(username, password) {
@@ -188,6 +195,12 @@ export async function startWalk({ name = 'walk' } = {}) {
         method: res.request().method(),
         url: res.url(),
       };
+      // 流程登记过的"就该被拒"：消费一次，不记成问题
+      const at = planned.findIndex((x) => x.method === item.method && x.url.test(item.url));
+      if (at >= 0) {
+        planned.splice(at, 1);
+        return;
+      }
       issues.push(item);
       problems.push(`[http ${item.status}:${tag.mark}] ${item.method} ${item.url}`);
     });
@@ -207,7 +220,7 @@ export async function startWalk({ name = 'walk' } = {}) {
     await inst.stop().catch(() => undefined);
   }
 
-  return { inst, browser, problems, issues, openAs, stop, WAIT };
+  return { inst, browser, problems, issues, openAs, stop, WAIT, planReject, planned };
 }
 
 /**
@@ -415,7 +428,7 @@ export class Ledger {
  * 记不上就抛错 —— 否则场景写错一个标签名，每步都显示 ✓ 而覆盖率一步没动（笔 1 就靠这条
  * 抓出了"kind 记成 button 而场景写 按钮"这类自己骗自己的写法）。
  */
-export function makeToolkit({ page, role, ledger, apiCall, baseUrl, fail, WAIT }) {
+export function makeToolkit({ page, role, ledger, apiCall, baseUrl, fail, WAIT, planReject }) {
   const norm = (v) => (v ?? '').replace(/\s+/g, '');
 
   async function findControl(pageKey, label, kind) {
@@ -436,6 +449,7 @@ export function makeToolkit({ page, role, ledger, apiCall, baseUrl, fail, WAIT }
     page,
     role,
     fail,
+    planReject,
     async goto(pageKey) {
       await page.goto(baseUrl + pageKey, { waitUntil: 'domcontentloaded' });
       await page.waitForTimeout(1000);
@@ -443,6 +457,66 @@ export function makeToolkit({ page, role, ledger, apiCall, baseUrl, fail, WAIT }
     },
     async api(p) {
       return apiCall(p);
+    },
+    /**
+     * 点开顶栏那种下拉并点里面的菜单项。
+     * `scopeKey` 传 `@header`：全站外壳的控件不属于任何一个页面（理由见 `runDialogs` 的 scope）。
+     */
+    async openMenu(scopeKey, trigger, item) {
+      const trig = page.locator(`[aria-label="${trigger}"]`).first();
+      if ((await trig.count()) === 0) throw new Error(`[${role}] 找不到下拉触发体「${trigger}」｜URL ${page.url()}`);
+      await trig.click({ timeout: WAIT });
+      await page.waitForTimeout(600);
+      // 触发体住在顶栏，而 `inventory()` 刻意不扫顶栏（全站共用，由 walkthrough 的顶栏扫描单独记账），
+      // 所以这里按同一套键规则复现它，而不是把整层顶栏记进 `@header`
+      const trigKey = `按钮|${trigger.slice(0, 26)}`;
+      ledger.observe(scopeKey, role, [{ kind: '按钮', label: trigger.slice(0, 26), key: trigKey }]);
+      if (!ledger.touch(scopeKey, trigKey)) throw new Error(`[${role}] 点开了「${trigger}」却记不进台账`);
+      const items = await inventory(page, '.ant-dropdown');
+      ledger.observe(scopeKey, role, items);
+      const hit = items.find((i) => norm(i.label).includes(norm(item)));
+      if (!hit) {
+        throw new Error(`[${role}] 下拉「${trigger}」里找不到「${item}」｜现有：${items.map((i) => i.label).join(' / ') || '（一个都没扫到，菜单可能没开）'}`);
+      }
+      await page.locator('.ant-dropdown-menu-item', { hasText: item }).first().click({ timeout: WAIT });
+      if (!ledger.touch(scopeKey, hit.key)) throw new Error(`[${role}] 点了菜单项「${item}」却记不进台账（键 ${hit.key}）`);
+    },
+    /**
+     * 弹窗里按 **Form.Item 标签**找输入框并填值。
+     * 不用 `fill()`：那条靠 `getByPlaceholder`，而密码框一类根本没有占位符。
+     * 扫描同样只扫浮层那一片 —— 否则整页控件会被记到 `@header` 名下（见 `inventory` 的 within）。
+     */
+    async fillField(scopeKey, label, value) {
+      const items = await inventory(page, '.ant-modal-wrap, .ant-drawer-open');
+      ledger.observe(scopeKey, role, items);
+      const hit = items.find((i) => norm(i.label).includes(norm(label)));
+      if (!hit) {
+        throw new Error(`[${role}] 弹窗里找不到「${label}」｜现有：${items.map((i) => i.label).join(' / ') || '（没有打开的弹窗？）'}`);
+      }
+      const box = page.locator('.ant-modal-wrap .ant-form-item').filter({ hasText: label }).first().locator('input, textarea').first();
+      if ((await box.count()) === 0) throw new Error(`[${role}]「${label}」在台账里，但按 Form.Item 标签找不到输入框`);
+      await box.fill(value);
+      if (!ledger.touch(scopeKey, hit.key)) throw new Error(`[${role}] 填了「${label}」却记不进台账`);
+      return box;
+    },
+    /** 只点弹窗 / 抽屉里的按钮（`tap` 是全页找，会把页面控件记进 `scopeKey` 名下） */
+    async tapModal(scopeKey, label) {
+      const items = await inventory(page, '.ant-modal-wrap, .ant-drawer-open');
+      ledger.observe(scopeKey, role, items);
+      const hit = items.find((i) => i.kind === '按钮' && norm(i.label).includes(norm(label)));
+      if (!hit) {
+        throw new Error(`[${role}] 弹窗里找不到按钮「${label}」｜现有：${items.filter((i) => i.kind === '按钮').map((i) => i.label).join(' / ')}`);
+      }
+      await page.locator('.ant-modal-wrap button, .ant-drawer-open button').filter({ hasText: hit.label }).first().click({ timeout: WAIT });
+      if (!ledger.touch(scopeKey, hit.key)) throw new Error(`[${role}] 点了弹窗里的「${label}」却记不进台账（键 ${hit.key}）`);
+    },
+    /** antd 的 message 提示文本（"界面弹了提示"不等于账落下了，但错误提示本身就是界面行为） */
+    async toastText() {
+      // 不写 `.ant-message-notice-content`：v6 把文本挪到了 `.ant-message-notice-title`，
+      // 上一版照着 v5 的选择器读，读到的是空字符串 —— 于是"后端确实回了 400、界面确实弹了提示"
+      // 被断言报成"一条提示都没有"（**判据选错位置 = 把正确行为报成缺陷**）。
+      // 取两版都存在的容器 `.ant-message-notice`，里面不管叫 title 还是 content 都能读到。
+      return (await page.locator('.ant-message-notice').allInnerTexts()).join(' | ').replace(/\s+/g, ' ').trim();
     },
     async tap(pageKey, label, kind = '按钮') {
       const hit = await findControl(pageKey, label, kind);
