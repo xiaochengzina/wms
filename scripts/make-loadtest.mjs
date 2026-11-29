@@ -1,89 +1,122 @@
 /**
- * 压测数据生成：模拟 10,000 台机器、频繁出入库的真实规模。
+ * 压测 / 演示数据生成：模拟 10,000 台机器、频繁出入库的真实规模。
  *
- * 规模设定（按用户描述的场景）：
- *   - 型号数 = 机器数 / 50（一万台 → 200 个；WMS_LT_MACHINES=1000 → 20 个）
- *   - 10,000 台机器（在库 ~8,000，其余借出/维修/已售/报废）
- *   - 出入库频繁：入库单 12,000 张 + 出库单 9,000 张（含归还再入）
- *   - 库存流水 ~30,000 条，审计日志 ~40,000 条
+ * **核心口径：每台机器先有一段真实的事件时间线，所有表都从这条时间线派生。**
+ * 上一版不是这样：机器状态、出库单、流水是三趟各写各的，于是造出来的库自己就不自洽 ——
+ *   · `outboundOrderNo` 按序号现编（`CKL009001`…），而真单只有 9000 张 → 约 999 台指向不存在的单
+ *     （`/api/stock/verify` 长期报 `OUTBOUND_MISSING_ORDER`，就是当年记在 AGENTS §六 的 B2）；
+ *   · 借出/归还成对流水挂的是 `CKLX7332` / `RKLX7332` 这种**根本不存在的单号**，而撤销守卫问
+ *     "这台机器在本单之后还续接过有效单据吗"时按单号去查状态，查不到就当成有效业务
+ *     → 拿这份库演示"撤销退货入库单"会撞到一条假 409（2026-11-29 真撞上过）；
+ *   · 归还轮的 `t1 = t0 + (1+rnd(30)) 天`，而 t0 可以是昨天 → **30,000 条流水里 571 条落在未来**
+ *     （最晚 2026-12-28），同一道守卫于是又被假时间戳触发一次；
+ *   · 出库单挂的机器是随机挑的，于是"已确认的出库单"里有一堆机器至今还在库；
+ *   · 单据的 `bookedAt` 从来没写过（21,002 张全 NULL）→「出入库记录」的记账时间列是空的。
  *
- * 用法（两步，缺一不可）：
- *   WMS_DB_FILE=D:/WMS/.artifacts/loadtest.db npm run prisma -- db push
- *   WMS_DB_FILE=D:/WMS/.artifacts/loadtest.db node prisma/seed.ts                 # 基础资料（账号）
+ * 这五件事合起来的后果：**拿这份库做的任何测试，红字都分不清是产品坏还是数据坏**。
+ * 所以这一版把顺序倒过来：先有事件 → 再落成单据 → 再写流水 → 机器状态 = 最后一个事件的结果。
+ * 生成完会跑产品自己的对账（`services/stock/verify.ts`）+ 一组结构断言，不通过就非零退出；
+ * 断言本体在 `scripts/lib/loadtest-verify.mjs`，`npm run test:demo-data` 跑的是同一份。
+ *
+ * 用法（一般不直接跑它，走 `node scripts/make-demo-data.mjs`，那条命令把建表、灌基础资料、
+ * 目标库、端口都管好；这里只写主角数据）：
  *   WMS_DB_FILE=D:/WMS/.artifacts/loadtest.db node scripts/make-loadtest.mjs
- *   WMS_DB_FILE=… PORT=8085 HTTPS=0 npm start &   # 或者任意端口
- *   node scripts/load-bench.mjs http://127.0.0.1:8085
+ *   WMS_LT_MACHINES=500 node scripts/make-loadtest.mjs   # 小尺度，门禁用的就是这个口径
+ *   WMS_LT_SEED=1234 …                                    # 同一颗种子造出同一份库（默认固定）
  *
- * 注意路径要**绝对**：脚本直接把 WMS_DB_FILE 拼成 `file:` URL，相对路径会打不开库。
+ * 规模比例刻意跟着台数缩（只缩机器不缩单据，"每库位多少台""待还清单多少条"这类界面观就失真）：
+ *   型号 = 台数/50、库位 = 台数/167、审计 = 4×台数，
+ *   状态 = 在库 80 / 已售 10 / 借出 5 / 维修 4 / 报废 1，另外划出 0.5% 做"采购被撤销的 VOIDED 档案"、
+ *   0.6% 做"确认后作废"的出库单、几十台做 DRAFT 占位、200 台做库位移动记录、3 张盘点单。
  */
-// （不再需要 fs：落盘都交给下面的写函数）
-import { PrismaClient } from '@prisma/client';
+import path from 'node:path';
 import { specKeyOf } from '../src/server/lib/sku.ts';
+import { INBOUND_BIZ_TYPE, OUTBOUND_BIZ_TYPE, OUTBOUND_TYPES, RETURN_INBOUND_STATUS } from '../src/shared/constants.ts';
+import { bookingTimeOf } from '../src/server/services/stock/shared.ts';
+import { bulkMinFor, checkDemoData, writeBalances } from './lib/loadtest-verify.mjs';
 
 const dbFile = process.env.WMS_DB_FILE;
 if (!dbFile) {
   console.error('需要 WMS_DB_FILE 指向测试库');
   process.exit(1);
 }
+// 走产品自己的 env/db：`DATABASE_URL` 是由 `WMS_DB_FILE` 推出来的（src/server/env.ts:45）。
+// 自己 new 一个客户端也能跑，但那样"脚本算的口径"和"对账算的口径"就是两份实现 ——
+// 而这一版要买的恰恰是"两边同一把尺"。
+process.env.WMS_DB_FILE = path.resolve(dbFile);
+const { prisma } = await import('../src/server/db.ts');
+const { verifyBalances } = await import('../src/server/services/stock/verify.ts');
 
-const prisma = new PrismaClient({ datasources: { db: { url: `file:${dbFile.replace(/\\/g, '/')}` } } });
-
-/**
- * 规模。默认一万台（压测口径）。
- * 想造一份"看着像真仓库"的数据，不用改代码里那六个散落的数字：
- *   WMS_LT_MACHINES=1000 node scripts/make-loadtest.mjs
- * 型号数、库位数、单据数、流水数、审计数都按同一个 SCALE 缩，比例跟一万台时保持一致 ——
- * 否则只缩机器不缩单据，"每库位多少台""待还清单有多少条"这些界面观就失真了。
- */
 const SCALE = Math.max(50, Number(process.env.WMS_LT_MACHINES ?? 10000));
 const N_PRODUCTS = Math.max(5, Math.round(SCALE / 50));
 const N_LOCS = Math.max(6, Math.round(SCALE / 167));
-const N_RET_ORDERS = Math.round(SCALE * 0.2);
-const N_OUT_ORDERS = Math.round(SCALE * 0.9);
-const N_LEDGER = SCALE * 3;
 const N_AUDITS = SCALE * 4;
-// 状态分布：在库 80% / 借出 5% / 维修 4% / 已售 10% / 报废 1%
+/** 一切时间的上限，留一小时余量：跑到下一秒就"未来"了 */
+const NOW = new Date(Date.now() - 3600_000);
+const DAY = 86400000;
+
+// 可复现：同一颗种子造出同一份库。别人说"演示库第 37 台机器不对"时我要能原样再造一份。
+let seed = Number(process.env.WMS_LT_SEED ?? 20261129) >>> 0;
+const rand = () => {
+  seed = (seed + 0x6d2b79f5) >>> 0;
+  let t = seed;
+  t = Math.imul(t ^ (t >>> 15), t | 1);
+  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+};
+const rnd = (n) => Math.floor(rand() * n);
+const pick = (items, weights) => {
+  const total = weights.reduce((a, b) => a + b, 0);
+  let r = rand() * total;
+  for (let i = 0; i < items.length; i++) {
+    r -= weights[i];
+    if (r < 0) return items[i];
+  }
+  return items[items.length - 1];
+};
+const ymd = (d) => `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
+
+const N_VOIDED = Math.round(SCALE * 0.005);
+const N_CANCELLED_OUT = Math.round(SCALE * 0.006);
 const N_LOANED = Math.round(SCALE * 0.05);
 const N_REPAIR = Math.round(SCALE * 0.04);
 const N_SOLD = Math.round(SCALE * 0.1);
 const N_SCRAP = Math.round(SCALE * 0.01);
-const N_IN_STOCK = SCALE - N_LOANED - N_REPAIR - N_SOLD - N_SCRAP;
-console.log(`规模：机器 ${SCALE.toLocaleString()} 台（在库 ${N_IN_STOCK.toLocaleString()} / 借出 ${N_LOANED} / 维修 ${N_REPAIR} / 已售 ${N_SOLD} / 报废 ${N_SCRAP}）`);
+const N_IN_STOCK = SCALE - N_LOANED - N_REPAIR - N_SOLD - N_SCRAP - N_VOIDED;
+console.log(`规模：机器 ${SCALE.toLocaleString()} 台（在库 ${N_IN_STOCK.toLocaleString()} / 已售 ${N_SOLD} / 借出 ${N_LOANED} / 维修 ${N_REPAIR} / 报废 ${N_SCRAP} / 作废档案 ${N_VOIDED}）`);
 
-// 幂等：重跑前清掉上一次的压测数据
-console.log('0/6 清理旧压测数据…');
+console.log('0/7 清理旧数据…');
 await prisma.stockBalance.deleteMany({});
 await prisma.stockLedger.deleteMany({});
 await prisma.auditLog.deleteMany({});
+await prisma.locationMove.deleteMany({});
+await prisma.stocktakeItem.deleteMany({});
+await prisma.stocktake.deleteMany({});
+await prisma.inboundSerial.deleteMany({});
 await prisma.inboundLine.deleteMany({});
 await prisma.inboundOrder.deleteMany({});
+await prisma.outboundSerial.deleteMany({});
 await prisma.outboundLine.deleteMany({});
 await prisma.outboundOrder.deleteMany({});
 await prisma.serialItem.deleteMany({});
 await prisma.product.deleteMany({ where: { sku: { startsWith: 'LT' } } });
 
-const rnd = (n) => Math.floor(Math.random() * n);
 const CH = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const snPool = new Set();
-function sn(i) {
+function makeSn(i) {
   let s = '';
   for (let k = 0; k < 10; k++) s += CH[rnd(CH.length)];
-  if (snPool.has(s)) s = s.slice(0, 8) + String(i).slice(-2);
+  if (snPool.has(s)) s = s.slice(0, 8) + String(i % 100).padStart(2, '0');
   snPool.add(s);
   return s;
 }
 
-console.log('1/6 基础资料…');
-const wh = await prisma.warehouse.upsert({
-  where: { code: 'WH001' },
-  create: { code: 'WH001', name: '总仓' },
-  update: {},
-});
-const locCount = N_LOCS; // 每库位 ~150 台
+console.log('1/7 基础资料…');
+const wh = await prisma.warehouse.upsert({ where: { code: 'WH001' }, create: { code: 'WH001', name: '总仓' }, update: {} });
 const existingLocs = await prisma.location.count({ where: { warehouseId: wh.id } });
-if (existingLocs < locCount) {
+if (existingLocs < N_LOCS) {
   await prisma.location.createMany({
-    data: Array.from({ length: locCount - existingLocs }, (_, i) => ({
+    data: Array.from({ length: N_LOCS - existingLocs }, (_, i) => ({
       warehouseId: wh.id,
       code: `L-${String(Math.floor(i / 10) + 1).padStart(2, '0')}-${String((i % 10) + 1).padStart(2, '0')}`,
       name: `${Math.floor(i / 10) + 1}排${(i % 10) + 1}列`,
@@ -91,299 +124,574 @@ if (existingLocs < locCount) {
   });
 }
 const locations = await prisma.location.findMany({ where: { warehouseId: wh.id } });
-
 const users = await prisma.user.findMany();
 const admin = users.find((u) => u.username === 'admin') ?? users[0];
 if (!admin) {
-  console.error('压测库要先有基础资料：WMS_DB_FILE=… node prisma/seed.ts');
+  console.error('演示库要先有基础资料：先跑 prisma/seed.ts（make-demo-data.mjs 会替你做这一步）');
   process.exit(1);
 }
+const others = users.filter((u) => u.id !== admin.id);
+/** 操作人轮换，界面「谁干的」才不像一个人干的 */
+const who = () => (others.length && rand() < 0.7 ? others[rnd(others.length)] : admin);
 
-// 客户档案：SALE / LOAN / REPAIR 从 v0.1.2 起服务端强制挂客户，压测库必须有 ——
-// 否则待还清单在万级数据下全是空「借给」，而 load-bench 的出库写入路径根本跑不起来。
-console.log('1.5/6 客户档案 20 家…');
+// SALE / LOAN / REPAIR 服务端强制挂客户，演示库必须有，否则待还清单全是空「借给」、出库写入路径也跑不通
 const custNames = ['锐创', '云图', '恒达', '华信', '中科', '天成', '蓝海', '汇通', '远东', '金石',
   '宏图', '联达', '开创', '思远', '国风', '鑫源', '泰达', '银河', '普天', '中长'];
 for (const [i, nm] of custNames.entries()) {
   // 按 code upsert：Partner.name 没有唯一约束，只有 code 有
   await prisma.partner.upsert({
     where: { code: `LTC${String(i + 1).padStart(3, '0')}` },
-    create: { name: `LT客户${nm}`, code: `LTC${String(i + 1).padStart(3, '0')}`, type: 'CUSTOMER' },
+    create: { name: `LT客户${nm}`, code: `LTC${String(i + 1).padStart(3, '0')}`, type: 'CUSTOMER', contact: `联系人${i + 1}`, phone: `1380000${String(1000 + i)}` },
     update: {},
   });
 }
 const customers = await prisma.partner.findMany({ where: { name: { startsWith: 'LT客户' } } });
 
-console.log(`2/6 ${N_PRODUCTS} 个型号…`);
+console.log(`2/7 ${N_PRODUCTS} 个型号…`);
 const brands = ['联想', '惠普', '戴尔', '华硕', '宏碁', '小米', '华为'];
 const cpus = ['i5-1340P', 'i7-1365U', 'I7-14650', 'R7-7840H', 'U7-255', 'M3', 'R9-7940'];
 const gpus = ['', 'RTX 4050', '4060', '5060', '集显'];
 const mems = ['16+512', '32+1T', '16+256', '32+512+1T', '8+256'];
 const products = [];
 for (let i = 0; i < N_PRODUCTS; i++) {
-  const p = await prisma.product.upsert({
-    where: { sku: `LT${String(i + 1).padStart(4, '0')}` },
-    create: {
-      sku: `LT${String(i + 1).padStart(4, '0')}`,
-      name: `${brands[i % brands.length]} 型号${i + 1}`,
-      brand: brands[i % brands.length],
-      cpu: cpus[i % cpus.length],
-      gpu: gpus[i % gpus.length],
-      ram: mems[i % mems.length].split('+')[0] + 'G',
-      disk: mems[i % mems.length].split('+').slice(1).map((x) => (/^\d+$/.test(x) ? `${x}G` : x)).join('+'),
-      costCents: 100000 + rnd(1500000),
-      // specKey 现在是 NOT NULL（底线 5 落到数据库约束上）。
-      // 必须用同一份 specKeyOf 算、且 model 取的就是 name 那一行的值：
-      // 自己拼一个"看起来像"的键，等于绕开了这条约束要防的那件事。
-      specKey: specKeyOf({
-        model: `${brands[i % brands.length]} 型号${i + 1}`,
-        cpu: cpus[i % cpus.length],
-        gpu: gpus[i % gpus.length],
-        ram: mems[i % mems.length].split('+')[0] + 'G',
-        disk: mems[i % mems.length].split('+').slice(1).map((x) => (/^\d+$/.test(x) ? `${x}G` : x)).join('+'),
-      }),
-    },
-    update: {},
-  });
-  products.push(p);
+  const brand = brands[i % brands.length];
+  const model = `${brand} 型号${i + 1}`;
+  const cpu = cpus[i % cpus.length];
+  const gpu = gpus[i % gpus.length];
+  const ram = mems[i % mems.length].split('+')[0] + 'G';
+  const disk = mems[i % mems.length].split('+').slice(1).map((x) => (/^\d+$/.test(x) ? `${x}G` : x)).join('+');
+  products.push(
+    await prisma.product.upsert({
+      where: { sku: `LT${String(i + 1).padStart(4, '0')}` },
+      create: {
+        sku: `LT${String(i + 1).padStart(4, '0')}`, name: model, brand, cpu, gpu, ram, disk,
+        costCents: 100000 + rnd(1500000),
+        // specKey 是 NOT NULL（底线 5 落到数据库约束上），必须用同一份 specKeyOf 算、
+        // 且五个输入取的就是这一行的真值：自己拼一个"看起来像"的键等于绕开这条约束要防的事
+        specKey: specKeyOf({ model, cpu, gpu, ram, disk }),
+      },
+      update: {},
+    }),
+  );
 }
 
-console.log(`3/6 机器 ${SCALE.toLocaleString()} 台…`);
-// 状态分布见上面 SCALE 那段（在库 80% / 借出 5% / 维修 4% / 已售 10% / 报废 1%）
-const statuses = [
+/** 状态 → 能把机器收回来的入库类型（从 RETURN_INBOUND_STATUS 反推，不在这里重抄一份映射） */
+const backTypeOf = (status) => Object.entries(RETURN_INBOUND_STATUS).find(([type, arr]) => type !== 'OTHER' && arr.includes(status))?.[0] ?? null;
+/** 状态 → 是哪个出库类型造成的（OUTBOUND_TYPES 的 serialStatus 就是这份真相） */
+const outTypeOfStatus = (status) => Object.entries(OUTBOUND_TYPES).find(([, m]) => m.serialStatus === status)?.[0] ?? null;
+const RETURNABLE = ['SALE', 'LOAN', 'REPAIR'].filter((t) => backTypeOf(OUTBOUND_TYPES[t].serialStatus));
+
+/**
+ * 一段历史：采购进来 → 若干轮"出去再回来" → 按终态收尾。
+ *
+ * 时间是**从今天往回推**的（最后一个事件落在今天之前几天，然后一步步往回减间隔）。
+ * 上一版是向前累加再 clamp 到"今天"，于是尾部几个事件全挤在同一天：
+ * 同一台机器的出库腿和归还腿日期相同 → 按时间排"最后一条流水"就不确定，
+ * 造出来的库里就会出现"机器在库、最后一条流水却是出库"（自检抓到过 6 台）。
+ * 往回推天然满足：严格递增、互不同日、永不落在未来，也不需要压缩间隔。
+ *
+ * `anchor` 是给"同一批到货"用的：整条历史平移，让采购日正好落在批次那天，
+ * 装不下时按比例压缩间隔（仍然严格递增、不越过今天）。
+ */
+function timelineFor(endState, anchor = null, maxRounds = 3) {
+  const evs = [{ dir: 'IN', type: 'PURCHASE' }];
+  const rounds = endState === 'IN_STOCK' ? pick([0, 1, 2, 3], [45, 30, 18, 7]) : pick([0, 1, 2], [60, 30, 10]);
+  for (let i = 0; i < Math.min(rounds, maxRounds); i++) {
+    const ot = pick(RETURNABLE, [6, 2, 1]);
+    evs.push({ dir: 'OUT', type: ot });
+    evs.push({ dir: 'IN', type: backTypeOf(OUTBOUND_TYPES[ot].serialStatus) });
+  }
+  if (endState !== 'IN_STOCK' && endState !== 'VOIDED') {
+    const ot = outTypeOfStatus(endState);
+    if (!ot) throw new Error(`状态 ${endState} 没有对应的出库类型，时间线造不出来`);
+    evs.push({ dir: 'OUT', type: ot });
+  }
+  if (endState === 'VOIDED') evs.length = 1; // 只有那张后来被撤销的采购单
+
+  let cursor = NOW.getTime() - (1 + rnd(25)) * DAY;
+  const dated = [];
+  for (let i = evs.length - 1; i >= 0; i--) {
+    dated[i] = { ...evs[i], bizDate: new Date(cursor) };
+    cursor -= (2 + rnd(120)) * DAY;
+  }
+  if (anchor) {
+    const base = dated[0].bizDate.getTime();
+    const span = dated[dated.length - 1].bizDate.getTime() - base;
+    const room = Math.max(DAY, NOW.getTime() - anchor.getTime());
+    const k = span > room ? room / span : 1;
+    for (const e of dated) e.bizDate = new Date(anchor.getTime() + (e.bizDate.getTime() - base) * k);
+  }
+  return dated;
+}
+
+console.log(`3/7 机器 ${SCALE.toLocaleString()} 台 + 事件时间线…`);
+const states = [
   ...Array(N_IN_STOCK).fill('IN_STOCK'),
+  ...Array(N_SOLD).fill('SOLD'),
   ...Array(N_LOANED).fill('LOANED'),
   ...Array(N_REPAIR).fill('REPAIR'),
-  ...Array(N_SOLD).fill('SOLD'),
   ...Array(N_SCRAP).fill('SCRAP'),
+  ...Array(N_VOIDED).fill('VOIDED'),
 ];
-const serials = [];
-for (let i = 0; i < statuses.length; i++) {
-  const st = statuses[i];
-  serials.push({
+/**
+ * 三批"整批到货"：约 18% 的机器属于某一天到的一批（同一张采购单、同一个库位）。
+ * 为什么要专门造这个大单形状：没有它，这份库里最大的单据只有几台，
+ * "撤销一张几百台的单""一次入库一千台"这类要压的路径在演示库上根本点不到
+ * （他实测报的第一条就是 7999 台的盘点差异出库）。批次日取得早，历史才装得下。
+ */
+const BATCH_DAYS = [new Date(NOW.getTime() - 430 * DAY), new Date(NOW.getTime() - 320 * DAY), new Date(NOW.getTime() - 250 * DAY)];
+/** 多大算"大批量"：跟着台数缩，否则小尺度门禁（400 台）永远造不出大单 */
+const BULK_MIN = bulkMinFor(SCALE);
+const machines = states.map((endState, i) => {
+  const batchIdx = rand() < 0.18 ? rnd(BATCH_DAYS.length) : -1;
+  return {
     id: `lt_s_${i}`,
-    sn: sn(i),
+    sn: makeSn(i),
     productId: products[rnd(products.length)].id,
-    status: st,
-    warehouseId: wh.id,
-    locationId: st === 'IN_STOCK' ? locations[rnd(locations.length)].id : null,
     costCents: 100000 + rnd(1500000),
-    inboundOrderNo: `RKL${String(Math.floor(i / 1) + 1).padStart(6, '0')}`,
-    inboundAt: new Date(Date.now() - rnd(400) * 86400000),
-    // 已知且**决定不修**（AGENTS.md 第六节）：这里给每台已售/借出/送修的机器挂一个按序号造的
-    // 单号，而真实出库单只有 9000 张，于是约 999 台的 `outboundOrderNo` 指向不存在的单，
-    // `/api/stock/verify` 会长期报 `OUTBOUND_MISSING_ORDER`。演示/压测库里这是可接受的失真
-    // （他 2026-11-28 的原话：毕竟是测试数据）。**别顺手"修好"**：要修得把出库单的生成
-    // 与序列号状态改成同一趟事务，而收益只是让一份假数据的对账好看。
-    // 需要当真的一天：这份库被拿去演示对账结果、或被恢复进正式环境。
-    outboundOrderNo: st === 'SOLD' || st === 'LOANED' || st === 'REPAIR' ? `CKL${String(i).padStart(6, '0')}` : null,
-    outboundAt: st === 'SOLD' || st === 'LOANED' || st === 'REPAIR' ? new Date(Date.now() - rnd(120) * 86400000) : null,
-    remark: Math.random() < 0.5 ? `入库人：仓管${1 + rnd(4)}；${['自提', '95新', '压条划', '全套'][rnd(4)]}` : null,
-  });
-}
-for (let i = 0; i < serials.length; i += 2000) {
-  await prisma.serialItem.createMany({ data: serials.slice(i, i + 2000) });
-}
-
-console.log(`4/6 单据：入库 ${(SCALE + N_RET_ORDERS).toLocaleString()} + 出库 ${N_OUT_ORDERS.toLocaleString()}…`);
-// 入库单：每台机器一张 + N_RET_ORDERS 张"归还再入库"
-const inOrders = [];
-const inLines = [];
-const inSerials = [];
-for (let i = 0; i < serials.length; i++) {
-  const s = serials[i];
-  const no = `RKL${String(i + 1).padStart(6, '0')}`;
-  const date = new Date(s.inboundAt);
-  inOrders.push({
-    id: `lt_i_${i}`,
-    orderNo: no,
-    type: 'PURCHASE',
-    status: 'CONFIRMED',
+    endState,
+    // 批次机器最多一轮往返：锚定日之后还要装得下整条历史
+    events: timelineFor(endState, batchIdx < 0 ? null : BATCH_DAYS[batchIdx], batchIdx < 0 ? 3 : 1),
+    // 一批到货落同一个库位：分机位落的话"一天一批"就散成每格几台，大单形状又没了
+    batchLoc: batchIdx < 0 ? null : locations[batchIdx % locations.length].id,
+    status: 'IN_STOCK',
     warehouseId: wh.id,
-    locationId: s.locationId,
-    bizDate: date,
-    confirmedAt: date,
-    totalQty: 1,
-    totalAmountCents: s.costCents,
-    operatorId: admin.id,
-    remark: s.remark,
-    createdAt: date,
-  });
-  inLines.push({ id: `lt_il_${i}`, orderId: `lt_i_${i}`, productId: s.productId, qty: 1, unitCostCents: s.costCents });
-  inSerials.push({ id: `lt_is_${i}`, lineId: `lt_il_${i}`, sn: s.sn, heldSn: null });
-}
-// 额外的归还入库单（多轮出入）
-for (let i = 0; i < N_RET_ORDERS; i++) {
-  const s = serials[rnd(serials.length)];
-  const no = `RKB${String(i + 1).padStart(6, '0')}`;
-  const date = new Date(Date.now() - rnd(90) * 86400000);
-  inOrders.push({
-    id: `lt_ib_${i}`,
-    orderNo: no,
-    type: i % 2 ? 'LOAN_BACK' : 'REPAIR_BACK',
-    status: 'CONFIRMED',
-    warehouseId: wh.id,
-    locationId: s.locationId,
-    bizDate: date,
-    confirmedAt: date,
-    totalQty: 1,
-    totalAmountCents: s.costCents,
-    operatorId: admin.id,
-    createdAt: date,
-  });
-  inLines.push({ id: `lt_ilb_${i}`, orderId: `lt_ib_${i}`, productId: s.productId, qty: 1, unitCostCents: s.costCents });
-  inSerials.push({ id: `lt_isb_${i}`, lineId: `lt_ilb_${i}`, sn: s.sn, heldSn: null });
-}
-for (let i = 0; i < inOrders.length; i += 2000) {
-  await prisma.inboundOrder.createMany({ data: inOrders.slice(i, i + 2000) });
-  await prisma.inboundLine.createMany({ data: inLines.slice(i, i + 2000) });
-  await prisma.inboundSerial.createMany({ data: inSerials.slice(i, i + 2000) });
-}
-
-// 出库单 N_OUT_ORDERS 张
-const outOrders = [];
-const outLines = [];
-const outSerials = [];
-for (let i = 0; i < N_OUT_ORDERS; i++) {
-  const s = serials[rnd(serials.length)];
-  const no = `CKL${String(i + 1).padStart(6, '0')}`;
-  const date = new Date(Date.now() - rnd(120) * 86400000);
-  const type = ['SALE', 'SALE', 'SALE', 'LOAN', 'REPAIR'][rnd(5)];
-  outOrders.push({
-    id: `lt_o_${i}`,
-    orderNo: no,
-    type,
-    status: 'CONFIRMED',
-    warehouseId: wh.id,
-    // SALE/LOAN/REPAIR 必须挂客户（服务端规则），压测数据也要守这条，否则待还清单和
-    // 出库写入路径在万级数据下压根测不到
-    partnerId: customers[i % customers.length].id,
-    bizDate: date,
-    confirmedAt: date,
-    totalQty: 1,
-    totalAmountCents: s.costCents,
-    operatorId: admin.id,
-    dueDate: type === 'LOAN' ? new Date(date.getTime() + 7 * 86400000) : null,
-    createdAt: date,
-  });
-  outLines.push({ id: `lt_ol_${i}`, orderId: `lt_o_${i}`, productId: s.productId, qty: 1, unitPriceCents: s.costCents });
-  outSerials.push({ id: `lt_os_${i}`, lineId: `lt_ol_${i}`, sn: s.sn, heldSn: null });
-}
-for (let i = 0; i < outOrders.length; i += 2000) {
-  await prisma.outboundOrder.createMany({ data: outOrders.slice(i, i + 2000) });
-  await prisma.outboundLine.createMany({ data: outLines.slice(i, i + 2000) });
-  await prisma.outboundSerial.createMany({ data: outSerials.slice(i, i + 2000) });
-}
-
-console.log(`5/6 流水 ~${N_LEDGER.toLocaleString()} 条…`);
-const ledgers = [];
-let li = 0;
-const pushLedger = (s, extra) =>
-  ledgers.push({ id: `lt_lg_${li++}`, productId: s.productId, warehouseId: wh.id, operatorId: admin.id, ...extra });
-
-// 每台机器一条入库流水，挂着它自己的序列号
-for (const s of serials) {
-  pushLedger(s, {
-    qty: 1,
-    direction: 'IN',
-    bizType: 'PURCHASE_IN',
-    bizNo: s.inboundOrderNo,
-    serialId: s.id,
-    locationId: s.locationId,
-    occurredAt: s.inboundAt,
-    createdAt: s.inboundAt,
-  });
-}
-
-// 不在库的机器补上对应的出库流水 —— 状态、流水、余额必须说同一件事
-const OUT_OF = { LOANED: 'LOAN_OUT', SOLD: 'SALE_OUT', REPAIR: 'REPAIR_OUT', SCRAP: 'SCRAP_OUT' };
-for (const [i, s] of serials.entries()) {
-  const bizType = OUT_OF[s.status];
-  if (!bizType) continue;
-  // 报废是盘亏落地的，生成器没为它编出库单号 —— 流水的 bizNo 不能空，用 BBR 前缀补一个
-  pushLedger(s, {
-    qty: -1,
-    direction: 'OUT',
-    bizType,
-    bizNo: s.outboundOrderNo ?? `BBR${i}`,
-    serialId: s.id,
     locationId: null,
-    occurredAt: s.outboundAt ?? s.inboundAt,
-    createdAt: s.outboundAt ?? s.inboundAt,
+    inboundOrderNo: null,
+    inboundAt: null,
+    outboundOrderNo: null,
+    outboundAt: null,
+  };
+});
+
+/**
+ * 按时间线顺序把每台机器"走一遍"：入库决定它落在哪一格、出库记下它当时从哪一格走。
+ * 这一步之后每个事件都带着 `locationId`（= 流水上那一腿的库位），
+ * 而机器的终态、四个单号/时间字段也全部落定 —— 后面只是把它们写成行。
+ */
+for (const m of machines) {
+  m.events.forEach((e, idx) => {
+    const next = m.events[idx + 1];
+    // 这张单最晚可以"什么时候才被录进系统"：不得晚于这台机器的下一笔业务（留一小时错开）。
+    // 没有这个上限时，"补录三个月前的出库单"会把物理入账时间推到今天，
+    // 于是它排在同一台机器后来那笔归还**之后** —— 按 createdAt 判断"最后一条流水"就自相矛盾
+    // （自检抓到过 5 台）。真系统里这也是真约束：补录一张已经过期业务的出库单，
+    // 账不能盖过后来那次归还。
+    e.capAt = next ? new Date(Math.min(NOW.getTime(), next.bizDate.getTime() - 3600_000)) : NOW;
+    if (e.dir === 'IN') {
+      // 入库决定它落在哪一格；出库即清位（真系统如此，撤销时才把那一格还回去）
+      m.locationId = idx === 0 && m.batchLoc ? m.batchLoc : locations[rnd(locations.length)].id;
+      e.locationId = m.locationId;
+      e.outLegLocationId = null;
+      m.status = 'IN_STOCK';
+      m.outboundOrderNo = null;
+      m.outboundAt = null;
+      m.inboundAt = e.bizDate;
+    } else {
+      e.outLegLocationId = m.locationId; // 撤销出库靠这条腿把机器还回原格
+      e.locationId = null;
+      m.status = OUTBOUND_TYPES[e.type]?.serialStatus ?? 'SOLD';
+      m.locationId = null;
+      m.outboundAt = e.bizDate;
+    }
+  });
+  if (m.endState === 'VOIDED') {
+    // 采购被撤销：档案留着（SN 继续占用保证唯一），仓库/库位清空
+    m.status = 'VOIDED';
+    m.warehouseId = null;
+    m.locationId = null;
+  } else {
+    m.warehouseId = m.endState === 'IN_STOCK' ? wh.id : null;
+  }
+}
+
+/**
+ * 事件 → 单据：同方向 + 同类型 + 同业务日期（入库还要同库位，因为一张入库单只有一个落位）
+ * 先归堆，再切成 1~6 台一张单 —— "一张单多台机器"这种真实形状上一版根本没有。
+ */
+console.log('4/7 事件落成单据…');
+const buckets = new Map();
+for (const m of machines) {
+  for (const e of m.events) {
+    const key = e.dir === 'IN' ? `IN|${e.type}|${e.bizDate.toISOString().slice(0, 10)}|${e.locationId ?? ''}|${m.endState === 'VOIDED' ? 'V' : ''}` : `OUT|${e.type}|${e.bizDate.toISOString().slice(0, 10)}`;
+    const arr = buckets.get(key) ?? [];
+    arr.push({ m, e });
+    buckets.set(key, arr);
+  }
+}
+const orders = [];
+for (const [key, legs] of [...buckets.entries()].sort()) {
+  // 日期取 legs[0].e.bizDate（分组键里那个是 ISO 文本，会丢本地时区）
+  const [dir, type, , locId, voided] = key.split('|');
+  const bizDate = legs[0].e.bizDate;
+  let i = 0;
+  while (i < legs.length) {
+    // 一整批到货（同一天的同一批）就是一张几百台的大单；平时是 1~8 台的小单
+    const size = legs.length >= BULK_MIN ? legs.length : pick([1, 2, 3, 5, 8], [55, 20, 12, 9, 4]);
+    const chunk = legs.slice(i, i + size);
+    i += size;
+    // 大部分单当天确认；约 5% 是"补录三个月前的业务"—— 那正是"我刚点的那笔去哪了"
+    // 和"为什么流水和大屏对不上"两类问题的现场（confirmedAt 是今天、bookedAt 是三个月前）
+    const backfill = rand() < 0.05;
+    const cap = Math.min(...chunk.map(({ e }) => e.capAt?.getTime() ?? NOW.getTime()));
+    const want = backfill ? bizDate.getTime() + (20 + rnd(70)) * DAY : bizDate.getTime() + rnd(6) * 3600_000;
+    const confirmedAt = new Date(Math.max(bizDate.getTime(), Math.min(cap, want)));
+    const bookedAt = bookingTimeOf(bizDate, confirmedAt);
+    const o = {
+      dir,
+      type,
+      orderNo: `${dir === 'IN' ? 'RK' : 'CK'}L${voided ? 'V' : ''}${ymd(bizDate)}-${String(orders.length + 1).padStart(5, '0')}`,
+      bizDate,
+      confirmedAt,
+      bookedAt,
+      cancelled: !!voided,
+      locationId: dir === 'IN' ? locId || null : null,
+      partnerId: dir === 'OUT' && OUTBOUND_TYPES[type]?.requiresPartner ? customers[rnd(customers.length)].id : type === 'RETURN' ? customers[rnd(customers.length)].id : null,
+      dueDate: type === 'LOAN' ? new Date(bookedAt.getTime() + (5 + rnd(40)) * DAY) : null,
+      operator: who(),
+      handler: dir === 'IN' ? `仓管${1 + rnd(4)}` : null,
+      remark: rand() < 0.3 ? ['自提', '95新', '压条划痕', '全套配件', '客户指定库位'][rnd(5)] : null,
+      legs: chunk,
+    };
+    orders.push(o);
+    for (const { e } of chunk) e.order = o;
+  }
+}
+/**
+ * 机器身上的单号在**这里**回填（而不是在分组的时候顺手改）：按每台自己的时间线顺序走一遍，
+ * 最后一个有效事件说了算。分组顺序是按日期堆出来的，跟单台机器的时间线无关，
+ * 在分组里赋值就会出现"机器已出库、身上挂的却是更早那张归还单"。
+ */
+for (const m of machines) {
+  m.inboundOrderNo = null;
+  m.inboundAt = null;
+  m.outboundOrderNo = null;
+  m.outboundAt = null;
+  for (const e of m.events) {
+    const o = e.order;
+    if (!o) continue;
+    if (e.dir === 'IN') {
+      // 连"后来被撤销的那张采购单"也要留着单号：VOIDED 档案靠它把追溯链接上（真系统就是这么留的）
+      m.inboundOrderNo = o.orderNo;
+      m.inboundAt = o.bookedAt;
+      // 回来了就不该还挂着上一次出库的单号（哨兵 B1 正是查这个）
+      m.outboundOrderNo = null;
+      m.outboundAt = null;
+    } else if (!o.cancelled) {
+      // 作废的出库单不该还挂在机器身上（哨兵 B2 要求挂的是**已确认**的单）
+      m.outboundOrderNo = o.orderNo;
+      m.outboundAt = o.bookedAt;
+    }
+  }
+}
+
+console.log('5/7 落库：单据 + 明细 + SN + 流水…');
+const inOrderRows = [];
+const inLineRows = [];
+const inSerialRows = [];
+const outOrderRows = [];
+const outLineRows = [];
+const outSerialRows = [];
+const ledgerRows = [];
+let ln = 0;
+let lgi = 0;
+
+/** 一张单 → 单据行 + 按商品合并的明细行 + 每台一条流水（作废的单再补一条反向腿） */
+function emitOrder(o, extra = {}) {
+  const id = `${o.dir === 'IN' ? 'lt_i_' : 'lt_o_'}${o.orderNo}`;
+  const amount = o.legs.reduce((n, { m }) => n + m.costCents, 0);
+  const cancelledAt = o.cancelled ? new Date(Math.min(NOW.getTime(), o.confirmedAt.getTime() + DAY)) : null;
+  const base = {
+    id,
+    orderNo: o.orderNo,
+    type: o.type,
+    status: o.cancelled ? 'CANCELLED' : 'CONFIRMED',
+    warehouseId: wh.id,
+    bizDate: o.bizDate,
+    confirmedAt: o.confirmedAt,
+    bookedAt: o.bookedAt,
+    cancelledAt,
+    operatorId: o.operator.id,
+    remark: o.remark,
+    totalQty: o.legs.length,
+    totalAmountCents: amount,
+    createdAt: o.confirmedAt,
+    ...extra,
+  };
+  const byProd = new Map();
+  for (const { m } of o.legs) {
+    const arr = byProd.get(m.productId) ?? [];
+    arr.push(m);
+    byProd.set(m.productId, arr);
+  }
+  for (const [productId, list] of byProd) {
+    ln++;
+    const lineId = `${o.dir === 'IN' ? 'lt_il_' : 'lt_ol_'}${ln}`;
+    (o.dir === 'IN' ? inLineRows : outLineRows).push({
+      id: lineId,
+      orderId: id,
+      productId,
+      qty: list.length,
+      ...(o.dir === 'IN' ? { unitCostCents: list[0].costCents } : { unitPriceCents: list[0].costCents }),
+    });
+    for (const m of list) {
+      const leg = o.legs.find((x) => x.m === m);
+      (o.dir === 'IN' ? inSerialRows : outSerialRows).push({ id: `${lineId}_${m.id}`, lineId, sn: m.sn, heldSn: null });
+      ledgerRows.push({
+        id: `lt_lg_${lgi++}`,
+        productId: m.productId,
+        warehouseId: wh.id,
+        // 入库腿记这张单的库位，出库腿记它**当时所在**那一格（真系统就是这么写的，
+        // 撤销出库靠这条腿把机器还回原格）
+        locationId: o.dir === 'IN' ? o.locationId : leg?.e.outLegLocationId ?? null,
+        qty: o.dir === 'IN' ? 1 : -1,
+        direction: o.dir,
+        bizType: (o.dir === 'IN' ? INBOUND_BIZ_TYPE : OUTBOUND_BIZ_TYPE)[o.type],
+        bizNo: o.orderNo,
+        serialId: m.id,
+        operatorId: o.operator.id,
+        remark: null,
+        occurredAt: o.bookedAt,
+        createdAt: o.confirmedAt,
+      });
+      if (o.cancelled) {
+        // 撤销 = 反向冲销，且记在**被冲那一笔的时间**上（不变量 C：作废单在任何时间口径里净额都为零）
+        ledgerRows.push({
+          id: `lt_lg_${lgi++}`,
+          productId: m.productId,
+          warehouseId: wh.id,
+          locationId: null,
+          qty: o.dir === 'IN' ? -1 : 1,
+          direction: o.dir === 'IN' ? 'OUT' : 'IN',
+          bizType: o.dir === 'IN' ? 'REVERSE_IN' : 'REVERSE_OUT',
+          bizNo: o.orderNo,
+          serialId: m.id,
+          operatorId: o.operator.id,
+          remark: '撤销',
+          occurredAt: o.bookedAt,
+          createdAt: cancelledAt,
+        });
+      }
+    }
+  }
+  if (o.dir === 'IN') {
+    inOrderRows.push({ ...base, locationId: o.locationId, partnerId: o.partnerId, refNo: null, handler: o.handler });
+  } else {
+    outOrderRows.push({ ...base, partnerId: o.partnerId, dueDate: o.dueDate, targetWarehouseId: null });
+  }
+}
+for (const o of orders) emitOrder(o);
+
+// "确认后作废"的出库单：机器其实没走，账上留一对净额为零的腿 + 一张 CANCELLED 单。
+// 界面「已作废」那个红色标签和撤销后的对账演示靠它，上一版一张都没有。
+let cancelledOut = 0;
+for (const m of machines) {
+  if (cancelledOut >= N_CANCELLED_OUT || m.status !== 'IN_STOCK') continue;
+  const last = m.events[m.events.length - 1];
+  cancelledOut++;
+  emitOrder({
+    dir: 'OUT',
+    type: 'SALE',
+    orderNo: `CKX${String(cancelledOut).padStart(5, '0')}`,
+    bizDate: last.bizDate,
+    confirmedAt: new Date(NOW.getTime() - rnd(30) * DAY),
+    bookedAt: last.order?.bookedAt ?? last.bizDate,
+    cancelled: true,
+    locationId: null,
+    partnerId: customers[rnd(customers.length)].id,
+    dueDate: null,
+    operator: who(),
+    handler: null,
+    remark: '开错单，已作废',
+    legs: [{ m, e: { outLegLocationId: last.order?.locationId ?? null } }],
   });
 }
+if (cancelledOut) console.log(`  ${cancelledOut} 张"确认后作废"的出库单（净额必须为零）`);
 
-// 借出 → 归还的成对流水（净零，两条都挂同一个 SN）：把总量抬到 ~30,000 条，
-// 同时让"按 SN 追溯""撤销/归还"这些路径有真实的多次往返数据。
-// 这里以前撒的是 20,000 条**不挂序列号**的随机流水：余额按流水重算能自洽，
-// 但跟在库 SN 数对不上，200 个型号里 197 个报 SERIAL_MISMATCH ——
-// 于是拿这份库去验正确性，看到的永远是生成器自己的噪音（实测踩过，见 CHANGELOG v0.1.3）。
-const inStock = serials.filter((s) => s.status === 'IN_STOCK');
-const pairs = Math.max(0, Math.floor((N_LEDGER - ledgers.length) / 2));
-for (let i = 0; i < pairs; i++) {
-  const s = inStock[rnd(inStock.length)];
-  const t0 = new Date(Date.now() - rnd(220) * 86400000);
-  const t1 = new Date(t0.getTime() + (1 + rnd(30)) * 86400000);
-  pushLedger(s, { qty: -1, direction: 'OUT', bizType: 'LOAN_OUT', bizNo: `CKLX${i}`, serialId: s.id, locationId: null, occurredAt: t0, createdAt: t0 });
-  pushLedger(s, { qty: 1, direction: 'IN', bizType: 'RETURN_IN_LOAN', bizNo: `RKLX${i}`, serialId: s.id, locationId: s.locationId, occurredAt: t1, createdAt: t1 });
+// DRAFT 草稿：`heldSn` 占位只在草稿期间生效（真系统确认/作废后置 null）
+const draftPool = machines.filter((m) => m.status === 'IN_STOCK');
+let draftN = 0;
+for (let i = 0; i + 3 < Math.min(160, draftPool.length); i += 4) {
+  const chunk = draftPool.slice(i, i + 3);
+  if (!chunk.length) break;
+  const day = new Date();
+  draftN++;
+  const id = `lt_draft_o_${draftN}`;
+  const type = pick(['SALE', 'LOAN'], [3, 1]);
+  outOrderRows.push({
+    id,
+    orderNo: `CKD${String(draftN).padStart(5, '0')}${ymd(day)}`,
+    type,
+    status: 'DRAFT',
+    warehouseId: wh.id,
+    partnerId: customers[rnd(customers.length)].id,
+    bizDate: day,
+    confirmedAt: null,
+    bookedAt: null,
+    cancelledAt: null,
+    operatorId: admin.id,
+    remark: '还没确认的草稿',
+    dueDate: type === 'LOAN' ? new Date(day.getTime() + 7 * DAY) : null,
+    targetWarehouseId: null,
+    totalQty: chunk.length,
+    totalAmountCents: chunk.reduce((n, m) => n + m.costCents, 0),
+    createdAt: day,
+  });
+  for (const m of chunk) {
+    ln++;
+    const lineId = `lt_ol_draft_${ln}`;
+    outLineRows.push({ id: lineId, orderId: id, productId: m.productId, qty: 1, unitPriceCents: m.costCents });
+    outSerialRows.push({ id: `${lineId}_${m.id}`, lineId, sn: m.sn, heldSn: m.sn });
+  }
 }
-for (let i = 0; i < ledgers.length; i += 5000) {
-  await prisma.stockLedger.createMany({ data: ledgers.slice(i, i + 5000) });
+// 草稿入库单：SN 还没建档，只有占位行（真系统的"粘贴入库/新建草稿"就是这个形状）
+for (let i = 1; i <= 12; i++) {
+  const day = new Date();
+  const id = `lt_draft_i_${i}`;
+  const prod = products[rnd(products.length)];
+  inOrderRows.push({
+    id,
+    orderNo: `RKD${String(i).padStart(5, '0')}${ymd(day)}`,
+    type: 'PURCHASE',
+    status: 'DRAFT',
+    warehouseId: wh.id,
+    locationId: locations[i % locations.length].id,
+    partnerId: null,
+    bizDate: day,
+    confirmedAt: null,
+    bookedAt: null,
+    cancelledAt: null,
+    operatorId: admin.id,
+    remark: null,
+    handler: `仓管${1 + rnd(4)}`,
+    refNo: `PO-${1000 + i}`,
+    totalQty: 2,
+    totalAmountCents: (prod.costCents ?? 0) * 2,
+    createdAt: day,
+  });
+  ln++;
+  const lineId = `lt_il_draft_${ln}`;
+  inLineRows.push({ id: lineId, orderId: id, productId: prod.id, qty: 2, unitCostCents: prod.costCents ?? 0 });
+  for (let j = 0; j < 2; j++) {
+    let s = `NEW${String(i).padStart(3, '0')}${j}`;
+    while (s.length < 10) s += CH[rnd(CH.length)];
+    inSerialRows.push({ id: `${lineId}_${j}`, lineId, sn: s, heldSn: s });
+  }
 }
 
-console.log(`6/6 审计日志 ${N_AUDITS.toLocaleString()} 条…`);
+const serialRows = machines.map((m) => ({
+  id: m.id,
+  sn: m.sn,
+  productId: m.productId,
+  status: m.status,
+  warehouseId: m.warehouseId,
+  locationId: m.locationId,
+  costCents: m.costCents,
+  inboundOrderNo: m.inboundOrderNo,
+  inboundAt: m.inboundAt,
+  outboundOrderNo: m.outboundOrderNo,
+  outboundAt: m.outboundAt,
+  remark: rand() < 0.4 ? ['客户指定机位', '屏幕有细微划痕', '带原装包', '电池循环 12 次', ''][rnd(5)] : null,
+  createdAt: m.events[0].bizDate,
+}));
+
+const chunkWrite = async (model, rows, size) => {
+  for (let i = 0; i < rows.length; i += size) await model.createMany({ data: rows.slice(i, i + size) });
+};
+await chunkWrite(prisma.serialItem, serialRows, 2000);
+await chunkWrite(prisma.inboundOrder, inOrderRows, 2000);
+await chunkWrite(prisma.inboundLine, inLineRows, 2000);
+await chunkWrite(prisma.inboundSerial, inSerialRows, 2000);
+await chunkWrite(prisma.outboundOrder, outOrderRows, 2000);
+await chunkWrite(prisma.outboundLine, outLineRows, 2000);
+await chunkWrite(prisma.outboundSerial, outSerialRows, 2000);
+await chunkWrite(prisma.stockLedger, ledgerRows, 5000);
+
+console.log('6/7 库位移动记录 + 盘点单 + 审计日志…');
+const moves = [];
+const movePool = machines.filter((m) => m.status === 'IN_STOCK' && m.locationId).slice(0, 220);
+for (let i = 0; i < movePool.length; i += 3) {
+  const batch = `lt_mv_${i}`;
+  const first = movePool[i];
+  const floor = Math.max(0, (first.inboundAt?.getTime() ?? NOW.getTime()) - DAY);
+  const at = new Date(Math.min(NOW.getTime(), floor + rnd(Math.max(1, NOW.getTime() - floor))));
+  const u = who();
+  for (const m of movePool.slice(i, i + 3)) {
+    const from = locations.find((l) => l.id === m.locationId);
+    const to = locations[rnd(locations.length)];
+    if (!from || to.id === from.id) continue;
+    moves.push({
+      id: `${batch}_${m.id}`, batch, at, sn: m.sn, productId: m.productId, warehouseId: wh.id,
+      fromLocationId: from.id, fromCode: from.code, toLocationId: to.id, toCode: to.code,
+      operatorId: u.id, operatorName: u.displayName ?? u.username,
+    });
+    // 移动记录必须和机器现在的库位一致，否则"库位移动记录"那一页说的是假话
+    m.locationId = to.id;
+  }
+}
+await chunkWrite(prisma.locationMove, moves, 2000);
+// 只改被搬走的那 ~200 台。以前这里对**全部在库机器**跑一遍 update（一万台就是八千次往返），
+// 白做的事和它花的时间一样多：写进去的就是它们本来的库位。
+const movedSns = new Map(moves.map((mv) => [mv.sn, mv.toLocationId]));
+for (const [sn, toLocationId] of movedSns) {
+  await prisma.serialItem.update({ where: { sn }, data: { locationId: toLocationId } });
+}
+
+// 盘点单：一张进行中 + 两张已完成（留一些未盘到，盘亏出库才有东西可点）
+const stocktakes = [];
+const stItems = [];
+for (let s = 0; s < 3; s++) {
+  const loc = locations[s];
+  const here = machines.filter((m) => m.status === 'IN_STOCK' && m.locationId === loc.id).slice(0, 60);
+  const done = s > 0;
+  const at = new Date(NOW.getTime() - (done ? 20 + rnd(40) : 0) * DAY);
+  const id = `lt_st_${s}`;
+  let scanned = 0;
+  here.forEach((m, i) => {
+    const hit = done && i % 7 !== 0;
+    if (hit) scanned++;
+    stItems.push({
+      id: `${id}_${i}`, stocktakeId: id, sn: m.sn, productId: m.productId,
+      productName: products.find((p) => p.id === m.productId)?.name ?? '',
+      expected: true, scannedAt: hit ? new Date(Math.min(NOW.getTime(), at.getTime() + i * 1000)) : null,
+    });
+  });
+  stocktakes.push({
+    id, code: `PDL${String(s + 1).padStart(4, '0')}${ymd(at)}`, warehouseId: wh.id, locationId: loc.id,
+    status: done ? 'DONE' : 'DRAFT', expectedCount: here.length, scannedCount: scanned,
+    createdById: admin.id, remark: done ? '例行抽盘' : '进行中（演示用，别提交）', createdAt: at,
+    finishedAt: done ? new Date(Math.min(NOW.getTime(), at.getTime() + DAY)) : null,
+  });
+}
+await chunkWrite(prisma.stocktake, stocktakes, 100);
+await chunkWrite(prisma.stocktakeItem, stItems, 2000);
+
 const audits = [];
 for (let i = 0; i < N_AUDITS; i++) {
-  const date = new Date(Date.now() - rnd(400) * 86400000);
+  const date = new Date(NOW.getTime() - rnd(500) * DAY);
+  const order = orders[rnd(orders.length)];
   audits.push({
     id: `lt_au_${i}`,
     userId: admin.id,
     username: admin.username,
-    action: i % 3 === 0 ? 'OUTBOUND_CONFIRM' : 'INBOUND_CONFIRM',
+    action: order.dir === 'IN' ? 'INBOUND_CONFIRM' : 'OUTBOUND_CONFIRM',
     targetType: 'Order',
-    targetId: `NO-${i}`,
+    targetId: order.orderNo,
     ip: '192.168.1.50',
     at: date,
-    detail: JSON.stringify({ qty: 1 }),
+    detail: JSON.stringify({ qty: order.legs.length }),
   });
 }
-for (let i = 0; i < audits.length; i += 10000) {
-  await prisma.auditLog.createMany({ data: audits.slice(i, i + 10000) });
-}
+await chunkWrite(prisma.auditLog, audits, 10000);
 
-// 余额表：按流水重建一遍口径，让它"对得上"
-const agg = await prisma.$queryRawUnsafe(
-  'SELECT productId, warehouseId, SUM(qty) as total FROM StockLedger GROUP BY productId, warehouseId',
-);
-const balData = agg
-  .filter((a) => a.total !== 0)
-  .map((a, i) => ({ id: `lt_bal_${i}`, productId: a.productId, warehouseId: a.warehouseId ?? wh.id, qty: Number(a.total) }));
-await prisma.stockBalance.deleteMany({});
-for (let i = 0; i < balData.length; i += 2000) {
-  await prisma.stockBalance.createMany({ data: balData.slice(i, i + 2000) });
-}
-
-// 自检：这份库必须先满足产品自己的对账口径（A 账内自洽、G 账实相符）。
-// 不自检的话，压测里"对账不平"到底是产品写坏了还是生成器造坏了，永远分不清。
-const gCheck = await prisma.$queryRawUnsafe(
-  `SELECT b.productId, b.qty AS balanceQty, COALESCE(c.cnt, 0) AS serialQty
-     FROM StockBalance b
-     LEFT JOIN (SELECT productId, warehouseId, COUNT(*) AS cnt FROM SerialItem
-                 WHERE status = 'IN_STOCK' AND warehouseId IS NOT NULL
-                GROUP BY productId, warehouseId) c
-       ON c.productId = b.productId AND c.warehouseId = b.warehouseId
-    WHERE COALESCE(c.cnt, 0) != b.qty`,
-);
-const gOrphan = await prisma.$queryRawUnsafe(
-  `SELECT s.productId, s.warehouseId, COUNT(*) AS cnt FROM SerialItem s
-     WHERE s.status = 'IN_STOCK' AND s.warehouseId IS NOT NULL
-       AND NOT EXISTS (SELECT 1 FROM StockBalance b WHERE b.productId = s.productId AND b.warehouseId = s.warehouseId)
-    GROUP BY s.productId, s.warehouseId`,
-);
-if (gCheck.length || gOrphan.length) {
-  console.error(`✗ 生成的库不满足对账口径：余额≠在库数 ${gCheck.length} 项、有 SN 无余额 ${gOrphan.length} 项`);
-  console.error(`  例：${JSON.stringify(gCheck[0] ?? gOrphan[0])}`);
-  console.error('  这是生成器的问题（流水必须挂到具体 SN），先修它，别拿这份库去压测。');
+console.log('7/7 余额重算 + 自检…');
+await writeBalances(prisma, wh.id);
+const verify = await verifyBalances();
+const report = await checkDemoData(prisma, verify, { bulkMin: BULK_MIN });
+for (const line of report.lines) console.log(`  ${line}`);
+if (!report.ok) {
+  console.error('\n✗ 生成的库自己就不自洽 —— 这份库不能拿去压测，更不能当演示数据发出去。');
+  await prisma.$disconnect();
   process.exit(1);
 }
 
@@ -393,7 +701,8 @@ const counts = await Promise.all([
   prisma.outboundOrder.count(),
   prisma.stockLedger.count(),
   prisma.auditLog.count(),
+  prisma.locationMove.count(),
 ]);
-console.log(`\n完成：机器 ${counts[0]} / 入库单 ${counts[1]} / 出库单 ${counts[2]} / 流水 ${counts[3]} / 审计 ${counts[4]}`);
-console.log('  ✓ 自检通过：余额 == 在库序列号数（对账口径 A/G 都成立）');
+console.log(`\n完成：机器 ${counts[0].toLocaleString()} / 入库单 ${counts[1].toLocaleString()} / 出库单 ${counts[2].toLocaleString()} / 流水 ${counts[3].toLocaleString()} / 审计 ${counts[4].toLocaleString()} / 库位移动 ${counts[5]}`);
+console.log('  ✓ 对账 + 结构断言全过（断言本体见 scripts/lib/loadtest-verify.mjs）');
 await prisma.$disconnect();

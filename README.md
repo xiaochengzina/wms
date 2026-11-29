@@ -738,7 +738,7 @@ prisma CLI 等约 200MB —— 要么已经打进 `dist`，要么只在开发期
 npm run check
 # = 类型检查 + 单元测试59项 + Excel解析41项 + 完整性模糊测试（8 条不变量）
 #   + 接口回归425项 + DTO契约17个interface + queryKey约定6项
-#   + 并发自检 + 崩溃自愈 + 工程约定15条 + ESLint + 文档漂移自检
+#   + 并发自检 + 崩溃自愈 + 演示数据自检 + 工程约定15条 + ESLint + 文档漂移自检
 #   耗时只在 docs/工程门禁.md §一 记一份（这里以前抄过"84 秒 / 比上一版涨 29 秒"，
 #   连涨的原因都抄了一遍 —— 两处数字迟早对不上，现在只留指针）。
 #   涨的原因记在那张表里：临时实例建库从 `db push` 改成 `migrate deploy` + `migrate status`
@@ -784,12 +784,18 @@ npm run test:qr     # 扫码端到端：12 个二维码喂给假摄像头，验�
 npm run test:integrity  # 完整性模糊测试（下面详述）
 npm run test:docs   # 接口文档与代码对账（见 AGENTS.md 的硬性规定）
 npm run test:bench  # 扫码识别耗时基准
-npm run data:demo        # 一键"打满"：一万台机器 + 独立演示实例 + 自动开浏览器（约 9 秒）
+npm run data:demo        # 一键"打满"：一万台机器 + 独立演示实例 + 自动开浏览器
                     # 也可以直接双击仓库根的「生成一万台数据.bat」，等价
-                    # 换规模或换库：npm run data:demo -- --machines=5000 --db=D:	mp\demo.db
+                    # 换规模或换库：npm run data:demo -- --machines=5000 --db=D:/tmp/demo.db
                     # 它**拒绝**把目标指向正在用的 data/wms.db（生成器开头会清掉全部单据与流水）
 node scripts/make-loadtest.mjs && node scripts/load-bench.mjs  # 压测：只用大库跑基准（make-loadtest 亦可单独跑）
                     # 想造小一点的库：WMS_LT_MACHINES=1000（型号/库位/单据/流水同比例缩）
+                    # 同一颗种子造出同一份库：WMS_LT_SEED=1234（默认固定，便于复现）
+npm run test:demo-data  # 造一份小演示库并自检：跑产品自己的对账 + 十几条结构断言
+                    # 已并入 npm run check —— 演示库一旦自相矛盾，之后所有拿它做的测试
+                    # 都建立在坏数据上（2026-11-29 之前它就是：999 台悬空出库单号 + 571 条未来时间戳）
+                    # 单独跑一遍注入坏数据、验证这些断言真的会红：
+                    #   node scripts/demo-data-check.mjs --inject=future   （orphan / noledger / nobooked / emptystocktake 同）
                     # 部署包里没有 data:demo —— 见下面"这个工具为什么不进发布包"
 ```
 
