@@ -7,7 +7,7 @@
  *
  * 用法：
  *   node scripts/walkthrough.mjs              跑全部（约 2 分钟，自带临时实例）
- *   node scripts/walkthrough.mjs --bless      把当前每页未覆盖条数打出来，贴回 BASELINE
+ *   node scripts/walkthrough.mjs --bless      重写 scripts/walk-untouched.json（未覆盖控件的键名基线）
  *   WALK_ROLES=ADMIN,WAREHOUSE node scripts/walkthrough.mjs   只跑部分角色（调试用）
  */
 import fs from 'node:fs';
@@ -19,12 +19,17 @@ import { WAIT } from './lib/browser.mjs';
 import { ROLE_PERMISSIONS } from '../src/shared/constants.ts';
 
 /**
- * 每页"从没被操作过的控件"条数基线（**只许变短，不许变长**）。
- * 完整键名清单每次跑都写进 `.artifacts/walkthrough/untouched.txt`（几百条塞进源码不可读）。
+ * 每页"从没被操作过的控件"的**键名**基线 —— 存在 `scripts/walk-untouched.json`
+ * （`{ "页面": ["种类|文本", …] }`，**只许变短，不许变长**）。
  *
- * 已知弱点，说清不装：只数条数的话，"盖掉一个旧控件、冒出一个新控件"能保持条数不变而溜过去。
- * 之所以先接受它 —— 笔 2 / 笔 3 会把真动作加进来，那时未覆盖条数会成段下降，
- * 而"新控件出现"这件事在 `test:ui` 的逐列对账与 `fit-1080p` 那几条里也会被撞到。
+ * 为什么从条数换成键名（2026-11-29）：只数条数的时候，"盖掉一个旧控件、冒出一个新控件"
+ * 条数不变就能溜过去 —— 而这条门禁防的恰恰就是"新冒出来的入口没人碰过"。
+ * 键名几百条塞进源码不可读，所以落在 JSON 里，`--bless` 直接重写这个文件。
+ *
+ * 键名先过 `normKey()`（`lib/walk.mjs`）：把"数字 + 量词"归一成 N。不归一的话基线会**随机漂移** ——
+ * 临时实例的演示数据每次随机，同一格货架两次跑分别写着「A-01-01 …，4 台」和「…，5 台」，
+ * 实测同一份代码连跑两次的键差集正好就是这几条。库位编码里的数字（A-01-02）不动，
+ * 否则整片格子会塌成一个键。
  *
  * **两次登记过的扩容（不是放宽判据）**：
  * 笔 2 把每页的弹窗 / 抽屉 / 标签页都推开一次（`walk-dialogs.mjs`），于是弹窗里的控件第一次进台账 ——
@@ -35,24 +40,26 @@ import { ROLE_PERMISSIONS } from '../src/shared/constants.ts';
  * `/machine` 3→6（弹窗里那四只控件第一次进台账）、`@header` 3→9（账号菜单触发体算"已点过"，
  * 留下菜单项「库存大屏」+ 改密表单与两个确认框的按钮）。`/screen` 数字没变：
  * 顶栏的弹窗按 `scope:'@header'` 记，不再挂到"当时停在哪个页面"上（见 `lib/walk.mjs`）。
- * **下一次再涨，就必须和这两次一样写明为什么。**
+ * **下一次再涨，就必须和这两次一样在这里写明为什么。**
  */
-const BASELINE = {
-  '@header': 9,
-  '/screen': 21,
-  '/inbound': 36,
-  '/outbound': 5,
-  '/query': 11,
-  '/machine': 6,
-  '/loans': 19,
-  '/locations': 34,
-  '/stocktake': 8,
-  '/history': 21,
-  '/models': 11,
-  '/customers': 19,
-  '/users': 22,
-  '/settings': 31,
-};
+const BASE_FILE = path.join('scripts', 'walk-untouched.json');
+
+/**
+ * 读基线。**读不到、或空得离谱就直接抛**，不能"没有基线就当没有新增"：
+ * 那等于把这条棘轮变成一条永远绿的死检查（本仓库为这类事掉过六次）。
+ */
+function loadBase() {
+  if (!fs.existsSync(BASE_FILE)) {
+    throw new Error(
+      `找不到台账基线 ${BASE_FILE} —— 跑 node scripts/walkthrough.mjs --bless 生成。`
+      + '没有基线时判据无从比较，本次不算通过（当成"没有新增控件"放行就是假绿）',
+    );
+  }
+  const parsed = JSON.parse(fs.readFileSync(BASE_FILE, 'utf8'));
+  const total = Object.values(parsed).reduce((a, v) => a + (Array.isArray(v) ? v.length : 0), 0);
+  if (total < 60) throw new Error(`台账基线只有 ${total} 条键名（少于 60）—— 空基线会让棘轮永远绿，本次不算通过`);
+  return parsed;
+}
 
 /** 走查用的测试账号（每次跑现建，跑完随临时库一起消失；名字带随机后缀，外部实例上也不会撞车） */
 const stamp = Date.now().toString(36).toUpperCase().slice(-5);
@@ -240,6 +247,8 @@ async function flows() {
 }
 
 function report() {
+  // 报告里"未覆盖基线"那一列取自键名基线的条数（读同一个文件，不是第二处真相）
+  const baseOf = fs.existsSync(BASE_FILE) ? JSON.parse(fs.readFileSync(BASE_FILE, 'utf8')) : {};
   const untouched = ledger.untouched();
   const stats = ledger.statsByPage();
   const seenTotal = [...stats.values()].reduce((a, b) => a + b.seen, 0);
@@ -251,27 +260,46 @@ function report() {
     process.exitCode = 1;
   }
 
+  // 判据是**键名集合**，不是条数：`+` 那一侧点名到控件，"盖掉一个旧的、冒出一个新的"
+  // 这种条数不变的变化就藏不住了。基线缺页面同样要红（新增页面没登记 = 那一页没人管）。
+  const byPage = ledger.untouchedByPage();
   if (BLESS) {
-    console.log('\n--bless：把下面这段贴回 BASELINE（只许在此之后往下调）');
-    console.log(
-      [...stats.entries()].map(([k, v]) => `  '${k}': ${v.seen - v.touched},`).join('\n'),
-    );
+    const dump = Object.fromEntries([...byPage.entries()].sort(([a], [b]) => a.localeCompare(b)));
+    fs.writeFileSync(BASE_FILE, JSON.stringify(dump, null, 1) + '\n');
+    const n = [...byPage.values()].reduce((a, v) => a + v.length, 0);
+    console.log(`\n--bless：已把 ${n} 条未覆盖键名（${byPage.size} 个页面）写进 ${BASE_FILE}`);
   } else {
-    for (const [k, v] of stats) {
-      const now = v.seen - v.touched;
-      const base = BASELINE[k];
-      if (base === undefined) fail(`页面 ${k} 没有基线条目（新增了页面？请 --bless 之后贴回来）`);
-      else if (now > base) {
+    const base = loadBase();
+    let addedTotal = 0;
+    let shrankTotal = 0;
+    for (const [k, keys] of byPage) {
+      const bs = base[k];
+      if (!bs) {
+        fail(`页面 ${k} 在基线里没有条目（新增了页面？跑 --bless 之后在上面注释写明为什么涨）`);
+        continue;
+      }
+      const bset = new Set(bs);
+      const nset = new Set(keys);
+      const added = keys.filter((x) => !bset.has(x));
+      const gone = bs.filter((x) => !nset.has(x));
+      addedTotal += added.length;
+      shrankTotal += gone.length;
+      if (added.length) {
         fail(
-          `${k} 未覆盖控件从 ${base} 涨到 ${now} —— 新冒出来的入口没人碰过。` +
-            `要看是哪几个：.artifacts/walkthrough/untouched.txt；确实不需要碰就在 BASELINE 写明理由`,
+          `${k} 冒出 ${added.length} 个从没被操作过的控件（基线 ${bs.length} 条，本轮未覆盖 ${keys.length} 条）：`
+            + `${added.slice(0, 8).join(' 、')}${added.length > 8 ? ` …另有 ${added.length - 8} 个` : ''}。`
+            + `补一条真动作 / 弹窗枚举，或确认确实不需要碰再 --bless 并写明理由`,
         );
-      } else if (now < base) {
-        console.log(`  · ${k} 未覆盖 ${base} → ${now}（可以顺手把 BASELINE 调低）`);
+      } else if (gone.length) {
+        console.log(`  · ${k} 未覆盖少了 ${gone.length} 个（可以 --bless 收掉基线）`);
       }
     }
+    // 基线里有、这一轮整页扫不到 → 页面被删了或进不去了，同样是信号
+    for (const k of Object.keys(base)) {
+      if (!byPage.has(k)) fail(`基线里有页面 ${k}（${base[k].length} 条），这一轮却没登记到任何未覆盖控件 —— 页面被删了？还是那一页根本进不去？`);
+    }
+    if (!addedTotal && !shrankTotal) console.log('  · 未覆盖控件与基线逐键一致（既不涨也不减）');
   }
-
   fs.writeFileSync(path.join(OUT, 'untouched.txt'), untouched.join('\n') + '\n');
   fs.writeFileSync(
     path.join(OUT, 'report.md'),
@@ -291,7 +319,7 @@ function report() {
       '',
       '| 页面 | 看见 | 点到 | 未覆盖基线 |',
       '|---|---|---|---|',
-      ...[...stats.entries()].map(([k, v]) => `| ${k} | ${v.seen} | ${v.touched} | ${BASELINE[k] ?? '—'} |`),
+      ...[...stats.entries()].map(([k, v]) => `| ${k} | ${v.seen} | ${v.touched} | ${baseOf[k]?.length ?? '—'} |`),
       '',
       '## 未覆盖清单',
       '',

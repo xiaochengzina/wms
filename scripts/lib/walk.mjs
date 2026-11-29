@@ -114,8 +114,21 @@ export async function inventory(page, within) {
       // 台账里写 `div|库位 A-01-01…` 读不出它是什么，统一叫"可点格子"
       else if (el.getAttribute('role') === 'button') kind = '可点格子';
       else if (!/[一-龥]/.test(kind)) kind = '其它';
-      const text = (el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.textContent || '').replace(/\s+/g, ' ').trim();
-      if (!text && kind !== '输入框' && kind !== '搜索框' && kind !== '下拉') continue;
+      // 控件的**身份**不能带当前内容：`下拉` 选中之后的 textContent 就是那个值，而值是数据
+      // （演示库每次随机）—— 实测键里写出「下拉|深圳云图科技有限公司」之后键名基线会随机漂移
+      // （旧的"只数条数"判据对这件事完全是绿的）。取身份一律「静态标识优先」：
+      // aria-label → placeholder 属性 → 组件里那个占位符节点 → 所属 Form.Item 的 label → 可见文本；
+      // **下拉已经有值时不取可见文本**（那就是数据），宁可记成 `(无名)` 也不把数据写进键名。
+      // 占位符排在 Form.Item 标签之前是有原因的：`makeToolkit.fill()` 靠"按占位符找输入框"，
+      // 键里的文本换成标签名之后那条 locator 就找不到了（既有流程会整条断在填字段那一步）。
+      const fiLabel = (el.closest('.ant-form-item')?.querySelector('label')?.textContent || '').replace(/\s+/g, '').replace(/[:：]\s*$/, '');
+      const phText = (el.querySelector('[class*="placeholder"]')?.textContent || '').replace(/\s+/g, '').trim();
+      const staticText = (el.getAttribute('aria-label') || el.getAttribute('placeholder') || phText || fiLabel).replace(/\s+/g, ' ').trim();
+      const asText = kind === '按钮' || kind === '链接' || kind === '标签页' || kind === '分段' || kind === '菜单项' || kind === '可点格子';
+      const text = asText
+        ? (el.getAttribute('aria-label') || el.textContent || '').replace(/\s+/g, ' ').trim()
+        : (staticText || (kind === '下拉' ? '' : (el.textContent || '').replace(/\s+/g, ' ').trim()));
+      if (!text && kind !== '输入框' && kind !== '搜索框' && kind !== '下拉' && kind !== '文本框') continue;
       const label = text.slice(0, 26) || '(无名)';
       const n = (seen.get(kind + label) ?? 0) + 1;
       seen.set(kind + label, n);
@@ -308,9 +321,23 @@ export async function runDialogs({ page, baseUrl, ledger, role, dialogs, forbidd
 }
 
 /**
+ * 台账用**归一后的键**，界面显示仍用原文。
+ *
+ * 为什么要归一：控件的身份不该包含"此刻有几个" —— 同一格货架两次跑分别写着
+ * 「A-01-01 …，4 台」和「…，5 台」（临时实例的演示数据每次随机），原样当键就是两个键，
+ * 键名基线会随机漂移（实测同一份代码连跑两次，键差集正好就是这几条）。
+ * 只吃"数字 + 量词"这一种形状：**库位编码里的数字必须原样留着**（`A-01-02` 归一掉
+ * 会让整片格子塌成一个键，台账当场失去意义）。
+ */
+export function normKey(key) {
+  return String(key).replace(/\d+(?=\s*(?:台|张|条|个|页|份|次))/g, 'N');
+}
+
+/**
  * 台账：`touched` 是"这一轮真的被点过/填过"的控件键，`seen` 是"看见过"的。
  * 未覆盖 = `seen - touched`。**只有 seen 没有 touched 的账，就等于没记**：
- * 所以 `bless` 会把当前名单原样打出来，贴回脚本当棘轮基线（只许变短）。
+ * 所以 `walkthrough.mjs --bless` 会把未覆盖的**键名**按页面写进 `scripts/walk-untouched.json`，
+ * 判据是逐键比对（只许变短），不是数条数。
  */
 export class Ledger {
   constructor() {
@@ -326,7 +353,7 @@ export class Ledger {
    */
   observe(pageKey, role, items) {
     for (const it of items) {
-      const k = `${pageKey}::${it.key}`;
+      const k = `${pageKey}::${normKey(it.key)}`;
       const cur = this.seen.get(k);
       if (!cur) this.seen.set(k, { pageKey, roles: [role], touched: false, ...it });
       else if (!cur.roles.includes(role)) cur.roles.push(role);
@@ -340,7 +367,7 @@ export class Ledger {
    * 否则场景里写错一个键名，每步都显示 ✓ 而覆盖率一步没动。
    */
   touch(pageKey, key) {
-    const k = `${pageKey}::${key}`;
+    const k = `${pageKey}::${normKey(key)}`;
     const hit = this.seen.get(k);
     if (!hit) return false;
     hit.touched = true;
@@ -349,6 +376,23 @@ export class Ledger {
 
   untouched() {
     return [...this.seen.entries()].filter(([, v]) => !v.touched).map(([k]) => k);
+  }
+
+  /**
+   * 未覆盖清单按页面分组，**键名已归一**（`seen` 的键就是归一后的）。
+   * 键名基线要的是"这一页从没被碰过的是哪几个"，不是"有几个"—— 只数条数的话，
+   * 盖掉一个旧控件、冒出一个新控件，条数不变就能溜过去。
+   */
+  untouchedByPage() {
+    const m = new Map();
+    for (const [full, v] of this.seen) {
+      if (v.touched) continue;
+      const list = m.get(v.pageKey) ?? [];
+      list.push(full.slice(`${v.pageKey}::`.length));
+      m.set(v.pageKey, list);
+    }
+    for (const [k, list] of m) m.set(k, [...new Set(list)].sort());
+    return m;
   }
 
   /** 按页面汇总看见 / 点到多少（报告用，也是"台账自己在干活"的证据） */
