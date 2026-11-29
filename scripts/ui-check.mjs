@@ -890,6 +890,7 @@ if (READONLY) await step('location-delete', async () => {
 // 写模式：通过界面新建一个库位，再删掉，验证整条链路
 const LOC_CODE = `T${stamp.slice(-4)}`;
 if (!READONLY) await step('location-crud', async () => {
+  const bad = [];
   await page.getByRole('button', { name: '新增库位' }).click();
   await page.waitForTimeout(500);
   const inputs = page.locator('.ant-modal-container input');
@@ -906,6 +907,50 @@ if (!READONLY) await step('location-crud', async () => {
   await page.getByRole('button', { name: '确定删除' }).click();
   await page.getByText(/已删除库位/).first().waitFor({ timeout: WAIT });
   await page.waitForTimeout(600);
+
+  try {
+    // ---- 跨记录回填不许串（与 Users 那一刀同一类缺陷，2026-11-29 一起扫出来的）
+    // 形状：Modal 里的 Form 用的是组件根上的外部 `Form.useForm()` 实例，`key` + `initialValues`
+    // 只在第一次挂载生效，store 不随子树重挂载重置 —— 于是"编辑甲 → 取消 → 编辑乙"时表单里还是甲，
+    // 点保存就把甲的编码与容量写给乙（容量是拦入库的那道闸）。
+    // 判据是"弹窗回填 == 我点的那一行自己的编码"，不是"两次弹窗值是否相同"——
+    // 后者分不清"串了"和"根本没切换到人"。只读当前打开着的那个 wrap：上一个弹窗的
+    // 离场动画期间 DOM 还在，读错对象会把测试假阳性说成缺陷。
+    await page.locator('.ant-tabs-tab', { hasText: '仓库与库位档案' }).click();
+    await page.waitForTimeout(600);
+    await page.locator('.ant-table-row-expand-icon:not(.ant-table-row-expand-icon-expanded)').first().click();
+    await page.waitForTimeout(900);
+    const subRows = page.locator('.ant-table-expanded-row .ant-table-row');
+    const locCount = await subRows.count();
+    if (locCount < 2) {
+      console.log(`     （展开的那个仓库只有 ${locCount} 个库位，跨记录回填这一条没法测）`);
+    } else {
+      const rowCode = async (i) => (await subRows.nth(i).locator('td').first().innerText()).replace(/\s+/g, ' ').trim();
+      const editCode = async (i) => {
+        await subRows.nth(i).locator('button', { hasText: /编\s*辑/ }).first().click();
+        await page.waitForTimeout(600);
+        const openWrap = '.ant-modal-wrap:not([style*="display: none"]) .ant-modal-container input';
+        const v = (await page.locator(openWrap).nth(0).inputValue()).trim();
+        await page.getByRole('button', { name: /取\s*消/ }).last().click();
+        await page.waitForTimeout(500);
+        return v;
+      };
+      for (const i of [0, 1]) {
+        const want = await rowCode(i);
+        const got = await editCode(i);
+        if (!got) bad.push(`点「${want}」那一行的编辑，弹窗回填却是空的`);
+        else if (!want.includes(got)) {
+          bad.push(`点的是「${want}」那一行，弹窗却回填成「${got}」—— 外部 form 实例不随弹窗重挂载重置，key + initialValues 挡不住`);
+        } else console.log(`     跨记录回填 OK（点「${want}」→ 弹窗「${got}」）`);
+      }
+      if (bad.length) errors.push(`[location-crud] ${bad.join(' ; ')}`);
+    }
+  } finally {
+    // 中途抛错也要关掉弹窗：遮罩留着会把后面每一步的点击都吃掉，表现成"一条红 + 全线超时"
+    await closeLeftoverOverlays();
+    await page.locator('.ant-tabs-tab', { hasText: '库位总览' }).click().catch(() => {});
+    await page.waitForTimeout(600);
+  }
   await shot('11b-location-crud');
   console.log(`     库位 ${LOC_CODE} 已新建并删除`);
 });

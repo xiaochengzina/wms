@@ -1,9 +1,14 @@
 /**
  * 新建 / 编辑库位弹窗。从 Locations.tsx 原样搬出（巨页拆分），表单字段与文案未改。
  *
- * `key` 用「目标 id + 仓库 id」：没有它，连续编辑两个库位时 antd 会复用同一段表单状态，
- * 第二个库位显示的还是第一个的值 —— 保存就把 A 架的编码写进 B 架。
+ * 回填由下面的 `useEffect` 显式同步，**不是**靠 `key` + `initialValues`：那个组合挡不住
+ * 外部 `Form.useForm()` 实例的 store（它不随弹窗子树重挂载重置）。本文件头一句话以前写的是
+ * "`key` 用「目标 id + 仓库 id」：没有它，连续编辑两个库位时 antd 会复用同一段表单状态" ——
+ * 那句判断是错的，2026-11-29 界面自检实测到：新建 TEZL2 之后再去编辑 A-01-01，弹窗回填的还是
+ * TEZL2，点保存就把错的编码与容量写进这个库位。`key` 保留（换目标时字段状态确实是新的），
+ * 但真正负责回填的是 effect。
  */
+import { useEffect } from 'react';
 import { Form, Input, InputNumber, Modal, Radio } from 'antd';
 import type { LocEditing, LocFormValues } from './types';
 
@@ -19,6 +24,17 @@ export function LocationFormModal({
   onSave: (v: LocFormValues & LocEditing) => void;
 }) {
   const [form] = Form.useForm<LocFormValues>();
+
+  // 每次打开（editing 换人）都显式同步一次：见文件头那段，`key` + `initialValues` 挡不住外部实例。
+  useEffect(() => {
+    form.setFieldsValue({
+      code: editing?.code ?? '',
+      name: editing?.name ?? '',
+      // 编辑时按现有值回填：null 才是"无限制"，别把没设过和设成 0 混成一类
+      capacityMode: editing?.capacity == null ? 'unlimited' : 'limited',
+      capacity: editing?.capacity ?? 50,
+    });
+  }, [editing, form]);
 
   return (
     <Modal
