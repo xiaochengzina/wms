@@ -17,6 +17,7 @@ import { FLOWS } from './walk-flows.mjs';
 import { DIALOGS, WALK_ASK } from './walk-dialogs.mjs';
 import { WAIT } from './lib/browser.mjs';
 import { ROLE_PERMISSIONS } from '../src/shared/constants.ts';
+import { namesReferencedElsewhere, referencedElsewhere } from './lib/other-checks.mjs';
 
 /**
  * 每页"从没被操作过的控件"的**键名**基线 —— 存在 `scripts/walk-untouched.json`
@@ -270,6 +271,14 @@ function report() {
 
   // 判据是**键名集合**，不是条数：`+` 那一侧点名到控件，"盖掉一个旧的、冒出一个新的"
   // 这种条数不变的变化就藏不住了。基线缺页面同样要红（新增页面没登记 = 那一页没人管）。
+  // 台账只记走查自己的操作，`ui-check` 那几支各记各的账 —— 不补这一句，"未覆盖 N 个"
+  // 就会被读成"N 个东西没人测"，而其中一批其实天天被别人点着（导出、保存设置、筛选重置…）。
+  const ext = namesReferencedElsewhere(new URL(import.meta.url).pathname);
+  if (ext.names.size < 40) {
+    console.log(`  ! 交叉引用只提取到 ${ext.names.size} 个名字（少于 40）—— 提取写法该修了，下面那句"别处引用过"不可信`);
+  }
+  const referenced = (key) => referencedElsewhere(key.slice(key.indexOf('|') + 1), ext.names);
+
   const byPage = ledger.untouchedByPage();
   if (BLESS) {
     const dump = Object.fromEntries([...byPage.entries()].sort(([a], [b]) => a.localeCompare(b)));
@@ -325,13 +334,20 @@ function report() {
       '',
       '## 每页控件',
       '',
-      '| 页面 | 看见 | 点到 | 未覆盖基线 |',
-      '|---|---|---|---|',
-      ...[...stats.entries()].map(([k, v]) => `| ${k} | ${v.seen} | ${v.touched} | ${baseOf[k]?.length ?? '—'} |`),
+      '| 页面 | 看见 | 点到 | 未覆盖基线 | 其中别处引用过 |',
+      '|---|---|---|---|---|',
+      ...[...stats.entries()].map(
+        ([k, v]) =>
+          `| ${k} | ${v.seen} | ${v.touched} | ${(baseOf[k] ?? []).length || '—'} | `
+          + `${(byPage.get(k) ?? []).filter(referenced).length}/${(byPage.get(k) ?? []).length} |`,
+      ),
       '',
       '## 未覆盖清单',
       '',
       '完整键名见 `untouched.txt`（格式 `页面::种类|文本`；台账不分角色，同一个按钮谁点过都算测过）。',
+      '',
+      `「其中别处引用过」= 该控件的名字出现在 ${ext.files.join(' / ')} 的选择器里 —— 台账只记走查自己点过的东西，`,
+      '所以这个比例只用来防止把「未覆盖 N 个」读成「N 个没人测过」。**引用不等于点成功**，两边判据不同。',
       '',
       '## 问题',
       '',
@@ -343,9 +359,13 @@ function report() {
   );
 
   const all = fails.concat(problems);
+  const refTotal = untouched.filter(referenced).length;
+  const refPct = ((refTotal / Math.max(1, untouched.length)) * 100).toFixed(0);
   console.log(
     `\n台账：${seenTotal} 个控件被登记，${touchedTotal} 个被实际操作过（${((touchedTotal / Math.max(1, seenTotal)) * 100).toFixed(0)}%）` +
-      `；未覆盖清单 → .artifacts/walkthrough/untouched.txt`,
+      `；未覆盖 ${untouched.length} 个，其中 ${refTotal} 个（${refPct}%）在别的界面自检里被引用过` +
+      `（出处：${ext.files.join(' / ')}；"引用过"= 那支自检的选择器里出现这个名字，不等于点成功）` +
+      `；清单 → .artifacts/walkthrough/untouched.txt`,
   );
   console.log(`角色权限档位对得上：${Object.keys(ROLE_PERMISSIONS).join('/')}（依据 shared/constants.ts）`);
   if (all.length) {

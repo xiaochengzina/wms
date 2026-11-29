@@ -1,0 +1,88 @@
+/**
+ * 其它界面自检引用过哪些控件名 —— 给走查台账补一句口径用。
+ *
+ * 为什么需要它：台账只记"走查自己点过的东西"，`ui-check` / `mobile-check` / 标签那几支
+ * 各记各的账。于是"未覆盖 253 条"这句话很容易被读成"有 253 个东西没人测"，
+ * 而实际有一批（导出 Excel、保存设置、筛选重置……）是别的自检每天在点的。
+ * **这不是把两个数相加成一个绿灯** —— 它只回答"这个控件有没有被任何一支界面自检引用过"，
+ * 引用不等于点成功，所以措辞一律写"引用过"。
+ *
+ * 出处不手写文件名单：扫 `scripts/*.mjs` 里**会启动浏览器的那些**（按 `launchBrowser(` 现查）。
+ * 手写名单的话，新增一支自检会静默漏在统计外 —— 正是这套代码最忌的第二处真相。
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+
+const HERE = path.dirname(new URL(import.meta.url).pathname).replace(/^\/([A-Za-z]:)/, '$1');
+/** Windows 下 `fileURLToPath` 之外还得自己补这一步：`new URL().pathname` 会给出 `/D:/…` */
+const asPath = (u) => path.resolve(decodeURIComponent(String(u).replace(/^file:\/\//, '').replace(/^\/([A-Za-z]:)/, '$1')));
+const SCRIPTS = path.resolve(HERE, '..');
+
+/** 剥掉整行注释：注释里写的 `getByText('刷新')` 不是引用 */
+function codeOnly(src) {
+  return src
+    .split('\n')
+    .map((l) => (/^\s*(\/\/|\*|\/\*)/.test(l) ? '' : l))
+    .join('\n');
+}
+
+/** `/登\s*录/` 这种正则里的 `\s*` 是 antd 两字按钮的空格，比较时要抹掉 */
+function norm(s) {
+  return String(s)
+    .replace(/\\s\*/g, '')
+    .replace(/\\s\+/g, ' ')
+    .replace(/\\[.*+?^${}()|[\]\\]/g, '')
+    .replace(/\s+/g, '')
+    .trim();
+}
+
+const REF_RE = /getByRole|getByText|getByPlaceholder|getByLabel|hasText|name:|title:/;
+const LIT_RE = /'([^'\n]{2,})'|\/([^/\n]{2,})\/[gimsuy]*/g;
+
+/**
+ * @param {string} self 本次走查自己的文件（`walkthrough.mjs` 的绝对路径），它不算"别处"
+ * @returns {{ names: Set<string>, files: string[] }}
+ */
+export function namesReferencedElsewhere(self) {
+  const names = new Set();
+  const files = [];
+  for (const e of fs.readdirSync(SCRIPTS)) {
+    if (!e.endsWith('.mjs')) continue;
+    const p = path.join(SCRIPTS, e);
+    if (asPath(self) === path.resolve(p)) continue;
+    const src = codeOnly(fs.readFileSync(p, 'utf8'));
+    if (!/launchBrowser\(/.test(src)) continue;
+    files.push(e);
+    for (const line of src.split('\n')) {
+      if (!REF_RE.test(line)) continue;
+      let m;
+      LIT_RE.lastIndex = 0;
+      while ((m = LIT_RE.exec(line))) {
+        const v = norm(m[1] ?? m[2] ?? '');
+        // 只要像"给人看的控件名"的那一段：含中日韩文字，或长度够长的英文标签
+        if (v.length >= 2 && /[㐀-鿿]/.test(v)) names.add(v);
+      }
+    }
+  }
+  return { names, files };
+}
+
+/**
+ * 台账里的一个控件标签，是否被别处引用过。
+ *
+ * 规则刻意保守：**完全相等**，或者"较长的一侧被另一侧整段包含"。
+ * 双向裸包含会误报 —— 例如大屏格子 `可点格子|库位 A-01-01 A区 1号架 1层，4 台`
+ * 会被别处那句 `getByText('库位')` 命中（两字的泛称），于是"没点过的东西"被算成"测过了"。
+ * 这种方向的错比漏报危险得多，所以短名字只认全等。
+ */
+export function referencedElsewhere(label, names) {
+  const l = norm(label).replace(/…/g, '');
+  if (l.length < 2) return false;
+  for (const n of names) {
+    if (n.length < 2) continue;
+    if (n === l) return true;
+    if (n.length >= 3 && l.includes(n)) return true;
+    if (l.length >= 4 && n.includes(l)) return true;
+  }
+  return false;
+}

@@ -734,3 +734,20 @@ test('走查工装能真读到导航表（ADMIN 看到全部页，只读角色�
   assert.equal(pagesForRole('ADMIN').length, nav.length, 'ADMIN 应当看到全部页面');
   assert.ok(pagesForRole('VIEWER').length < nav.length, '只读角色不该看到全部页面');
 });
+
+test('交叉引用提取：只认静态标识，两字泛称不许把整片格子算成"测过了"', async () => {
+  // 这条判据回答的是"未覆盖 N 个里有多少别处点在测"，**方向性错误很要命**：
+  // 误报"测过了"会直接缩小欠账清单，而漏报只是多提醒一句。所以判据刻意保守（全等或长段包含）。
+  const { namesReferencedElsewhere, referencedElsewhere } = await import('./lib/other-checks.mjs');
+  const { names, files } = namesReferencedElsewhere(new URL('./walkthrough.mjs', import.meta.url).pathname);
+  assert.ok(files.includes('ui-check.mjs'), 'ui-check 会启动浏览器，必须算进"别处"');
+  assert.ok(!files.includes('walkthrough.mjs'), '走查自己不能算别处');
+  assert.ok(names.size >= 40, `只提取到 ${names.size} 个名字（少于 40）—— 提取写法该修了`);
+  assert.ok(names.has('刷新'), `ui-check 里明明点了「刷新」，名字库里却没有：${[...names].slice(0, 5)}`);
+  assert.ok(referencedElsewhere('导出 Excel', names), '「导出 Excel」应算被别处引用');
+  assert.ok(
+    !referencedElsewhere('库位 A-01-02 A区 1号架 2层，2 台', new Set(['库位'])),
+    '两字泛称不能把某一块具体的格子算成"测过了"（方向性错误）',
+  );
+  assert.ok(referencedElsewhere('刷新', new Set(['刷新'])), '完全相等必须算');
+});
