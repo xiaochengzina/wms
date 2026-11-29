@@ -5,6 +5,7 @@ import nodeCrypto from 'node:crypto';
 import { isIP } from 'node:net';
 import selfsigned from 'selfsigned';
 import { DATA_DIR } from '../env.ts';
+import { lanAddresses } from '../lan-url.ts';
 
 /**
  * 自签名证书。
@@ -20,15 +21,8 @@ const CERT_DIR = path.join(DATA_DIR, 'certs');
 const KEY_FILE = path.join(CERT_DIR, 'key.pem');
 const CERT_FILE = path.join(CERT_DIR, 'cert.pem');
 
-function lanAddresses(): string[] {
-  const out: string[] = [];
-  for (const list of Object.values(os.networkInterfaces())) {
-    for (const net of list ?? []) {
-      if (net.family === 'IPv4' && !net.internal) out.push(net.address);
-    }
-  }
-  return out;
-}
+// lanAddresses 与启动横幅/`/api/health` 共用一份（lan-url.ts）：证书 SAN 里签的 IP
+// 和报给使用者的地址必须是同一个来源，两处各写一遍迟早分叉。
 
 export interface CertBundle {
   key: string;

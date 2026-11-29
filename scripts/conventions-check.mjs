@@ -256,13 +256,17 @@ const SIZE_SOFT = 400;
 // 2026-11-29 第五刀：Users.tsx 500 → 330，同一形状（状态层 pages/users/useUsersState.tsx 190 行，
 // 角色三张表 + 类型 pages/users/types.ts 54 行）。这一页是"编辑甲再编辑乙会把甲的角色写给乙"
 // 那个真缺陷的现场，动它之前 `users-crud` 那条界面自检已在守，切完照跑。
+// 2026-11-29 第六刀，服务端：index.ts 463 → 241，按**依赖不同**切三片
+// （request-handlers.ts 请求体解析与错误映射 80 / startup.ts 启动自检与横幅 122 / lan-url.ts 局域网地址 79）。
+// /api/health 与 /api/system/shutdown 两个顶层端点的注册、以及被三处动态 import 的 shutdown() 都留在
+// index.ts —— docs-drift 只认这一层，挪走就等于把端点从文档门禁里摘掉。
+// 顺带堵掉一处双真相：services/https.ts 里原本有一份逐字相同的 lanAddresses()，现在两边引同一份。
 const SIZE_BASELINE = {
   'web/src/pages/Screen.tsx': 683,
   'web/src/pages/Settings.tsx': 632,
   'web/src/pages/Stocktake.tsx': 775,
   'web/src/pages/Loans.tsx': 692,
   'web/src/pages/Outbound.tsx': 592,
-  'src/server/index.ts': 463,
 };
 {
   const hits = [];

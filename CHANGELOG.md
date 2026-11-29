@@ -252,6 +252,34 @@ import 清单和那一段 return 的名字映射。**换到的不是行数，是
 实测：typecheck 0、`test:conventions` 0（棘轮名单 6 个）、`test:ui` 0（`users-crud` 七段全过，
 含"停用后新密码登得进、旧密码登不进"那条真登录）、`test:mobile` 0。
 
+### 第 10 条第六刀：`src/server/index.ts` 463 → 241（服务端那一侧的轴是"依赖不同"）
+
+装配层原来一个文件管五件事：建实例、解析请求体、映射错误、注册路由、起监听 + 自检 + 横幅。切成三片：
+
+- `src/server/request-handlers.ts`（80 行）：两个 `addContentTypeParser` + `setErrorHandler`
+  （非法 JSON 报 400、体超限 413、P2002/P2025/P2003/P2014 的中文映射）。只依赖 `lib/http.ts` 与错误码。
+- `src/server/startup.ts`（122 行）：`selfCheck()`（库可写 / 结构漂移 / 磁盘余量）与 `startupBanner()`。
+  只在"进程刚起来"那一刻跑，与 HTTP 请求处理没有交集。
+- `src/server/lan-url.ts`（79 行）：`lanAddresses` / `bestLanUrl` / `bestLanHttpsUrl`。
+
+**留在 `index.ts` 的是不能动的两样**：`/api/health` 与 `/api/system/shutdown` 的注册
+（`docs-drift-check.mjs` 只静态扫 `index.ts` 这一层 + `src/server/routes/**`，挪走就等于把这两个端点
+从文档门禁里摘掉），以及 `shutdown()` 本体（`routes/system/upgrade.ts`、`services/relaunch.ts`、
+`services/restore.ts` 三处是 `await import('../index.ts')` 动态取它的，搬走就是三处调用点跟着改）。
+
+**顺带堵掉一处双真相**：`services/https.ts` 里原本有一份**逐字相同**的 `lanAddresses()`。
+证书 SAN 里签的 IP 和横幅 / `/api/health` 报给使用者的 IP 各算各的 —— 两处一致时没人察觉，
+哪天只改一处，症状是"照着界面给的地址打开，手机说证书不受信任"。现在两边引同一份。
+
+横幅与 `shutdown` 的输出文本一字未动：`scripts/lib/instance.mjs` 从 stdout 里读监听地址，托盘也认这几行。
+
+成本照实记：463 → 241 + 80 + 122 + 79 = **522 行**。`src/server/index.ts` 退出名单，**棘轮 6 → 5**。
+（这一节初稿写的是"棘轮 6 → 4、`Settings.tsx` 398 行也一起删登记"——**那个 398 是我凭空说的**，
+门禁从没打印过它；实际 `Settings.tsx` 是 632 行，删掉登记后 `test:conventions` 当场判红。
+记在这里是因为这正是本仓库反复踩的那一类错：**引用一个数字之前先量一遍**，
+而这次是门禁替我量的，不是我量的。）
+
+
 ---
 
 ## 未发布 —— Windows 安装程序 Setup.exe（2026-11-28，接在自启那一笔之后）
