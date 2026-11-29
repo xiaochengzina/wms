@@ -55,15 +55,22 @@ export function pagesForRole(role) {
 /**
  * 页面上"能操作的东西"清单。
  *
+ * `within` 给定时只扫那几层（弹窗 / 下拉）—— 台账按「页面 × 控件」记，
+ * 全站共用的弹窗（顶栏账号菜单点开的改密 / 退出确认框）必须只登记自己那一层，
+ * 否则"当时停在哪个页面"的整页控件都会被记到 `@header` 名下：
+ * 实测这样跑一次 `@header` 从 3 涨到 31，全是 /screen 的格子。
+ *
  * 排除侧栏菜单（那是导航，不是页面控件）与顶栏（全站共用，单独走一遍）；
  * 只数**当前可见**的（隐藏的弹窗/抽屉里那些点不到，算进去会让台账永远补不完）。
  *
- * 键用 `kind|文本|同文本序号`：文本比 CSS 类名稳定（v6 把 `.ant-select-selector` 改成
+ * 键用 `kind|文本`：文本比 CSS 类名稳定（v6 把 `.ant-select-selector` 改成
  * `.ant-select-content` 那次，散在各处的选择器一夜之间全成 null）。
  */
-export async function inventory(page) {
-  const raw = await page.evaluate(() => {
-    const SEL = 'button, a, input, textarea, select, .ant-select, .ant-tabs-tab, .ant-switch, .ant-radio-button-wrapper, [role="button"]';
+export async function inventory(page, within) {
+  const raw = await page.evaluate((scopeSel) => {
+    const SEL = 'button, a, input, textarea, select, .ant-select, .ant-tabs-tab, .ant-switch, .ant-radio-button-wrapper, .ant-dropdown-menu-item, [role="button"]';
+    const roots = scopeSel ? [...document.querySelectorAll(scopeSel)] : [document];
+    const nodes = roots.flatMap((r) => [...r.querySelectorAll(SEL)]);
     const skip = (el) =>
       el.closest('.ant-menu') ||
       el.closest('.ant-layout-header') ||
@@ -80,7 +87,7 @@ export async function inventory(page) {
       el.getAttribute('type') === 'file';
     const out = [];
     const seen = new Map();
-    for (const el of document.querySelectorAll(SEL)) {
+    for (const el of nodes) {
       if (skip(el)) continue;
       const r = el.getBoundingClientRect();
       if (r.width < 4 || r.height < 4) continue;
@@ -100,6 +107,9 @@ export async function inventory(page) {
       else if (el.classList.contains('ant-tabs-tab')) kind = '标签页';
       else if (el.classList.contains('ant-switch')) kind = '开关';
       else if (el.classList.contains('ant-radio-button-wrapper')) kind = '分段';
+      // 下拉里的菜单项（顶栏「修改密码 / 退出登录」住在这里）：li[role=menuitem] 既不是
+      // button 也不是 a，不加这一条的话"点开了菜单"这件事在台账里完全不留痕迹
+      else if (el.classList.contains('ant-dropdown-menu-item')) kind = '菜单项';
       // 用 role="button" 标出来的可点卡片（大屏的库位格就是这种）落到了标签名 `div` 上，
       // 台账里写 `div|库位 A-01-01…` 读不出它是什么，统一叫"可点格子"
       else if (el.getAttribute('role') === 'button') kind = '可点格子';
@@ -112,7 +122,7 @@ export async function inventory(page) {
       out.push({ kind, label, nth: n, key: `${kind}|${label}` });
     }
     return out;
-  });
+  }, within ?? null);
   return raw;
 }
 
@@ -198,7 +208,11 @@ export async function startWalk({ name = 'walk' } = {}) {
  */
 export async function runDialogs({ page, baseUrl, ledger, role, dialogs, forbidden = [], fail, info }) {
   for (const d of dialogs) {
-    const label = d.opener ?? d.openerCell ?? d.tab;
+    const label = d.opener ?? d.openerCell ?? d.aria ?? d.tab;
+    // 台账按「页面 × 控件」记，所以全站共用的那几只（顶栏账号菜单、它点开的改密 / 退出确认框）
+    // 要记到 `@header` 名下，而不是"当时恰好停在哪个页面"—— 否则同一个按钮会在
+    // `/screen` 下算"已覆盖"、在 `@header` 下算"从没碰过"，两个数都在骗人。
+    const scope = d.scope ?? d.page;
     if (forbidden.some((f) => label.includes(f))) {
       fail(`${d.page} 的弹窗入口「${label}」在禁点名单里，却不该出现在枚举表`);
       continue;
@@ -207,8 +221,35 @@ export async function runDialogs({ page, baseUrl, ledger, role, dialogs, forbidd
     await page.waitForTimeout(900);
 
     let target;
-    if (d.tab) target = page.locator('.ant-tabs-tab', { hasText: d.opener }).first();
-    else if (d.row) {
+    // 顶栏那些藏在「账号菜单」下拉里的入口（修改密码 / 退出登录）：先把菜单点开。
+    // 点开之后再扫一次台账 —— 菜单项在收起状态是不在 DOM 里的，直达那一轮根本记不到它们。
+    if (d.menu) {
+      const trigger = page.locator(`[aria-label="${d.menu}"]`).first();
+      if ((await trigger.count()) === 0) {
+        fail(`${d.page} 上找不到下拉触发体「${d.menu}」，菜单项无从点开`);
+        continue;
+      }
+      await trigger.click({ timeout: 15_000 });
+      await page.waitForTimeout(600);
+      // 菜单项在收起状态根本不在 DOM 里，直达那一轮记不到它们：
+      // 点开的这一瞬间单独扫**下拉那一层**（不能扫整页，见 inventory 的 within 注释），
+      // 并把触发体本身记成"已操作"—— 这一下点击是真实发生过的
+      ledger.observe(scope, role, await inventory(page, '.ant-dropdown'));
+      // 顶栏那只在 `inventory` 里是被刻意排除的（整站共用，由 walkthrough 的顶栏扫描单独记账），
+      // 所以这里按**同一套键规则**复现它，而不是把整层顶栏再扫一遍
+      const trigItem = { kind: '按钮', label: d.menu.slice(0, 26), key: `按钮|${d.menu.slice(0, 26)}` };
+      ledger.observe('@header', role, [trigItem]);
+      if (!ledger.touch('@header', trigItem.key)) fail(`点开了下拉「${d.menu}」却记不进 @header 台账（键 ${trigItem.key}）`);
+      target = page.locator('.ant-dropdown-menu-item', { hasText: d.opener }).first();
+    } else if (d.aria) {
+      // 纯图标按钮（顶栏「补打标签」那种）可见文本是空的，只能按 aria-label 认
+      target = page.locator(`button[aria-label="${d.aria}"]`).first();
+    } else if (d.tab) target = page.locator('.ant-tabs-tab', { hasText: d.opener }).first();
+    else if (d.row === 'link') {
+      // 行内操作是 Typography.Link 时渲染成**没有 href 的 `<a>`**，getByRole('button') 数到 0；
+      // ui-check 在盘点列表的「作废」上踩过同一件事（见那里的注释），这里按元素名找
+      target = page.locator('tbody a', { hasText: d.opener }).first();
+    } else if (d.row) {
       // 行内操作列用 role=button 找（`ui-check` 里跑通的就是这个写法）。
       // 别改成"先定位 tbody tr 再找按钮"：antd 的 tbody 第一行可能是量宽行 / 空态占位行，
       // 那样 count() 永远是 0，症状长得像"这一页没有数据"。
@@ -225,7 +266,7 @@ export async function runDialogs({ page, baseUrl, ledger, role, dialogs, forbidd
     // 点之前先登记入口本身（页面级按钮在直达那一轮已经登记，行内 / 标签页的可能是新键）
     const before = await inventory(page);
     const openerItem = before.find((i) => (i.label ?? '').replace(/\s+/g, '').includes(String(label).replace(/\s+/g, '')));
-    if (openerItem) ledger.observe(d.page, role, [openerItem]);
+    if (openerItem) ledger.observe(scope, role, [openerItem]);
 
     await target.click({ timeout: 15_000 });
     await page.waitForTimeout(900);
@@ -243,15 +284,20 @@ export async function runDialogs({ page, baseUrl, ledger, role, dialogs, forbidd
       }
     }
 
-    // 弹窗开着的时候扫一遍控件：这些键在"直达页面"那一轮是扫不到的（那时窗还没开）
-    const withDialog = await inventory(page);
-    ledger.observe(d.page, role, withDialog);
-    if (openerItem) ledger.touch(d.page, openerItem.key);
+    // 弹窗开着的时候扫一遍控件：这些键在"直达页面"那一轮是扫不到的（那时窗还没开）。
+    // 台账记到别的页面名下时（`scope`，例如全站外壳的改密弹窗）只扫浮层那一层 ——
+    // 扫整页会把"恰好停在哪个页面"的控件一并算进去，@header 会凭空多出二十几个键
+    const withDialog = await inventory(page, scope === d.page ? undefined : '.ant-modal-wrap, .ant-drawer-open');
+    ledger.observe(scope, role, withDialog);
+    if (openerItem) ledger.touch(scope, openerItem.key);
 
     // 关掉：优先点取消，没有取消就 Esc；确认框的取消叫「取消」，弹窗的关闭按钮是 X
     const cancel = page.locator('.ant-modal-wrap button, .ant-drawer-open button').filter({ hasText: /取\s*消|关\s*闭/ }).last();
     if ((await cancel.count()) > 0) await cancel.click({ timeout: 8000 }).catch(() => undefined);
     else await page.keyboard.press('Escape').catch(() => undefined);
+    // 下拉点开的那一层不会随弹窗一起收（antd 的 dropdown 挂在 body 上），
+    // 留着它，下一次点页面控件会被遮罩吃掉
+    if (d.menu) await page.keyboard.press('Escape').catch(() => undefined);
     await page.waitForTimeout(700);
     if (!d.tab) {
       const still = await page.locator('.ant-modal-wrap:visible, .ant-drawer-open').count();

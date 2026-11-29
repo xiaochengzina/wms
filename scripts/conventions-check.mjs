@@ -627,6 +627,105 @@ const SIZE_BASELINE = {
   } else notes.push('✓ 没有"同层 in + not"的查询（P2029 那个 1000 条硬线不会被写出来）');
 }
 
+// ---------------------------------------------------------------- 16) 每个弹窗都得登记谁在守它
+// `walk-dialogs.mjs` 那张枚举表是手写的，于是有一个必然的漏洞：**新增一个弹窗、忘了登记，
+// 什么都不会红** —— 台账只是少几个控件，而少掉的正好是"没人碰过的那间房"。
+// 2026-11-29 第一次把这张表和源码对账就抓到三个真窟窿：顶栏「修改密码」和「退出登录」
+// 从来没被任何自检点开过（全仓 grep 这两个词只命中界面自己的文案），
+// 入库页草稿那一列的「作废」只断言了按钮存在、没断言点下去是什么，
+// 而单据中心的补打标签弹窗在入口搬家之后就成了没人管的孤儿。
+// 判据要能自己证明自己没失效，所以除了逐文件对账，还钉两条非空断言：
+// 扫到的弹窗总数少于 30 就红（正则被改坏时会静悄悄扫出 0 个，然后一路放行）。
+{
+  const { DIALOGS, WALK_ASK, POPUP_COVER } = await import('./walk-dialogs.mjs');
+  const POPUP_RE = /<Modal\b|<Drawer\b|<Popconfirm\b|modal\.confirm\(|Modal\.confirm\(|modal\.warning\(|Modal\.warning\(/g;
+  const found = new Map();
+  walk(path.join('web', 'src'), (p) => {
+    if (!/\.tsx?$/.test(p)) return;
+    const rel = path.relative(ROOT, p).replace(/\\/g, '/');
+    const src = codeOnly(fs.readFileSync(p, 'utf8'));
+    const hits = src.match(POPUP_RE);
+    if (hits?.length) found.set(rel, hits.length);
+  });
+
+  const UI_STEPS = fs.readFileSync(path.join(ROOT, 'scripts', 'ui-check.mjs'), 'utf8');
+  const MOBILE_STEPS = fs.readFileSync(path.join(ROOT, 'scripts', 'mobile-check.mjs'), 'utf8');
+  const total = [...found.values()].reduce((a, b) => a + b, 0);
+  // 非空断言：扫描本身没干活就等于这条规则不存在
+  if (total < 30) {
+    fails.push({
+      label: '弹窗登记对账没扫到足够的弹窗（判据本身失效）',
+      hits: [`扫到 ${total} 处，少于 30`],
+      hint: '要么是正则被改坏了，要么是 web/src 真的空了 —— 两种都不能让这条门禁继续打印 ✓。',
+    });
+  }
+
+  /** by 里的说法必须查得到实物，写不出引用就只能写 gap */
+  function tokenBad(tok) {
+    if (/^DIALOGS:/.test(tok)) {
+      const [, page, ...rest] = tok.split(':');
+      const opener = rest.join(':');
+      const hit = DIALOGS.find((d) => d.page === page
+        && [d.opener, d.openerCell, d.aria, d.tab].filter(Boolean).some((x) => String(x).replace(/\s+/g, '') === opener.replace(/\s+/g, '')));
+      return hit ? null : `DIALOGS 表里没有 ${page} 的入口「${opener}」`;
+    }
+    const ui = /^UI:([a-z0-9-]+)$/.exec(tok);
+    if (ui) return UI_STEPS.includes(`step('${ui[1]}'`) ? null : `ui-check.mjs 里没有名为 ${ui[1]} 的步骤`;
+    const mo = /^MOBILE:([a-z0-9-]+)$/.exec(tok);
+    if (mo) return MOBILE_STEPS.includes(`step('${mo[1]}'`) ? null : `mobile-check.mjs 里没有名为 ${mo[1]} 的步骤`;
+    const ck = /^CHECK:([\w.-]+):(.+)$/.exec(tok);
+    if (ck) {
+      const file = path.join(ROOT, 'scripts', ck[1]);
+      if (!fs.existsSync(file)) return `scripts/${ck[1]} 不存在`;
+      return fs.readFileSync(file, 'utf8').includes(ck[2]) ? null : `scripts/${ck[1]} 里找不到「${ck[2]}」这个控件名`;
+    }
+    const fb = /^FORBID:(.+)$/.exec(tok);
+    if (fb) return WALK_ASK.includes(fb[1]) ? null : `「${fb[1]}」不在 WALK_ASK 禁点名单里（那它就该被走查点开并登记）`;
+    return `无法识别的引用写法「${tok}」（可用前缀：DIALOGS: / UI: / MOBILE: / CHECK: / FORBID:）`;
+  }
+
+  const bad = [];
+  const gaps = [];
+  for (const e of POPUP_COVER) {
+    const n = found.get(e.src);
+    if (n === undefined) {
+      bad.push(`${e.src}：登记了 ${e.n} 个弹窗，但源码里一处都没扫到（弹窗被删了？表要一起删）`);
+      continue;
+    }
+    if (n !== e.n) bad.push(`${e.src}：源码里有 ${n} 处弹窗，登记表写的是 ${e.n}`);
+    if (!Array.isArray(e.what) || e.what.length !== e.n) {
+      bad.push(`${e.src}:what 有 ${(e.what ?? []).length} 条，和 n=${e.n} 对不上（每个弹窗都得单独说清是什么）`);
+    }
+    for (const tok of e.by ?? []) {
+      const why = tokenBad(tok);
+      if (why) bad.push(`${e.src}：by 里的「${tok}」查不到实物 —— ${why}`);
+    }
+    if (e.gap) {
+      if (String(e.gap).length < 10) bad.push(`${e.src}：gap 只写了「${e.gap}」，说不清为什么没人守`);
+      gaps.push(`${e.src} —— ${e.gap}`);
+    }
+  }
+  for (const [rel, n] of found) {
+    if (!POPUP_COVER.some((e) => e.src === rel)) bad.push(`${rel}：源码里有 ${n} 处弹窗，登记表里完全没有这一项（新增的弹窗没人守，也没人说明为什么不守）`);
+  }
+
+  if (bad.length) {
+    fails.push({
+      label: '有弹窗没登记谁在守它（walk-dialogs 的 POPUP_COVER 与源码不一致）',
+      hits: bad,
+      hint:
+        '在 scripts/walk-dialogs.mjs 的 POPUP_COVER 里补一条：src / n / what（每个弹窗是什么）/ by（谁在守）。'
+        + ' by 的写法必须是查得到实物的引用：DIALOGS:<页面>:<入口> · UI:<步名> · MOBILE:<步名> · '
+        + 'CHECK:<脚本名>:<控件名> · FORBID:<禁点标签>。确实没人守就写 gap，并写清为什么不守（gap 每次跑都会打印出来）。',
+    });
+  } else {
+    notes.push(
+      `✓ 弹窗登记齐全（${total} 处 / ${found.size} 个文件，${gaps.length} 处写明由谁守或为何不守）`
+      + (gaps.length ? `\n      未点开的弹窗：\n        - ${gaps.join('\n        - ')}` : ''),
+    );
+  }
+}
+
 for (const n of notes) console.log('  ' + n);
 if (fails.length) {
   console.log(`\n✗ 工程约定自检：${fails.length} 条规则不通过`);

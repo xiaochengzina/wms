@@ -760,8 +760,10 @@ if (!READONLY) await step('inbound-drafts', async () => {
   const bad = [];
   try {
     // 草稿卡挂在 (isError || rows.length>0) 上，卡还没出现时里面那个刷新按钮点不到 ——
-    // 用重新进页面触发首屏取数，顺带也验了"刷新不是唯一入口"
-    await page.reload({ waitUntil: 'networkidle' });
+    // 用重新进页面触发首屏取数，顺带也验了"刷新不是唯一入口"。
+    // 写成 goto 而不是 reload：reload 依赖"上一步恰好停在入库页"，那样 UI_ONLY=inbound-drafts
+    // 单跑会卡在入库页以外的地方（本轮就是这么撞上的），单步可跑才是可调试的自检
+    await page.goto(`${BASE}/inbound`, { waitUntil: 'networkidle' });
     await page.getByText('粘贴 Excel 里的一整行').first().waitFor({ timeout: WAIT });
     await until(async () => !!(await DRAFT_CARD()), 12000);
     const dom = await DRAFT_CARD();
@@ -781,6 +783,30 @@ if (!READONLY) await step('inbound-drafts', async () => {
     }
     const truth = await apiGet('/inbound?status=DRAFT&page=1&pageSize=20');
     if (dom.head !== String(truth.total)) bad.push(`卡头「共 N 张草稿」界面 ${dom.head} / 接口 ${truth.total}`);
+
+    // 「作废」这一列以前只断言了"按钮在"，从没断言"点下去是什么"（2026-11-29 弹窗对账抓到的）。
+    // 这里点开确认框 → 看清文案与单号 → 点**取消** → 按接口回读必须还是 DRAFT。
+    // 守的是两件不同的事：确认框得讲清"不能恢复"（这是红冲，不可逆），
+    // 以及点的那一行的单号要和确认框里的对得上（同页有多张草稿时，串行=把别人的单子作废掉）。
+    const draftRow = page
+      .locator('.ant-card')
+      .filter({ hasText: '待确认入库单' })
+      .locator('tbody tr.ant-table-row')
+      .filter({ hasText: draft.orderNo })
+      .first();
+    await draftRow.locator('a', { hasText: '作废' }).first().click({ timeout: WAIT });
+    const ask = page.locator('.ant-modal-confirm').last();
+    await ask.waitFor({ timeout: WAIT }).catch(() => bad.push('点「作废」之后没有弹出确认框'));
+    const askText = (await ask.innerText().catch(() => '')).replace(/\s+/g, ' ');
+    if (!askText.includes('作废后不能恢复')) bad.push(`作废确认框没讲清后果（红冲不可逆）：${askText.slice(0, 80)}`);
+    if (!askText.includes(draft.orderNo)) bad.push(`作废确认框里没有本单单号，说明点的不是这一行：${askText.slice(0, 80)}`);
+    await ask
+      .getByRole('button', { name: /再\s*想\s*想/ })
+      .click({ timeout: WAIT })
+      .catch((e) => bad.push(`「再想想」点不动：${String(e.message).split('\n')[0]}`));
+    await page.waitForTimeout(700);
+    const kept = await apiGet(`/inbound/${draft.id}`);
+    if (kept?.status !== 'DRAFT') bad.push(`取消之后单据状态变成了 ${kept?.status} —— 确认框点取消不该动库存`);
 
     // 取数失败必须说"没取到 + 重试"，不能退化成"没有待确认的草稿入库单"
     plannedFail = /\/api\/inbound\?status=DRAFT/;
