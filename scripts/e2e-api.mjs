@@ -1114,6 +1114,82 @@ async function main() {
   check('备注留空 → 沿用当初的备注（单据上也带出来，不再只留在机器档案）', cfDetail?.remark === '客户预留', JSON.stringify(cfDetail?.remark));
   check('价格留空 → 沿用当初的入库成本', cfDetail?.lines?.[0]?.unitCostCents === 399900, JSON.stringify(cfDetail?.lines?.[0]?.unitCostCents));
 
+  // ---------------------------------------------------------------- 退货入库不给库位：沿用原库位
+  // 以前留空就是"未归位"：机器实际还在原来那一格，账上却查不到，
+  // 热力图少一台、库位查询里它排到最后，第二天还得人再去移一次。
+  {
+    const RL_SN = `E2ERTL${Date.now().toString(36).toUpperCase().slice(-6)}`;
+    const rlIn = await call('/inbound/quick', 'POST', {
+      raw: `2026-11-25\tThinkPad X1 Carbon Gen 12\ti7-1365U\t核显\t16+512\t3999\t${RL_SN}\t退货库位用例\t\t\t\t`,
+      warehouseId,
+      locationId,
+    });
+    check('建"退回来要沿用库位"的机器', rlIn.status === 200, JSON.stringify(rlIn.data?.message ?? rlIn.status));
+    await call('/outbound', 'POST', {
+      type: 'SALE',
+      warehouseId,
+      partnerId: customerId,
+      confirm: true,
+      lines: [{ productId: rlIn.data?.product?.id, qty: 1, unitPriceCents: 1, snList: [RL_SN] }],
+    });
+    const rlBack = await call('/inbound/return', 'POST', { sn: RL_SN, warehouseId });
+    check('退货入库不填库位也能成', rlBack.status === 200, JSON.stringify(rlBack.data?.message ?? rlBack.status));
+    const rlRow = (await call(`/stock/serials?sn=${RL_SN}`)).data?.items?.[0];
+    // /stock/serials 的 location 只回 code/name（id 在深层 select 里没有），所以按编码比
+    const locWanted = ((await call(`/warehouses/${warehouseId}/locations`)).data ?? []).find((l) => l.id === locationId);
+    check(
+      '没选库位 → 放回它出库时那一格（不再变成"未归位"）',
+      !!locWanted && rlRow?.location?.code === locWanted.code,
+      JSON.stringify({ got: rlRow?.location?.code ?? null, want: locWanted?.code, status: rlRow?.status }),
+    );
+    check('退货接口把落定的库位回带给界面', rlBack.data?.location?.code && rlBack.data.location.code === rlRow?.location?.code, JSON.stringify(rlBack.data?.location));
+
+    // 原来那一格满了 → 必须明确要人指定，不能悄悄塞进别的格子
+    const fullCode = `Z${Date.now().toString(36).slice(-4).toUpperCase()}`;
+    const fullLoc = await call(`/warehouses/${warehouseId}/locations`, 'POST', { code: fullCode, name: '退货满位用例', capacity: 1 });
+    const fullLocId = fullLoc.data?.id ?? fullLoc.data?.location?.id;
+    if (!fullLocId) {
+      check('原库位满了要人指定（不静默换格）', false, `满位库位没建出来：${JSON.stringify(fullLoc.data?.message ?? fullLoc.status)}`);
+    } else {
+      const A_SN = `E2EFLA${Date.now().toString(36).toUpperCase().slice(-6)}`;
+      const B_SN = `E2EFLB${Date.now().toString(36).toUpperCase().slice(-6)}`;
+      const aIn = await call('/inbound/quick', 'POST', {
+        raw: `2026-11-25\tThinkPad X1 Carbon Gen 12\ti7-1365U\t核显\t16+512\t3999\t${A_SN}\t满位A\t\t\t\t`,
+        warehouseId,
+        locationId: fullLocId,
+      });
+      await call('/outbound', 'POST', {
+        type: 'SALE',
+        warehouseId,
+        partnerId: customerId,
+        confirm: true,
+        lines: [{ productId: aIn.data?.product?.id, qty: 1, unitPriceCents: 1, snList: [A_SN] }],
+      });
+      // 把那一格占满（限容 1 台）
+      await call('/inbound/quick', 'POST', {
+        raw: `2026-11-25\tThinkPad X1 Carbon Gen 12\ti7-1365U\t核显\t16+512\t3999\t${B_SN}\t满位B\t\t\t\t`,
+        warehouseId,
+        locationId: fullLocId,
+      });
+      const crowded = await call('/inbound/return', 'POST', { sn: A_SN, warehouseId });
+      check(
+        '原库位满了 → 明确要人指定库位（不静默换格、不放行成未归位）',
+        crowded.status === 400 &&
+          String(crowded.data?.message ?? '').includes('已经放满') &&
+          String(crowded.data?.message ?? '').includes('指定一个库位'),
+        JSON.stringify({ status: crowded.status, message: crowded.data?.message }),
+      );
+      const stillOut = (await call(`/stock/serials?sn=${A_SN}`)).data?.items?.[0];
+      check('被拦下来的那次退货没有改动机器状态', stillOut?.status === 'SOLD', String(stillOut?.status));
+      // 指定一个空位就能正常退回来
+      const okBack = await call('/inbound/return', 'POST', { sn: A_SN, warehouseId, locationId });
+      check('满了之后指定另一个库位就能退回来', okBack.status === 200, JSON.stringify(okBack.data?.message ?? okBack.status));
+      // 收掉这张限容 1 的库位（B 机器还占着它，先把它挪走再删）
+      await call('/stock/move-location', 'POST', { serialIds: [(await call(`/stock/serials?sn=${B_SN}`)).data?.items?.[0]?.id], locationId });
+      await call(`/warehouses/${warehouseId}/locations/${fullLocId}`, 'DELETE');
+    }
+  }
+
   // ---------------------------------------------------------------- 单据中心：一台机器的完整履历
   // 这个接口原来没有任何页面在用，所以也从来没有回归 —— 现在「单据中心」靠它，
   // 三块内容（流水、库位移动、当前在谁手上）少一块这一页就是残的。
@@ -2082,6 +2158,53 @@ async function main() {
     JSON.stringify({ ledgerTimes, bookedAt: pastOrder?.bookedAt, rows: pastLedger.data?.total }),
   );
 
+  // ---- 出入库记录的默认顺序 = 这笔业务什么时候做的（刚做的在最上面）
+  // 以前按单据上的业务日期排：今天补录一张三个月前的单，它会掉到几百页之后，
+  // 而这一页恰恰是"我刚才那笔做了没有"的核对入口。业务日期仍然是第一列，只是不再当排序键。
+  {
+    const firstPage = (await call('/history?page=1&pageSize=30')).data?.items ?? [];
+    check(
+      '刚补录确认的那张单在第一页（排序键不是单据上的业务日期）',
+      !!pastOrder?.orderNo && firstPage.some((x) => x.orderNo === pastOrder.orderNo),
+      JSON.stringify({ want: pastOrder?.orderNo, bizDate: pastOrder?.bizDate, head: firstPage.slice(0, 3).map((x) => x.orderNo) }),
+    );
+    const opTimes = firstPage.map((x) => new Date(x.confirmedAt ?? x.createdAt).getTime());
+    check(
+      '第一页确实按操作时间从最近到最远',
+      opTimes.length > 5 && opTimes.every((t, i) => i === 0 || opTimes[i - 1] >= t),
+      JSON.stringify(opTimes.slice(0, 5)),
+    );
+
+    // 同一秒批量导入的那一整块，仍然要按业务日期排（README 里"业务日期才是你要看的时间"
+    // 这句话就是为这种数据写的，改排序键不能把它弄丢）
+    const { PrismaClient: PCtb } = await import('@prisma/client');
+    const pxb2 = new PCtb();
+    const sameSecond = new Date('2026-11-20T03:04:05.000Z');
+    const tbOrderNos = ['2026-01-01', '2026-09-09', '2026-05-05'].map((d, i) => `E2ETB${i}${d.replace(/-/g, '')}`);
+    for (const [i, biz] of ['2026-01-01', '2026-09-09', '2026-05-05'].entries()) {
+      await pxb2.inboundOrder.create({
+        data: {
+          orderNo: tbOrderNos[i],
+          type: 'OTHER',
+          status: 'CONFIRMED',
+          warehouseId,
+          bizDate: new Date(biz),
+          confirmedAt: sameSecond,
+          createdAt: sameSecond,
+          totalQty: 0,
+          totalAmountCents: 0,
+        },
+      });
+    }
+    const tbRows = (await call(`/history?q=E2ETB&pageSize=10`)).data?.items ?? [];
+    check(
+      '同一秒导入的那一块按业务日期倒序',
+      tbRows.map((r) => r.orderNo).join(',') === ['E2ETB120260909', 'E2ETB220260505', 'E2ETB020260101'].join(','),
+      JSON.stringify(tbRows.map((r) => `${r.orderNo}/${String(r.bizDate).slice(0, 10)}`)),
+    );
+    await pxb2.inboundOrder.deleteMany({ where: { orderNo: { in: tbOrderNos } } });
+  }
+
   // 当天作业：记账时间应≈确认那一刻，不能被抹成 00:00（否则看不到"刚才几点动的"）
   const bkSn = `E2EBK${Date.now().toString(36).toUpperCase().slice(-6)}`;
   const bkOrder = await call('/inbound', 'POST', {
@@ -2106,6 +2229,28 @@ async function main() {
     bkTimes.length === 1 && bkTimes[0] === new Date(bk?.bookedAt ?? 0).getTime(),
     JSON.stringify(bkTimes),
   );
+
+  // ---- 单据中心的时间线：撤销那条得排得对，而且要看得懂为什么这么排
+  // 冲销腿的 occurredAt 故意等于被冲那一笔（作废单在任何时间口径净额才都为零），
+  // 于是界面拿到的是两条**同一刻**的记录：谁在上完全取决于数据库碰巧怎么返回。
+  // 修法是带上每笔真正写入的那一刻（recordedAt）：排序有确定的次键，界面上也能显示"实际操作"。
+  {
+    const bkTl = (await call(`/stock/serial/${bkSn}`)).data?.timeline ?? [];
+    const fwd = bkTl.find((t) => t.bizType === 'PURCHASE_IN');
+    const rev = bkTl.find((t) => t.bizType === 'REVERSE_IN');
+    check('履历每条都带得出真实写入时刻 recordedAt', bkTl.length >= 2 && bkTl.every((t) => !!t.recordedAt), JSON.stringify(Object.keys(bkTl[0] ?? {})));
+    check('撤销确实和被冲那一笔记在同一个记账时刻', !!fwd && !!rev && fwd.at === rev.at, JSON.stringify({ fwd: fwd?.at, rev: rev?.at }));
+    const ordered = [...bkTl].sort(
+      (a, b) =>
+        new Date(b.at).getTime() - new Date(a.at).getTime() ||
+        new Date(b.recordedAt).getTime() - new Date(a.recordedAt).getTime(),
+    );
+    check(
+      '同一记账时刻下，撤销那条按真实时刻排在被冲那一笔之前',
+      !!fwd && !!rev && ordered.findIndex((x) => x.bizType === 'REVERSE_IN') < ordered.findIndex((x) => x.bizType === 'PURCHASE_IN'),
+      JSON.stringify(ordered.map((x) => x.bizType)),
+    );
+  }
 
 
   // ---------------------------------------------------------------- 脏 extra 不能让读接口 500
@@ -2361,6 +2506,136 @@ async function main() {
   // 配置组合查重：同「型号+CPU+显卡+内存+硬盘」不允许再建一个型号（库存会混，不能保存）
   const dupCfg = await call('/products', 'POST', { name: 'E2E 自动化测试机', brand: 'TEST2', costCents: 1 });
   check('相同配置组合不能重复建档', expectFail(dupCfg, '相同配置'), JSON.stringify(dupCfg.data?.message ?? dupCfg.status));
+
+  // ---------------------------------------------------------------- 大批量一次出库：不能"人多就炸"
+  // 2026-11-29 实测：盘点差异 8000 台点「按盘亏开其它出库」报"服务器内部错误"，
+  // 135 台却能成 —— 数量决定炸不炸，是最难发现的那类问题。真因有两条叠在一起：
+  //   1. POST /outbound 的建单+确认事务没传超时，Prisma 默认 5 秒，实测 5.09 秒整报 P2028；
+  //   2. 确认里"每台一次查询 + 每台一次 UPDATE"，8000 台就是 16000 次往返。
+  // 这条用例盯的是这两点别退回去：台数取 8000 是算过的 —— 旧写法在 5 秒线上，
+  // 取 3000 台旧代码也能过（约 1.9 秒），那这条断言就是假的。
+  {
+    const BULK_N = 8000;
+    const { PrismaClient: PCBulk } = await import('@prisma/client');
+    const pxb = new PCBulk();
+    const whBulk = ((await call('/warehouses')).data ?? [])[0];
+    const skuBulk = `E2EBULK${Date.now().toString(36).toUpperCase()}`;
+    const admin = await pxb.user.findFirst({ select: { id: true } });
+    const prodBulk = await pxb.product.create({ data: { name: 'E2E 批量台', sku: skuBulk, specKey: `BULK-${Date.now()}` } });
+    // 一个不限容的专用库位：撤销要把机器放回原库位，容量必须挡不住这条用例本身
+    const locBulk = await pxb.location.create({ data: { code: `BULK${skuBulk.slice(-5)}`, name: '批量用例专用', warehouseId: whBulk.id, capacity: null } });
+    const now = new Date();
+    const bulkSns = Array.from({ length: BULK_N }, (_, i) => `${skuBulk}-${String(i).padStart(5, '0')}`);
+    // 直接铺一份"和采购入库确认之后完全同形"的初始状态（机器 + 入库单 + 入库流水 + 余额）。
+    // 为什么不走接口：8000 台逐台 /quick 要 8000 次请求，而这条用例要盯的是**出库**那一侧的
+    // 往返次数与超时；初始状态只要自洽（对账 A/G 过得去），结论一样成立。
+    await pxb.serialItem.createMany({
+      data: bulkSns.map((sn) => ({
+        sn,
+        productId: prodBulk.id,
+        warehouseId: whBulk.id,
+        locationId: locBulk.id,
+        status: 'IN_STOCK',
+        inboundOrderNo: `BULKIN-${skuBulk}`,
+        inboundAt: now,
+      })),
+    });
+    const orderBulk = await pxb.inboundOrder.create({
+      data: {
+        orderNo: `BULKIN-${skuBulk}`,
+        type: 'PURCHASE',
+        status: 'CONFIRMED',
+        warehouseId: whBulk.id,
+        locationId: locBulk.id,
+        bizDate: now,
+        confirmedAt: now,
+        bookedAt: now,
+        operatorId: admin?.id,
+        totalQty: BULK_N,
+        totalAmountCents: 0,
+        lines: { create: [{ productId: prodBulk.id, qty: BULK_N, unitCostCents: 0 }] },
+      },
+    });
+    const lineBulk = await pxb.inboundLine.findFirstOrThrow({ where: { orderId: orderBulk.id } });
+    await pxb.inboundSerial.createMany({ data: bulkSns.map((sn) => ({ lineId: lineBulk.id, sn, heldSn: null })) });
+    const idsBySn = new Map((await pxb.serialItem.findMany({ where: { productId: prodBulk.id }, select: { id: true, sn: true } })).map((s) => [s.sn, s.id]));
+    await pxb.stockLedger.createMany({
+      data: bulkSns.map((sn) => ({
+        productId: prodBulk.id,
+        warehouseId: whBulk.id,
+        locationId: locBulk.id,
+        qty: 1,
+        direction: 'IN',
+        bizType: 'PURCHASE_IN',
+        bizNo: orderBulk.orderNo,
+        serialId: idsBySn.get(sn),
+        operatorId: admin?.id,
+        remark: '采购入库',
+        occurredAt: now,
+      })),
+    });
+    await pxb.stockBalance.create({ data: { productId: prodBulk.id, warehouseId: whBulk.id, qty: BULK_N } });
+
+    const t0 = Date.now();
+    const bulkOut = await call('/outbound', 'POST', {
+      type: 'OTHER',
+      warehouseId: whBulk.id,
+      lines: [{ productId: prodBulk.id, qty: BULK_N, unitPriceCents: 0, snList: bulkSns }],
+      confirm: true,
+    });
+    const bulkMs = Date.now() - t0;
+    check(
+      `一次出库 ${BULK_N} 台能成功（不再报"服务器内部错误"）`,
+      bulkOut.status === 200 && !!bulkOut.data?.id,
+      `${bulkMs}ms → ${JSON.stringify(bulkOut.data?.message ?? bulkOut.status)}`,
+    );
+    check('大批量确认不再走满 5 秒默认超时', bulkMs < 20_000, `用时 ${bulkMs}ms`);
+
+    const bulkId = bulkOut.data?.id;
+    const bulkLedger = await call(`/stock/ledger?bizNo=${encodeURIComponent(bulkOut.data?.orderNo ?? '')}&pageSize=1`);
+    check('每台都写了一条流水（不是只记了个总数）', bulkLedger.data?.total === BULK_N, `实际 ${bulkLedger.data?.total}`);
+    const bulkSold = await pxb.serialItem.count({ where: { productId: prodBulk.id, status: 'SOLD' } });
+    const bulkLeft = await pxb.serialItem.count({ where: { productId: prodBulk.id, status: 'IN_STOCK' } });
+    check('机器状态全部改成已售，一台不漏', bulkSold === BULK_N && bulkLeft === 0, `SOLD=${bulkSold} 剩余在库=${bulkLeft}`);
+    check(
+      '出库后机器不再挂着库位（出库即清位）',
+      (await pxb.serialItem.count({ where: { productId: prodBulk.id, locationId: { not: null } } })) === 0,
+    );
+    const bulkBalance = async () =>
+      (await pxb.stockBalance.findFirst({ where: { productId: prodBulk.id, warehouseId: whBulk.id } }))?.qty ?? -1;
+    check('大批量出库后余额归零', (await bulkBalance()) === 0, `实际 ${await bulkBalance()}`);
+
+    // 大批量撤销：这是"开错了要能退回去"的另一半。逐件 findFirst + 逐件容量核算
+    // 在 8000 台上要跑掉 8 秒多（写队列是单写者，这 8 秒里所有人都在排队），
+    // 所以这里既断言"能撤销"，也断言"机器真的回到了原来那一格"。
+    const t1 = Date.now();
+    const bulkCancel = await call(`/outbound/${bulkId}/cancel`, 'POST');
+    check(
+      `一次撤销 ${BULK_N} 台能成功`,
+      bulkCancel.status === 200,
+      `${Date.now() - t1}ms → ${JSON.stringify(bulkCancel.data?.message ?? bulkCancel.status)}`,
+    );
+    const backHome = await pxb.serialItem.count({ where: { productId: prodBulk.id, status: 'IN_STOCK', locationId: locBulk.id } });
+    check('撤销后每台都回到了原来那一格', backHome === BULK_N, `实际 ${backHome}`);
+    check('撤销后余额回到原值', (await bulkBalance()) === BULK_N, `实际 ${await bulkBalance()}`);
+    const bulkVerify = await call(`/stock/verify?productId=${prodBulk.id}`);
+    const bulkIssues = (bulkVerify.data?.issues ?? []).filter((i) => i.sku === skuBulk);
+    check('大批量出库再撤销之后对账干净', bulkIssues.length === 0, JSON.stringify(bulkIssues.slice(0, 2)));
+
+    // 收掉自己造的数据：后面还有断言，不能把 8000 台留在库里
+    await pxb.stockLedger.deleteMany({ where: { productId: prodBulk.id } });
+    await pxb.serialItem.deleteMany({ where: { productId: prodBulk.id } });
+    await pxb.outboundSerial.deleteMany({ where: { line: { orderId: bulkId } } });
+    await pxb.outboundLine.deleteMany({ where: { orderId: bulkId } });
+    await pxb.outboundOrder.deleteMany({ where: { id: bulkId } });
+    await pxb.inboundSerial.deleteMany({ where: { line: { orderId: orderBulk.id } } });
+    await pxb.inboundLine.deleteMany({ where: { orderId: orderBulk.id } });
+    await pxb.inboundOrder.deleteMany({ where: { id: orderBulk.id } });
+    await pxb.stockBalance.deleteMany({ where: { productId: prodBulk.id } });
+    await pxb.location.deleteMany({ where: { id: locBulk.id } });
+    await pxb.product.deleteMany({ where: { id: prodBulk.id } });
+    await pxb.$disconnect();
+  }
 
   console.log(`\n通过 ${pass} 项，失败 ${fail} 项`);
   // 把运行期的断言条数落到一个文件里，让 `test:docs` 拿去比对文档正文——

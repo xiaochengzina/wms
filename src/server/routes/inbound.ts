@@ -3,7 +3,7 @@ import { prisma, writeTx } from '../db.ts';
 import { conflict, forbidden, listQuery, notFound, paged, pageParams, parse, toDate } from '../lib/http.ts';
 import { currentUser, requirePermission } from '../lib/auth.ts';
 import { writeAudit } from '../lib/audit.ts';
-import { cancelInboundOrder, confirmInboundOrder } from '../services/stock.ts';
+import { cancelInboundOrder, confirmInboundOrder, TX_OPTIONS } from '../services/stock.ts';
 import { nextOrderNo } from '../lib/sku.ts';
 import { claimDraft, lineSns, withSns } from '../services/orderSerials.ts';
 import { handlerFromRemark, orderHandler } from '../../shared/remark.ts';
@@ -103,7 +103,7 @@ export default async function inboundRoutes(app: FastifyInstance) {
         },
         include: { lines: { include: { serials: true } } },
       });
-    });
+    }, TX_OPTIONS);
 
     await writeAudit(req, { action: 'INBOUND_CREATE', targetType: 'InboundOrder', targetId: order.id, detail: { orderNo: order.orderNo, totalQty } });
     return withSns(order);
@@ -203,7 +203,7 @@ export default async function inboundRoutes(app: FastifyInstance) {
         },
         include: { lines: { include: { serials: true } } },
       });
-    });
+    }, TX_OPTIONS);
 
     await writeAudit(req, { action: 'INBOUND_UPDATE', targetType: 'InboundOrder', targetId: id, detail: { orderNo: order.orderNo } });
     return withSns(order);

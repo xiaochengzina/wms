@@ -15,7 +15,8 @@ import LocationHeatPanel from './screen/LocationHeatPanel';
 import { ScanHero, TodayInOutCard } from './screen/TopCards';
 import StatCards from './screen/StatCards';
 import { LedgerRecentCard, ModelsPanel } from './screen/SidePanels';
-import { LocationSerialsModal, LocateModal } from './screen/ScreenModals';
+import { LocationSerialsModal } from './screen/ScreenModals';
+import LocateModal from '../components/LocateModal';
 import { useScreenState } from './screen/useScreenState';
 
 /**

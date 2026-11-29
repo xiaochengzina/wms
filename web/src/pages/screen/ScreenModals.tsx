@@ -1,78 +1,19 @@
 /**
- * 大屏的两个弹窗（从 `Screen.tsx` 原样搬出，JSX 与文案一字未改）：
- * 扫码定位的结果（命中给库位大字、未命中给原因）与点库位格子的明细表。
+ * 大屏的库位明细弹窗（点库位格子弹出的那张表）。
  *
  * 明细表那个"取数失败"分支必须和"这个库位是空的"分开写，理由在里面的注释里 ——
  * 别把它当重复代码合并掉。
+ *
+ * 另一个大屏弹窗「扫码定位结果」已搬到 `components/LocateModal.tsx`（2026-11-29）：
+ * 退货入库完成后也要用它，两处要的是同一块东西。
  */
-import { Alert, Empty, Flex, Modal, Table, Typography, theme } from 'antd';
-import { CloseCircleFilled } from '@ant-design/icons';
+import { Alert, Empty, Flex, Modal, Table, Typography } from 'antd';
 import { fmtDate } from '../../api';
 import { specLine } from '@shared/spec';
 import { BRAND } from '../../theme';
 import { EmptyCell, LoadError, SnText } from '../../ui/Bits';
 import type { SerialItem } from '../../types';
 import type { ActiveLoc } from './useScreenState';
-
-/** 定位结果：命中就给一个能隔着两米看见的库位号 */
-export function LocateModal({
-  hit,
-  miss,
-  onClose,
-}: {
-  hit: SerialItem | null;
-  miss: string | null;
-  onClose: () => void;
-}) {
-  const { token } = theme.useToken();
-  return (
-    <Modal open={!!hit || !!miss} footer={null} width={520} centered onCancel={onClose}>
-      {hit ? (
-        <Flex vertical align="center" style={{ padding: '18px 0 10px', textAlign: 'center' }}>
-          <Typography.Text type="secondary" style={{ letterSpacing: 4 }}>
-            这台机器在库位
-          </Typography.Text>
-          <div
-            className="wms-num"
-            style={{
-              fontSize: 72,
-              fontWeight: 800,
-              lineHeight: 1.15,
-              letterSpacing: 4,
-              background: `linear-gradient(135deg, ${BRAND.primary}, ${BRAND.primaryBright})`,
-              WebkitBackgroundClip: 'text',
-              WebkitTextFillColor: 'transparent',
-            }}
-          >
-            {hit.location?.code ?? '未归位'}
-          </div>
-          {hit.location?.name && (
-            <Typography.Text type="secondary">{hit.location.name}</Typography.Text>
-          )}
-          <div style={{ marginTop: 18, fontSize: 14 }}>
-            {hit.product?.name}
-            <span style={{ margin: '0 10px', color: BRAND.divider }}>|</span>
-            <SnText value={hit.sn} />
-          </div>
-          <Typography.Text type="secondary" style={{ marginTop: 6, fontSize: 12 }}>
-            {hit.warehouse?.name} · 入库 {fmtDate(hit.inboundAt)}
-          </Typography.Text>
-        </Flex>
-      ) : (
-        <Flex vertical align="center" style={{ padding: '24px 0 16px', textAlign: 'center' }}>
-          <CloseCircleFilled style={{ fontSize: 44, color: token.colorError }} />
-          <Typography.Title level={4} style={{ margin: '12px 0 4px' }}>
-            未找到
-          </Typography.Title>
-          <Typography.Text>{miss}</Typography.Text>
-          <Typography.Text type="secondary" style={{ fontSize: 12, marginTop: 8 }}>
-            可能已出库，或者序列号输错了
-          </Typography.Text>
-        </Flex>
-      )}
-    </Modal>
-  );
-}
 
 /** 库位明细：只列前 N 台时上面那条 Alert 不能省，否则"这个库位有 4 台"会被读成"就这 4 台" */
 export function LocationSerialsModal({

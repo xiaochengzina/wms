@@ -225,6 +225,12 @@ export async function serialDetailHandler(req: FastifyRequest) {
     timeline: serial.ledgers.map((l) => ({
       id: l.id,
       at: l.occurredAt,
+      /**
+       * 这笔记进流水的真实时刻。撤销腿的 `at` 是被撤销那一笔的时间（作废单在任何口径净额
+       * 才都为零），只看 `at` 分不出「出库」和「撤销这笔出库」谁先发生 —— 时间线就会
+       * 在两条同刻的记录之间随机排。带上它，界面才排得对、也才说得清为什么这么排。
+       */
+      recordedAt: l.createdAt,
       direction: l.direction,
       bizType: l.bizType,
       bizNo: l.bizNo,

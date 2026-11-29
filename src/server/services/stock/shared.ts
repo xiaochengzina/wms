@@ -11,6 +11,23 @@ import type {Tx} from '../../db.ts';
 /** 交互式事务配置：序列号逐件处理可能较慢，放宽超时 */
 export const TX_OPTIONS = { timeout: 30_000, maxWait: 15_000 };
 
+/**
+ * 把一批 id 切成多段，供 `where: { in: [...] }` 这类语句用。
+ *
+ * SQLite 一条语句能绑多少个参数是**编译期**定的（`SQLITE_MAX_VARIABLE_NUMBER`，
+ * 历史默认值只有 999）。本机实测：一次 `IN` 两万个 id、一次 `createMany` 两万行
+ * （约二十万个参数）都没事 —— 但那是**这一份**引擎的数，Linux 那份没实测过
+ * （AGENTS 里 Linux 侧升级还挂着待办），而撞上线时的报错是数据库层的、人看不懂。
+ * 一段 2000 既留了十倍余量，又把"每台一条 UPDATE"退化不回得来（8000 台 = 4 条语句）。
+ */
+export const IN_CHUNK = 2000;
+export function chunk<T>(arr: T[], size = IN_CHUNK): T[][] {
+  if (arr.length <= size) return arr.length ? [arr] : [];
+  const out: T[][] = [];
+  for (let i = 0; i < arr.length; i += size) out.push(arr.slice(i, i + size));
+  return out;
+}
+
 export interface OpCtx {
   userId: string;
   username: string;

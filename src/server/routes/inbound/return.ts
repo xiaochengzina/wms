@@ -51,8 +51,49 @@ export async function createReturnInbound(
   // 现在和经手人一样，界面留空 = 用旧值，界面填了 = 用填的。
   const returnRemark = body.remark?.trim() || serial.remark || null;
 
+  /**
+   * 界面没选库位时，沿用这台机器**出库时挂的那一格**（从本机的出库流水腿里取）。
+   *
+   * 以前留空就等于"未归位"：机器实际还在原来的架子上，账上却变成无库位，
+   * 大屏热力图少一台、库位查询里它排到最后，第二天还得人再去移一次。
+   * 原来的库位满了则**明确要人指定**，不擅自换一格 —— 替人决定放哪，
+   * 事后没人记得住是哪一格（容量这条底线见 services/capacity.ts）。
+   */
+  let locationId = body.locationId || null;
+  let autoLocation = false;
+  if (!locationId) {
+    // 这台机器最后一次"出去"时挂的那一格（撤销出库归位用的是同一个取法）。
+    // 只按 direction=OUT 取：调拨转入腿本来就是 IN，不需要再排它出去。
+    const lastOut = await prisma.stockLedger.findFirst({
+      where: { serialId: serial.id, direction: 'OUT' },
+      orderBy: [{ occurredAt: 'desc' }, { createdAt: 'desc' }],
+      select: { locationId: true },
+    });
+    locationId = lastOut?.locationId ?? null;
+    autoLocation = !!locationId;
+  }
+
   const order = await writeTx(
     async (tx) => {
+      if (autoLocation && locationId) {
+        const loc = await tx.location.findUnique({
+          where: { id: locationId },
+          select: { id: true, code: true, name: true, capacity: true, warehouseId: true },
+        });
+        // 那个库位后来被删了，或者这次退回的是**另一个仓库** —— 都不该沿用：
+        // 机器的仓库以本次选择为准，挂上别仓的库位就是一台机器两个归属（底线 5）
+        if (!loc || loc.warehouseId !== body.warehouseId) locationId = null;
+        else if (loc.capacity != null) {
+          const occupied = await tx.serialItem.count({ where: { locationId: loc.id, status: 'IN_STOCK' } });
+          if (occupied + 1 > loc.capacity) {
+            throw badRequest(
+              `这台机器原来放在「${loc.code} ${loc.name}」，但那个库位已经放满（${occupied}/${loc.capacity} 台）。` +
+                `请在「放到哪个库位」里指定一个库位，或先腾出位置。`,
+            );
+          }
+        }
+      }
+
       const orderNo = await nextOrderNo(tx, 'RK');
       const draft = await tx.inboundOrder.create({
         data: {
@@ -60,7 +101,7 @@ export async function createReturnInbound(
           type: 'RETURN',
           status: 'DRAFT',
           warehouseId: body.warehouseId,
-          locationId: body.locationId || null,
+          locationId,
           bizDate: new Date(),
           remark: returnRemark,
           // 界面上填了就用填的；留空就沿用这台机器当初的入库人（而不是留一行空白）

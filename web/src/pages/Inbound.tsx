@@ -15,6 +15,7 @@ import {
 } from 'antd';
 import { CameraOutlined, RollbackOutlined, ScanOutlined } from '@ant-design/icons';
 import CameraScanner from '../components/CameraScanner';
+import LocateModal from '../components/LocateModal';
 import { LABEL } from '../label';
 import { useAuth } from '../auth';
 import { useIsMobile } from '../hooks/useIsMobile';
@@ -304,6 +305,9 @@ export default function Inbound() {
         title="相机扫码（序列号）"
         onDetect={s.onScanDetect}
       />
+
+      {/* 退货入库完成后把机器放进了哪一格顶到眼前（没选库位时服务端沿用它出去时那一格） */}
+      <LocateModal hit={s.locateHit} miss={null} onClose={s.closeLocate} />
 
       {/* 打印出口只有全局队列那一个，本页不再挂 PrintLabel */}
     </PageContainer>

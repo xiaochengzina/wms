@@ -462,6 +462,60 @@ const SIZE_BASELINE = {
   } else notes.push('✓ 破坏性操作的确认口令只有一份定义');
 }
 
+// ---------------------------------------------------------------- 13) 批量写事务必须显式传超时
+// Prisma 交互式事务**默认 5 秒**，而"一次盘亏开 8000 台"这种批量确认就是会跑过 5 秒：
+// 报出来是 P2028「Transaction not found」，界面上只剩一句"服务器内部错误"
+// （2026-11-29 实测：8000 台在第 5.09 秒整失败，135 台却成功 —— 数量决定炸不炸）。
+// 这几个文件里的写事务都可能一次上千行，所以每一个 writeTx 都必须显式带上超时。
+// 判据是把 `writeTx(` 后面配对的括号整段取出来看有没有 TX_OPTIONS ——
+// 只看同一行会把"参数换行写"的正常写法误报成违规（第 2 条规则已经为此回看过 3 行）。
+{
+  const BULK_TX_FILES = [
+    'src/server/routes/inbound.ts',
+    'src/server/routes/outbound.ts',
+    'src/server/routes/stocktakes.ts',
+    'src/server/routes/inbound/quick.ts',
+    'src/server/routes/inbound/return.ts',
+    'src/server/routes/stock/movement.ts',
+  ];
+  const hits = [];
+  for (const rel of BULK_TX_FILES) {
+    const abs = path.join(ROOT, rel);
+    if (!fs.existsSync(abs)) {
+      hits.push(`${rel} 不存在（规则 13 的文件清单需要更新）`);
+      continue;
+    }
+    const src = codeOnly(fs.readFileSync(abs, 'utf8'));
+    let from = 0;
+    for (;;) {
+      const at = src.indexOf('writeTx(', from);
+      if (at < 0) break;
+      let depth = 1;
+      let j = at + 'writeTx('.length;
+      while (j < src.length && depth > 0) {
+        if (src[j] === '(') depth++;
+        else if (src[j] === ')') depth--;
+        j++;
+      }
+      const call = src.slice(at, j);
+      const line = src.slice(0, at).split('\n').length;
+      // 确认/撤销这些服务自己会带超时（confirmInboundOrder(id, ctx, tx) 那种不算独立事务）；
+      // 这里只管"本文件自己开的 writeTx"
+      if (!call.includes('TX_OPTIONS')) hits.push(`${rel}:${line} 这个 writeTx 没显式传超时（Prisma 默认 5 秒）`);
+      from = j;
+    }
+  }
+  if (hits.length) {
+    fails.push({
+      label: '批量入口里的写事务必须显式传 TX_OPTIONS',
+      hits,
+      hint:
+        '这些 writeTx 一次可能写上千行（粘贴入库、按盘亏开单、批量移库）。默认 5 秒不是保护，只是把'
+        + '"批量就是失败"藏起来。加第二个参数 writeTx(fn, TX_OPTIONS)（见 services/stock/shared.ts）。',
+    });
+  } else notes.push('✓ 批量入口的写事务都显式传了超时');
+}
+
 for (const n of notes) console.log('  ' + n);
 if (fails.length) {
   console.log(`\n✗ 工程约定自检：${fails.length} 条规则不通过`);

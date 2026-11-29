@@ -186,7 +186,7 @@ export function FlowTab() {
           <span>
             出入库流水
             <Typography.Text type="secondary" style={{ fontSize: 13, marginLeft: 10, fontWeight: 400 }}>
-              按业务日期倒序，补录单据以单据上的日期为准
+              按操作时间倒序，刚做的那一笔在最上面；第一列是单据上的业务日期
             </Typography.Text>
           </span>
         }
@@ -209,14 +209,14 @@ export function FlowTab() {
                 width: 120,
                 // 表格横向滚动时锁住第一列：这一列是认单的锚，滚到右边配置列就找不到日期了
                 fixed: 'left',
-                // 主显业务日期；小字是真正录入系统的时间（批量导入时全都一样，属正常）
+                // 主显业务日期；小字是这一笔真正做完的时刻（也就是本表的排序键）
                 render: (_, r) => (
                   <Flex vertical gap={0}>
                     <span className="wms-num" style={{ fontWeight: 600 }}>
                       {fmtDate(r.bizDate)}
                     </span>
                     <Typography.Text type="secondary" className="wms-num" style={{ fontSize: 12 }}>
-                      录入 {fmtDateTime(r.confirmedAt ?? r.createdAt).slice(5)}
+                      操作 {fmtDateTime(r.confirmedAt ?? r.createdAt).slice(5)}
                     </Typography.Text>
                   </Flex>
                 ),

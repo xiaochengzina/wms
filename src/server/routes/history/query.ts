@@ -156,9 +156,35 @@ export function normalize(o: OrderRow, direction: 'IN' | 'OUT') {
 
 export type HistoryRow = ReturnType<typeof normalize>;
 
-/** 拉取符合条件的记录（已合并、已按时间倒序） */
+/**
+ * 这条记录"是什么时候发生的"—— 取**真正操作的那一刻**：
+ *   已确认/已撤销的单 = 确认时刻；草稿没确认过 = 录入时刻。
+ *
+ * 为什么不用业务日期（这是原来的口径）：业务日期是给人对账的，一张今天补录的三个月前的单
+ * 会掉到三个月前的位置，"我刚点的那笔呢"。也不用记账时间 `bookedAt`：补录单故意记在
+ * 业务日期上（作废/报表口径要一致），拿它排序等于拿业务日期排序，这个页面就白改了 ——
+ * 要看记账口径请去「库存流水」，那一列本来就是 occurredAt。
+ */
+function happensAt(r: { confirmedAt: Date | string | null; createdAt: Date | string }): number {
+  return new Date(r.confirmedAt ?? r.createdAt).getTime();
+}
+
+/**
+ * 同一秒之内（批量导入的几千张单就是同一秒）再按业务日期倒序 —— 否则那一整块看着是乱序的，
+ * 而"批量导入时业务日期才是你要看的时间"这句话仍然成立。
+ * SQL 里的排序键必须和这个比较器**逐项一致**，否则翻页会漏记录。
+ */
+function compareRows(a: HistoryRow, b: HistoryRow): number {
+  const byOp = happensAt(b) - happensAt(a);
+  if (byOp !== 0) return byOp;
+  const byBiz = new Date(b.bizDate).getTime() - new Date(a.bizDate).getTime();
+  if (byBiz !== 0) return byBiz;
+  return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+}
+
+/** 拉取符合条件的记录（已合并、已按操作时间倒序） */
 export async function fetchHistory(f: HistoryFilter, opts: { take: number; skip?: number }) {
-  const where = buildWhere(f);
+  const base = buildWhere(f);
   // 类型带了方向前缀时，只查那一张表 —— 与 direction 取交集，两者都指定时以交集为准
   const tdir = splitType(f.type).dir;
   const wantIn = f.direction !== 'OUT' && tdir !== 'OUT';
@@ -169,26 +195,47 @@ export async function fetchHistory(f: HistoryFilter, opts: { take: number; skip?
   // 合并分页：两边都取到 skip+take，合并排序后再切片，保证顺序正确
   const deep = skip + take;
 
-  const [ins, outs, inTotal, outTotal] = await Promise.all([
+  // 排序键分两半各查一次：SQL 里写不了 `COALESCE(confirmedAt, createdAt)`，
+  // 而"取前 deep 条"必须和被排的键一致，否则翻到第二页就会漏记录/重记录。
+  // 确认过的（按 confirmedAt）与还没确认的草稿（按 createdAt）各取前 deep 条，
+  // 并集一定包含真正的前 deep 条 —— 少取任何一半都不行。
+  const confirmed = { ...base, confirmedAt: { not: null } };
+  const draftOnly = { ...base, confirmedAt: null };
+
+  const [ins, inUnconfirmed, outs, outUnconfirmed, inTotal, outTotal] = await Promise.all([
     wantIn
-      ? prisma.inboundOrder.findMany({ where, orderBy: [{ bizDate: 'desc' }, { createdAt: 'desc' }], take: deep, include })
+      ? prisma.inboundOrder.findMany({
+          where: confirmed,
+          orderBy: [{ confirmedAt: 'desc' }, { bizDate: 'desc' }, { createdAt: 'desc' }],
+          take: deep,
+          include,
+        })
+      : Promise.resolve([] as OrderRow[]),
+    wantIn
+      ? prisma.inboundOrder.findMany({ where: draftOnly, orderBy: [{ createdAt: 'desc' }, { bizDate: 'desc' }], take: deep, include })
       : Promise.resolve([] as OrderRow[]),
     wantOut
-      ? prisma.outboundOrder.findMany({ where, orderBy: [{ bizDate: 'desc' }, { createdAt: 'desc' }], take: deep, include })
+      ? prisma.outboundOrder.findMany({
+          where: confirmed,
+          orderBy: [{ confirmedAt: 'desc' }, { bizDate: 'desc' }, { createdAt: 'desc' }],
+          take: deep,
+          include,
+        })
       : Promise.resolve([] as OrderRow[]),
-    wantIn ? prisma.inboundOrder.count({ where }) : Promise.resolve(0),
-    wantOut ? prisma.outboundOrder.count({ where }) : Promise.resolve(0),
+    wantOut
+      ? prisma.outboundOrder.findMany({ where: draftOnly, orderBy: [{ createdAt: 'desc' }, { bizDate: 'desc' }], take: deep, include })
+      : Promise.resolve([] as OrderRow[]),
+    wantIn ? prisma.inboundOrder.count({ where: base }) : Promise.resolve(0),
+    wantOut ? prisma.outboundOrder.count({ where: base }) : Promise.resolve(0),
   ]);
 
-  // 按「业务日期」倒序排（补录的历史单据才有正确的时间顺序），同一天再按录入时间
+  // 按操作时间倒序（刚做的那一笔在最上面），同一秒再按业务日期、再按录入时间
   const merged = [
     ...ins.map((o) => normalize(o, 'IN')),
+    ...inUnconfirmed.map((o) => normalize(o, 'IN')),
     ...outs.map((o) => normalize(o, 'OUT')),
-  ].sort((a, b) => {
-    const byBiz = new Date(b.bizDate).getTime() - new Date(a.bizDate).getTime();
-    if (byBiz !== 0) return byBiz;
-    return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
-  });
+    ...outUnconfirmed.map((o) => normalize(o, 'OUT')),
+  ].sort(compareRows);
 
   return { merged, total: inTotal + outTotal };
 }

@@ -108,7 +108,7 @@ export function ReturnModal({
             options={warehouses.map((w) => ({ value: w.id, label: `${w.name}（${w.code}）` }))}
           />
         </Form.Item>
-        <Form.Item name="locationId" label="放到哪个库位（可选）">
+        <Form.Item name="locationId" label="放到哪个库位（留空 = 放回它原来那一格）">
           <Select
             allowClear
             showSearch

@@ -7,7 +7,7 @@ import { nextOrderNo } from '../lib/sku.ts';
 import { readExtra } from '../lib/extra.ts';
 import { currentUser, requirePermission } from '../lib/auth.ts';
 import { writeAudit } from '../lib/audit.ts';
-import { cancelOutboundOrder, confirmOutboundOrder, parseSnList } from '../services/stock.ts';
+import { cancelOutboundOrder, confirmOutboundOrder, parseSnList, TX_OPTIONS } from '../services/stock.ts';
 import { OUTBOUND_TYPE_KEYS, OUTBOUND_TYPES, hasPermission, outboundRequiresPartner, outboundRequiresTargetWarehouse } from '../../shared/constants.ts';
 import { claimDraft, findDraftHold, lineSns, serialCreates, withSns } from '../services/orderSerials.ts';
 
@@ -221,7 +221,7 @@ export default async function outboundRoutes(app: FastifyInstance) {
         return tx.outboundOrder.findUniqueOrThrow({ where: { id: created.id }, include: { lines: { include: { serials: true } } } });
       }
       return created;
-    });
+    }, TX_OPTIONS);
 
     await writeAudit(req, { action: 'OUTBOUND_CREATE', targetType: 'OutboundOrder', targetId: order.id, detail: { orderNo: order.orderNo, totalQty } });
     return withSns(order);
@@ -262,7 +262,7 @@ export default async function outboundRoutes(app: FastifyInstance) {
         },
         include: { lines: { include: { serials: true } } },
       });
-    });
+    }, TX_OPTIONS);
 
     await writeAudit(req, { action: 'OUTBOUND_UPDATE', targetType: 'OutboundOrder', targetId: id, detail: { orderNo: order.orderNo } });
     return withSns(order);

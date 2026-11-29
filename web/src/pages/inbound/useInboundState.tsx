@@ -24,7 +24,7 @@ import { useLabelPrint } from '../../labelPrint';
 import { LABEL } from '../../label';
 import { refreshStockViews } from '../../refresh';
 import { stockKey } from '../../queryKeys';
-import type { Options, Order, Paged, ScreenData } from '../../types';
+import type { Options, Order, Paged, ScreenData, SerialItem } from '../../types';
 import type { InboundForm, QuickResult, ResolveItem } from './types';
 
 export function useInboundState() {
@@ -216,6 +216,8 @@ export function useInboundState() {
   // 维修返库要求状态是维修中 —— 没有这个入口时，这台机器在界面上收不回来，只能改数据库。
   const [retForm] = Form.useForm();
   const [returnOpen, setReturnOpen] = useState(false);
+  /** 退货入库完成后要把机器放进了哪一格顶到眼前（复用大屏那个定位结果弹窗） */
+  const [locateHit, setLocateHit] = useState<SerialItem | null>(null);
 
   const returnInbound = useMutation({
     mutationFn: (v: Record<string, unknown>) =>
@@ -227,11 +229,19 @@ export function useInboundState() {
         handler: v.handler ?? null,
         remark: v.remark ?? null,
       }),
-    onSuccess: (res) => {
+    onSuccess: async (res) => {
       message.success(`退货入库完成 · ${res.orderNo}（${res.sn}）${res.location ? ` → ${res.location.code}` : ''}`);
       setReturnOpen(false);
       retForm.resetFields();
       refreshStockViews(queryClient);
+      // 库位是服务端定的（没选就沿用这台机器出去时那一格），所以要回读一次真实档案，
+      // 而不是拿界面上的选择去拼一个"看起来放好了"的弹窗
+      try {
+        setLocateHit(await api.get<SerialItem>(`/stock/serial/${encodeURIComponent(res.sn)}`));
+      } catch {
+        // 入库本身已经成功了，弹窗取不到档案不该说"失败"—— 提示一句去哪看就行
+        message.warning('入库已完成，但库位弹窗没取到这台机器的档案，可在「库位查询」按序列号看');
+      }
     },
     onError: (err) => message.error((err as Error).message),
   });
@@ -296,6 +306,9 @@ export function useInboundState() {
     },
     returnPending: returnInbound.isPending,
     onReturnSubmit: (v: Record<string, unknown>) => returnInbound.mutate(v),
+    /** 入库完成后弹出的"这台机器在哪一格"（null = 不弹） */
+    locateHit,
+    closeLocate: () => setLocateHit(null),
     /* 相机扫码 */
     scanOpen,
     openScan,

@@ -47,6 +47,8 @@ const MONO: React.CSSProperties = { fontFamily: "'JetBrains Mono', Consolas, 'Co
 /** 履历里的一条：流水和库位移动是两种东西，合成一条时间线看，但类型要分得清 */
 interface EventBase {
   at: string;
+  /** 这笔记进流水的真实时刻（撤销腿的 `at` 是被撤销那一笔的时间，靠它才排得对） */
+  recordedAt: string;
   label: string;
   /** 仓库（库位移动用批次里的仓库快照编码，不给仓库名） */
   where: string;
@@ -62,7 +64,8 @@ interface EventBase {
   remark: string | null;
 }
 
-type Event = EventBase & { kind: 'ledger' | 'move' };
+/** 排序与提示阶段补上 `late`（见下面 useMemo 里那句"记账时间和实际操作差一分钟以上"） */
+type Event = EventBase & { kind: 'ledger' | 'move'; late?: boolean };
 
 export default function Machine() {
   const { message } = AntApp.useApp();
@@ -89,6 +92,7 @@ export default function Machine() {
     const ledgers: Event[] = (r.timeline ?? []).map((l) => ({
       kind: 'ledger',
       at: l.at,
+      recordedAt: l.recordedAt ?? l.at,
       // 翻不出中文名时原样显示并标出来，别让人对着一串英文猜（也比静默显示空白诚实）
       label: BIZ_TYPE_LABELS[l.bizType as keyof typeof BIZ_TYPE_LABELS] ?? `未登记的流水类型 ${l.bizType}`,
       bizNo: l.bizNo,
@@ -111,6 +115,7 @@ export default function Machine() {
     const moves: Event[] = (r.moves ?? []).map((m) => ({
       kind: 'move',
       at: m.at,
+      recordedAt: m.at,
       label: '库位移动',
       bizNo: null,
       where: '',
@@ -118,7 +123,18 @@ export default function Machine() {
       who: m.operatorName,
       remark: null,
     }));
-    return [...ledgers, ...moves].sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime());
+    // 倒序按"记账时间"排；两条记账时间相同（撤销腿就是被撤销那一笔的时刻）时，
+    // 再按真正写入的那一秒排 —— 没有这一层，撤销和它冲销的那笔谁在上完全是碰运气。
+    return [...ledgers, ...moves]
+      .sort((a, b) => {
+        const byAt = new Date(b.at).getTime() - new Date(a.at).getTime();
+        if (byAt !== 0) return byAt;
+        return new Date(b.recordedAt).getTime() - new Date(a.recordedAt).getTime();
+      })
+      // 记账时间与真正写入的那一刻不一致时才提示（正常当天作业两者同一毫秒落下，不显示）：
+      // 撤销腿记的是被冲那一笔的时间、补录单记的是业务日期 —— 这两种情况下光看 `at`
+      // 会以为"撤销发生在出库之前"，必须把真实时刻写出来才解释得通谁在上
+      .map((e) => ({ ...e, late: Math.abs(new Date(e.recordedAt).getTime() - new Date(e.at).getTime()) > 1000 }));
   }, [r]);
 
   const lookup = (value: string) => {
@@ -283,6 +299,8 @@ export default function Machine() {
                         <b>{e.label}</b>
                         <Typography.Text type="secondary" className="wms-num" style={{ fontSize: 12 }}>
                           {fmtDateTime(e.at)}
+                          {/* 撤销腿记的是被撤销那一笔的时间，不写这句就看不出它为什么排在上面 */}
+                          {e.late ? ` · 实际操作 ${fmtDateTime(e.recordedAt).slice(5)}` : ''}
                         </Typography.Text>
                       </Space>
                       {/* 位置单独一行：这一页问得最多的就是"当时放在哪一格" */}

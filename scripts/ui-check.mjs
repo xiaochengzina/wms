@@ -159,7 +159,21 @@ async function shot(name) {
   console.log(`  ✓ ${name}`);
 }
 
+/**
+ * 只跑指定的几步：`UI_ONLY=machine,return-locate npm run test:ui`。
+ * 加这个开关是为了**变异验证跑得起** —— 新加一条界面断言，必须能"把目标 bug 塞回去看它红不红"，
+ * 而整份界面自检五分钟一轮，贵到没人会去变异，那条断言就永远是纸上的。
+ * 注意：跳过的步骤不产生错误，所以 ONLY 模式下"绿"只代表"这几步绿"。
+ */
+const ONLY_STEPS = (process.env.UI_ONLY ?? '')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
+// 登录本身就是一个 step，跳过它后面每一步都是 401 —— 白跑一轮还全是假红
+if (ONLY_STEPS.length && !ONLY_STEPS.includes('login')) ONLY_STEPS.push('login');
+
 async function step(name, fn) {
+  if (ONLY_STEPS.length && !ONLY_STEPS.includes(name)) return;
   try {
     await fn();
   } catch (err) {
@@ -533,6 +547,71 @@ await step('return-modal', async () => {
 });
 
 const inboundNos = [];
+if (!READONLY) await step('return-locate', async () => {
+  // 退货入库**不选库位**：应该放回这台机器出库时那一格，并把结果弹窗顶到眼前。
+  // 以前留空直接变"未归位"——机器实际还在原架子上，账上却查不到格。
+  const whs = await apiGet('/warehouses');
+  const firstWh = (whs.items ?? whs)[0];
+  const free = ((await apiGet('/stock/serials?status=IN_STOCK&pageSize=20'))?.items ?? []).filter(
+    (s) => s.location?.code && s.warehouse?.id === firstWh?.id,
+  );
+  const withLoc = free[0];
+  if (!withLoc) {
+    errors.push('[return-locate] 找不到"在库且已归位"的机器，这条等于没测');
+    return;
+  }
+  const plist = await apiGet('/partners');
+  const cust = (plist.items ?? plist ?? []).find((p) => p.type === 'CUSTOMER');
+  const out = await apiPost('/outbound', {
+    type: 'SALE',
+    warehouseId: firstWh.id,
+    partnerId: cust?.id,
+    confirm: true,
+    lines: [{ productId: withLoc.productId, qty: 1, unitPriceCents: 0, snList: [withLoc.sn] }],
+  });
+  if (!out?.id) {
+    errors.push(`[return-locate] 预先把机器出库失败：${JSON.stringify(out?.message ?? out).slice(0, 120)}`);
+    return;
+  }
+
+  await page.locator('.ant-menu-item', { hasText: '收货入库' }).first().click();
+  await page.getByRole('button', { name: /客户退货入库/ }).first().waitFor({ timeout: WAIT });
+  await page.getByRole('button', { name: /客户退货入库/ }).first().click();
+  const modal = page.locator('.ant-modal', { hasText: '客户退货入库' }).last();
+  await modal.waitFor({ timeout: WAIT });
+  await page.waitForTimeout(400);
+  await modal.locator('.ant-input').first().fill(withLoc.sn);
+  // 库位那一项**故意不选**：这条测的就是留空时放哪
+  if (!modal.locator('.ant-form-item', { hasText: '放到哪个库位' }).innerText) {
+    errors.push('[return-locate] 退货弹窗里没有"放到哪个库位"这一项');
+  }
+  await modal.getByRole('button', { name: /确认退货入库/ }).click();
+
+  const locate = page.locator('.ant-modal', { hasText: '这台机器在库位' }).last();
+  const popped = await locate.waitFor({ timeout: WAIT }).then(() => true, () => false);
+  if (!popped) {
+    errors.push(
+      `[return-locate] 退货入库完成后没有弹出「这台机器在库位 …」那张结果窗 —— ` +
+        `这条用例测的就是它（留空时应当沿用它原来那一格并当场显示）`,
+    );
+    return;
+  }
+  const shown = (await locate.innerText()).replace(/\s+/g, ' ');
+  if (!shown.includes(withLoc.location.code)) {
+    errors.push(`[return-locate] 弹窗没显示原来那一格 ${withLoc.location.code}：${shown.slice(0, 140)}`);
+  }
+  const row = ((await apiGet(`/stock/serials?sn=${encodeURIComponent(withLoc.sn)}`))?.items ?? [])[0];
+  if (row?.location?.code !== withLoc.location.code) {
+    errors.push(
+      `[return-locate] 界面上弹的是 ${withLoc.location.code}，库里却记成 ${row?.location?.code ?? '未归位'} —— 弹窗不能只好看`,
+    );
+  }
+  console.log(`     ${withLoc.sn} 退回后仍在 ${withLoc.location.code}（界面弹窗与库里一致）`);
+  await shot('05c-return-locate');
+  await locate.locator('.ant-modal-close').first().click({ timeout: 5000 }).catch(() => undefined);
+  await page.waitForTimeout(400);
+});
+
 if (!READONLY) await step('inbound-submit', async () => {
   // 一次入一台：粘贴一行 → 选库位 → 确认，重复两次
   let confirmed = 0;
@@ -1681,8 +1760,43 @@ await step('machine', async () => {
   if (moved > 0 && moveItems === 0) {
     errors.push(`[machine] 接口有 ${moved} 条库位移动，时间轴里却一条都没显示`);
   }
-  if ((await page.getByRole('button', { name: /打印这张标签/ }).count()) === 0) {
-    errors.push('[machine] 档案卡里没有「打印这张标签」');
+  // ---- 撤销过的机器：两条流水记在同一个记账时刻，界面必须排出确定的先后并说清为什么
+  // （撤销腿的 occurredAt 故意沿用被冲那一笔，作废单在任何口径净额才都为零。
+  //  没有"真实写入时刻"这一层，谁在上面全靠数据库碰巧怎么返回。）
+  try {
+    const oneRow = ((await apiGet(`/stock/serials?sn=${encodeURIComponent(sn)}`))?.items ?? [])[0];
+    const custList = await apiGet('/partners');
+    const cust = (custList.items ?? custList ?? []).find((p) => p.type === 'CUSTOMER');
+    const oneOut = await apiPost('/outbound', {
+      type: 'SALE',
+      warehouseId: oneRow?.warehouse?.id,
+      partnerId: cust?.id,
+      confirm: true,
+      lines: [{ productId: oneRow?.productId, qty: 1, unitPriceCents: 0, snList: [sn] }],
+    });
+    await new Promise((r) => setTimeout(r, 1200)); // 让两条流水的写入时刻真的差开（同一毫秒排不出先后）
+    await apiPost(`/outbound/${oneOut.id}/cancel`, {});
+    await page.getByRole('button', { name: '查履历' }).click();
+    await page.waitForTimeout(900);
+    // 必须点「刷新」而不是只看界面：这一页的 query 有 5 秒 staleTime，
+    // 刚出库+撤销再点「查履历」拿到的是缓存里的旧履历（表现成"撤销那条根本不存在"）
+    await page.getByRole('button', { name: /刷\s*新/ }).first().click();
+    await page.waitForTimeout(1500);
+    const items = await page.locator('.ant-timeline-item').allInnerTexts();
+    const iRev = items.findIndex((t) => t.includes('撤销出库'));
+    const iFwd = items.findIndex((t) => t.includes('出库') && !t.includes('撤销出库'));
+    if (iRev < 0 || iFwd < 0) {
+      errors.push(`[machine] 时间线里找不到「出库 / 撤销出库」这一对（${items.length} 条：${items.map((x) => x.split('\n')[0]).slice(0, 4).join(' | ')}）`);
+    } else if (iRev > iFwd) {
+      errors.push('[machine] 撤销那条排在被冲那一笔下面 —— 它明明发生得更晚（同一记账时刻没有按真实写入时刻定先后）');
+    } else if (!items[iRev].includes('实际操作')) {
+      errors.push(`[machine] 撤销那条没写出真实操作时刻，两条时间一样的记录看不出为什么这样排：${items[iRev].replace(/\s+/g, ' ').slice(0, 90)}`);
+    }
+  } catch (err) {
+    errors.push(`[machine] 造"出库再撤销"这条记录失败，撤销排序等于没测：${String(err.message).slice(0, 140)}`);
+  }
+
+  if ((await page.getByRole('button', { name: /打印这张标签/ }).count()) === 0) {    errors.push('[machine] 档案卡里没有「打印这张标签」');
   }
   if ((await page.getByRole('button', { name: /补打标签/ }).count()) === 0) {
     errors.push('[machine] 批量补打入口不在这一页');
@@ -2516,17 +2630,24 @@ if (!READONLY) await step('history-truth', async () => {
   if (dom.rows.length && dom.rows[0].length < 14) {
     bad.push(`流水表只有 ${dom.rows[0].length} 列，少于预期的 14 列（列定义被拆丢了？）`);
   }
+  // 界面显示的"操作时刻"必须从最近到最远（这才是这张表的排序键，2026-11-29 从业务日期改过来的）
+  // 跨年要连年份一起比，但小字只有"月-日 时:分"（界面就这么设计的），所以这里比的是同一年内的顺序
+  const shownTimes = [];
   for (const cols of dom.rows) {
     const r = api.items.find((x) => x.orderNo === cols[3]);
     if (!r) {
       bad.push(`界面有单号 ${cols[3]}，接口这一页里没有`);
       continue;
     }
-    // 这一格是两行：主显业务日期，小字是真正录入系统的时间，所以只比"以日期开头 + 录入那半句"
+    // 这一格是两行：主显业务日期，小字是这一笔做完的时刻（= 本表的排序键）。
+    // 抓**结尾那个时间**而不是"录入/操作"这个词：上次把文案从"录入"改成"操作"，
+    // 这条断言就整页读到 undefined —— 锚点应该是要核对的值本身，不是它前面的标签。
     if (!cols[0].startsWith(ymd(r.bizDate))) bad.push(`${r.orderNo} 业务日期列「${cols[0]}」不是以接口 ${ymd(r.bizDate)} 开头`);
-    const shownEntry = (cols[0].match(/录入\s*([\d-]+\s[\d:]+)/) || [])[1];
+    const shownEntry = (cols[0].match(/(\d{2}-\d{2}\s\d{2}:\d{2})\s*$/) || [])[1];
     const wantEntry = ymdhi(r.confirmedAt ?? r.createdAt).slice(5);
-    if (shownEntry !== wantEntry) bad.push(`${r.orderNo} 录入时间「${shownEntry}」≠ 接口 ${wantEntry}`);
+    if (shownEntry === undefined) bad.push(`${r.orderNo} 业务日期那一格里读不到"两位月-日 时:分"这个小字（文案改了？现在是「${cols[0]}」）`);
+    else if (shownEntry !== wantEntry) bad.push(`${r.orderNo} 小字时刻「${shownEntry}」≠ 接口 ${wantEntry}`);
+    shownTimes.push(Date.parse(`2026-${shownEntry.replace(' ', 'T')}`) || 0);
     const dirLabel = r.direction === 'IN' ? '入库' : '出库';
     if (cols[1] !== dirLabel) bad.push(`${r.orderNo} 方向列「${cols[1]}」≠ ${dirLabel}`);
     if (r.status === 'CANCELLED' && !cols[2].includes('作废')) bad.push(`${r.orderNo} 已作废却显示「${cols[2]}」`);
@@ -2549,6 +2670,10 @@ if (!READONLY) await step('history-truth', async () => {
     const wantHandler = r.handler || '—';
     if (cols[12] !== wantHandler) bad.push(`${r.orderNo} 入库人列「${cols[12]}」≠ 接口「${wantHandler}」`);
     if (r.remark && !cols[13].includes(r.remark)) bad.push(`${r.orderNo} 备注列「${cols[13]}」里没有「${r.remark}」`);
+  }
+  const outOfOrder = shownTimes.findIndex((t, i) => i > 0 && t > shownTimes[i - 1]);
+  if (shownTimes.length > 2 && outOfOrder > 0) {
+    bad.push(`第 ${outOfOrder + 1} 行的操作时刻比它上面那行还新（排序键不是"什么时候做的"？）`);
   }
   if (bad.length) errors.push(`[history-truth] ${bad.slice(0, 8).join(' ; ')}`);
   else console.log(`     出入库流水逐列对接口 OK（${dom.rows.length} 行 / 共 ${api.total} 单）`);

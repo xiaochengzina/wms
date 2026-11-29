@@ -29,6 +29,7 @@
 | `web/src/ui/PageContainer.tsx` | 页面外壳（标题/描述/右侧操作区 + 入场动画） |
 | `web/src/ui/Bits.tsx` | `SerialStatusTag` `OrderStatusTag` `SnText` `EmptyCell` `Money` `StatCard` |
 | `web/src/components/CameraScanner.tsx` | 相机扫码（`<CameraScanner open onClose onDetect title? />`） |
+| `web/src/components/LocateModal.tsx` | `<LocateModal hit miss onClose />` —— 「这台机器在哪一格」的结果弹窗，大字库位号。**库存大屏的扫码定位与收货入库的退货入库共用这一个**（2026-11-29 从 `pages/screen/ScreenModals.tsx` 整块搬来，JSX 与文案未改）；别再在页面里复制一份大字样式 |
 | `web/src/components/SerialLabel.tsx` | 单张标签的渲染，`PrintLabel` 与 `LabelData` 都在这里；`label.ts` 只放尺寸与版式开关，`print.css` 管 `@page`。**保持原样** |
 | `web/src/labelPrint.tsx` | 全局打印队列（`LabelPrintProvider`、`labelOfSerial`），单据中心补打、批量补打与库位批量补打共用同一个引擎 |
 | `web/src/queryKeys.ts` | `stockKey(...)` —— **库存派生视图的 queryKey 必须用它起头**；`STOCK_VIEWS` 只是给人看的目录，不再参与刷新逻辑 |

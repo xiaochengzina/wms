@@ -8,7 +8,7 @@ import { nextOrderNo } from '../lib/sku.ts';
 import { claimDraft } from '../services/orderSerials.ts';
 import { currentUser, requirePermission } from '../lib/auth.ts';
 import { writeAudit } from '../lib/audit.ts';
-import { parseSnList } from '../services/stock.ts';
+import { parseSnList, TX_OPTIONS } from '../services/stock.ts';
 import { LIMITS } from '../../shared/constants.ts';
 
 /**
@@ -165,7 +165,7 @@ export default async function stocktakeRoutes(app: FastifyInstance) {
           },
         },
       });
-    });
+    }, TX_OPTIONS);
 
     await writeAudit(req, {
       action: 'STOCKTAKE_CREATE',
@@ -279,7 +279,7 @@ export default async function stocktakeRoutes(app: FastifyInstance) {
       const stat = summarize(items);
       await tx.stocktake.update({ where: { id }, data: { scannedCount: stat.scanned } });
       return { updated, added, stat };
-    });
+    }, TX_OPTIONS);
 
     // 盘点扫码以前是这个模块里唯一不写审计的写接口 ——
     // "谁在什么时候盘了哪几台"查不到，而盘点对账争议恰恰最需要这条。

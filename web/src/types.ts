@@ -367,6 +367,11 @@ export interface MachineRecord extends SerialItem {
   timeline: {
     id: string;
     at: string;
+    /**
+     * 这一笔记进流水的真实时刻。撤销腿的 `at` 沿用被冲那一笔（作废单在任何口径净额才为零），
+     * 只看 `at` 分不出谁先发生 —— 时间线必须靠这个字段排序、也才说得清为什么这么排。
+     */
+    recordedAt: string;
     direction: 'IN' | 'OUT';
     bizType: string;
     bizNo: string | null;
