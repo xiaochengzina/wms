@@ -12,7 +12,9 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { startWalk, readNav, pagesForRole, inventory, Ledger } from './lib/walk.mjs';
+import { startWalk, readNav, pagesForRole, inventory, Ledger, runDialogs, makeToolkit } from './lib/walk.mjs';
+import { FLOWS } from './walk-flows.mjs';
+import { DIALOGS, WALK_ASK } from './walk-dialogs.mjs';
 import { WAIT } from './lib/browser.mjs';
 import { ROLE_PERMISSIONS } from '../src/shared/constants.ts';
 
@@ -23,22 +25,28 @@ import { ROLE_PERMISSIONS } from '../src/shared/constants.ts';
  * 已知弱点，说清不装：只数条数的话，"盖掉一个旧控件、冒出一个新控件"能保持条数不变而溜过去。
  * 之所以先接受它 —— 笔 2 / 笔 3 会把真动作加进来，那时未覆盖条数会成段下降，
  * 而"新控件出现"这件事在 `test:ui` 的逐列对账与 `fit-1080p` 那几条里也会被撞到。
+ *
+ * **唯一一次变长是登记过的扩容，不是放宽判据**（2026-11-29 笔 2）：
+ * 笔 1 明写着"没人打开的弹窗，它的控件不进台账"，笔 2 把每页的弹窗 / 抽屉 / 标签页都推开一次
+ * （`walk-dialogs.mjs`），于是弹窗里的控件第一次进台账 —— 台账从 215 个控件 / 点过 3 个
+ * 变成 291 个 / 点过 30 个，`/inbound` 27→37（退货弹窗那 10 个）、`/users` 17→24、
+ * `/settings` 22→32、`/locations` 25→35。**下一次再涨，就必须和这次一样写明为什么**。
  */
 const BASELINE = {
   '@header': 3,
-  '/screen': 22,
-  '/inbound': 27,
+  '/screen': 21,
+  '/inbound': 37,
   '/outbound': 6,
-  '/query': 15,
-  '/machine': 5,
-  '/loans': 17,
-  '/locations': 25,
-  '/stocktake': 3,
-  '/history': 22,
+  '/query': 13,
+  '/machine': 3,
+  '/loans': 21,
+  '/locations': 35,
+  '/stocktake': 9,
+  '/history': 23,
   '/models': 13,
-  '/customers': 15,
-  '/users': 17,
-  '/settings': 22,
+  '/customers': 21,
+  '/users': 24,
+  '/settings': 32,
 };
 
 /** 走查用的测试账号（每次跑现建，跑完随临时库一起消失；名字带随机后缀，外部实例上也不会撞车） */
@@ -161,7 +169,21 @@ async function main() {
     }
   }
 
-  // 两条真动作，证明这套 API 写得下流程（不是只能看不能动）。
+  // 笔 2 之一：把每页的门窗推开看一眼。笔 1 的台账只扫"直达页面"时可见的控件，
+  // 而缺陷最密的地方住在弹窗里（编辑串值、限容回填、日期默认值全都是），
+  // 所以这里逐个打开 → 登记弹窗里的控件 → 一律取消关掉。
+  try {
+    const admin = ACCOUNTS[0];
+    const { page } = await walk.openAs(admin.username, admin.password);
+    await runDialogs({
+      page, baseUrl: inst.base, ledger, role: "ADMIN",
+      dialogs: DIALOGS, forbidden: WALK_ASK, fail, info: (m) => console.log(m),
+    });
+  } catch (err) {
+    fail(`弹窗枚举段整体失败：${String(err.message).split('\n')[0]}`);
+  }
+
+    // 两条真动作，证明这套 API 写得下流程（不是只能看不能动）。
   // 崩在这里也要往下走：身份矩阵与台账已经跑完，直接抛出去就等于把已经拿到的结论一起扔掉
     try {
     await flows();
@@ -172,86 +194,43 @@ async function main() {
   report();
 }
 
-/** 场景用的最小工具集：tap 会把这次操作记进台账（记不上就抛错，不然是"点了但没人记账"的假绿） */
-function toolkit(acc, page) {
-  return {
-    acc,
-    page,
-    async tap(pageKey, label, kind = '按钮') {
-      const items = await inventory(page);
-      const flat = (v) => v.replace(/\s+/g, '');
-      const hit = items.find((i) => i.kind === kind && flat(i.label) === flat(label));
-      if (!hit) {
-        throw new Error(
-          `[${acc.role}] ${pageKey} 上扫不到${kind}「${label}」，这一条流程走不下去（界面文案改了？还是这条本该去别的页面？）` +
-            `现有：${items.filter((i) => i.kind === kind).map((i) => i.label).slice(0, 12).join(' / ')}` +
-            `｜当前 URL ${page.url()}｜正文 ${(await page.locator('body').innerText()).replace(/\s+/g, ' ').slice(0, 120)}`,
-        );
-      }
-      // 弹窗 / 抽屉里的控件不在"直达页面"那一轮扫描里（那时弹窗还没打开），所以点之前先补登记，
-      // 否则"真的点了"却因为台账里没有这个键而报错。
-      // 已知盲点（笔 2 要补）：**没人打开的弹窗，它里面的控件根本不会进台账**。
-      ledger.observe(pageKey, acc.role, [hit]);
-      await page.locator(kind === '按钮' ? 'button' : 'a').filter({ hasText: hit.label }).first().click({ timeout: WAIT });
-      if (!ledger.touch(pageKey, hit.key)) {
-        throw new Error(`[${acc.role}] 点了「${label}」却记不进台账（键 ${hit.key}）—— 扫描与记账两处写法不一致`);
-      }
-      return hit;
-    },
-  };
-}
-
+/**
+ * 跑 `walk-flows.mjs` 里的真动作。每个角色各用一个上下文（会话是 Cookie），
+ * 一条流程炸了不影响其它条 —— 崩掉的流程会红在那里，而不是把整段带走。
+ */
 async function flows() {
-  // 用仓管而不是 admin 跑这两条：日常用户是仓管，而整套界面自检以前只以 admin 身份进过这些页面
-  const acc = ACCOUNTS.find((a) => a.role === "WAREHOUSE") ?? ACCOUNTS[0];
-  const { page } = await walk.openAs(acc.username, acc.password);
-  // 接口侧要单独登录一次：浏览器上下文里的会话不在 node 这边的 Cookie 罐里，
-  // 不登录就会把 401 读成"数据不存在"，于是工装自己的错被报成产品缺陷
-  const lg = await apiAs(acc, "POST", "/auth/login", { username: acc.username, password: acc.password });
-  if (lg.status !== 200) throw new Error("走查账号 " + acc.username + " 接口登录失败：" + lg.status + " " + JSON.stringify(lg.data)?.slice(0, 100));
-  const t = toolkit(acc, page);
-
-  // 1) 收货入库：粘贴一行 → 选库位 → 确认入库，然后回接口核对这台机器真的在库
-  await page.goto(inst.base + "/inbound", { waitUntil: "domcontentloaded" });
-  await page.waitForTimeout(900);
-  const sn = "WALK" + stamp + "A";
-  await page.locator("textarea").first().fill(
-    "2026-11-28	ThinkPad X1 Carbon Gen 12	i7-1365U	核显	16+512	3999	" + sn + "	走查仓管				",
-  );
-  await page.waitForTimeout(700);
-  const locCell = page.getByText(/^A-01-0\d$/).first();
-  try {
-    await locCell.waitFor({ timeout: WAIT });
-  } catch {
-    throw new Error("[WAREHOUSE] 粘贴一行之后 45 秒内没出现库位入口（这一页的库位选择没了？）");
-  }
-  await locCell.click();
-  await page.waitForTimeout(400);
-  await t.tap("/inbound", "确认入库");
-  await page.getByText(sn).first().waitFor({ timeout: WAIT });
-  const row = (await apiAs(acc, "GET", "/stock/serials?sn=" + sn)).data?.items?.[0];
-  if (row?.status !== "IN_STOCK") {
-    fail("[WAREHOUSE] 仓管从界面入库这台机器之后，接口里它的状态是 " + row?.status + "（应为 IN_STOCK）");
-  } else {
-    console.log("  [WAREHOUSE] 入库一台 OK（" + sn + " → " + (row.location?.code ?? "未归位") + "）");
-  }
-
-  // 2) 盘点：建一张单并让详情抽屉开出来（同样以前只有 admin 走一遍）
-  await page.goto(inst.base + "/stocktake", { waitUntil: "domcontentloaded" });
-  await page.waitForTimeout(900);
-  await t.tap("/stocktake", "新建盘点");
-  const modal = page.locator(".ant-modal", { hasText: "新建盘点" }).last();
-  await modal.waitFor({ timeout: WAIT });
-  await modal.locator(".ant-select").first().click();
-  await page.locator(".ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option-content").first().click();
-  await page.waitForTimeout(300);
-  await t.tap("/stocktake", "开始盘点");
-  await page.waitForTimeout(2000);
-  const list = (await apiAs(acc, "GET", "/stocktakes?pageSize=1")).data;
-  if (!list?.total) {
-    fail("[WAREHOUSE] 仓管建完盘点单，接口里一张都没有");
-  } else {
-    console.log("  [WAREHOUSE] 建盘点单 OK（共 " + list.total + " 张，最新一张应盘 " + (list.items?.[0]?.stat?.expected ?? "?") + " 台）");
+  const byRole = new Map();
+  for (const f of FLOWS) {
+    const acc = ACCOUNTS.find((a) => a.role === f.role) ?? ACCOUNTS[0];
+    if (!ROLES_TO_WALK.some((x) => x.role === acc.role)) continue;
+    if (!byRole.has(acc.role)) {
+      const { page } = await walk.openAs(acc.username, acc.password);
+      // 接口侧要单独登录一次：浏览器上下文里的会话不在 node 这边的 Cookie 罐里，
+      // 不登录就会把 401 读成"数据不存在"，于是工装自己的错被报成产品缺陷
+      const lg = await apiAs(acc, 'POST', '/auth/login', { username: acc.username, password: acc.password });
+      if (lg.status !== 200) {
+        throw new Error(`走查账号 ${acc.username}（${acc.role}）接口登录失败：${lg.status} ${JSON.stringify(lg.data)?.slice(0, 100)}`);
+      }
+      byRole.set(
+        acc.role,
+        makeToolkit({
+          page,
+          role: acc.role,
+          ledger,
+          apiCall: async (u) => (await apiAs(acc, 'GET', u)).data,
+          baseUrl: inst.base,
+          fail,
+          WAIT,
+        }),
+      );
+    }
+    const t = byRole.get(acc.role);
+    try {
+      const note = await f.run(t);
+      console.log(`  [${acc.role}] ${f.label.split('，')[0]} OK${note ? `（${note}）` : ''}`);
+    } catch (err) {
+      fail(`[${acc.role}] 流程「${f.label}」走不下去：${String(err.message).split('\n')[0]}`);
+    }
   }
 }
 

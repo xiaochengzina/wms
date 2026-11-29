@@ -156,6 +156,80 @@ export async function startWalk({ name = 'walk' } = {}) {
 }
 
 /**
+ * 把一页上的弹窗 / 抽屉 / 标签页逐个推开看一眼，登记里面的控件，然后关掉。
+ *
+ * 三条硬规矩（都是这一层自己该守的，不靠调用方记得）：
+ *  1. **一律取消，绝不提交**：有「取消」就点取消，没有就 Esc；关不掉本身就算一条缺陷。
+ *  2. **危险入口一律不点**：`forbidden` 里的标签（恢复数据 / 回到上一版 …）出现了就报错。
+ *     这条做成机械检查，而不是靠名单写在注释里 —— 名单会过期，检查不会。
+ *  3. 打不开、或打开的是另一个弹窗 → 红（"门窗推不开"和"房间是空的"是两件事，都得说）。
+ */
+export async function runDialogs({ page, baseUrl, ledger, role, dialogs, forbidden = [], fail, info }) {
+  for (const d of dialogs) {
+    const label = d.opener ?? d.openerCell ?? d.tab;
+    if (forbidden.some((f) => label.includes(f))) {
+      fail(`${d.page} 的弹窗入口「${label}」在禁点名单里，却不该出现在枚举表`);
+      continue;
+    }
+    await page.goto(`${baseUrl}${d.page}`, { waitUntil: 'domcontentloaded' });
+    await page.waitForTimeout(900);
+
+    let target;
+    if (d.tab) target = page.locator('.ant-tabs-tab', { hasText: d.opener }).first();
+    else if (d.row) {
+      // 行内操作列用 role=button 找（`ui-check` 里跑通的就是这个写法）。
+      // 别改成"先定位 tbody tr 再找按钮"：antd 的 tbody 第一行可能是量宽行 / 空态占位行，
+      // 那样 count() 永远是 0，症状长得像"这一页没有数据"。
+      target = page.getByRole('button', { name: d.opener }).first();
+    } else if (d.openerCell) {
+      // 热力图那些格子靠 aria-label 认（可见文本里没有"库位 A-01-01"这一整串）
+      target = page.locator(`[aria-label*="${d.openerCell}"]`).first();
+    } else target = page.locator('button', { hasText: d.opener }).first();
+
+    if ((await target.count()) === 0) {
+      fail(`${d.page} 上找不到弹窗入口「${label}」${d.row ? '（表格里第一行没有这个操作？可能是这一页没有数据）' : ''}`);
+      continue;
+    }
+    // 点之前先登记入口本身（页面级按钮在直达那一轮已经登记，行内 / 标签页的可能是新键）
+    const before = await inventory(page);
+    const openerItem = before.find((i) => (i.label ?? '').replace(/\s+/g, '').includes(String(label).replace(/\s+/g, '')));
+    if (openerItem) ledger.observe(d.page, role, [openerItem]);
+
+    await target.click({ timeout: 15_000 });
+    await page.waitForTimeout(900);
+
+    const overlay = page.locator('.ant-modal-wrap, .ant-drawer-open').filter({ hasNot: page.locator('[style*="display: none"]') }).last();
+    if (!d.tab) {
+      const visible = await overlay.isVisible().catch(() => false);
+      if (!visible) {
+        fail(`${d.page} 点「${label}」之后没有弹出任何窗口`);
+        continue;
+      }
+      const text = (await overlay.innerText().catch(() => '')).replace(/\s+/g, '');
+      if (d.contains && !text.includes(d.contains.replace(/\s+/g, ''))) {
+        fail(`${d.page} 点「${label}」弹出的不是预期的那个窗（正文里找不到「${d.contains}」）`);
+      }
+    }
+
+    // 弹窗开着的时候扫一遍控件：这些键在"直达页面"那一轮是扫不到的（那时窗还没开）
+    const withDialog = await inventory(page);
+    ledger.observe(d.page, role, withDialog);
+    if (openerItem) ledger.touch(d.page, openerItem.key);
+
+    // 关掉：优先点取消，没有取消就 Esc；确认框的取消叫「取消」，弹窗的关闭按钮是 X
+    const cancel = page.locator('.ant-modal-wrap button, .ant-drawer-open button').filter({ hasText: /取\s*消|关\s*闭/ }).last();
+    if ((await cancel.count()) > 0) await cancel.click({ timeout: 8000 }).catch(() => undefined);
+    else await page.keyboard.press('Escape').catch(() => undefined);
+    await page.waitForTimeout(700);
+    if (!d.tab) {
+      const still = await page.locator('.ant-modal-wrap:visible, .ant-drawer-open').count();
+      if (still > 0) fail(`${d.page} 的「${label}」弹窗关不掉（还留着 ${still} 层遮罩，后续步骤会被吃掉点击）`);
+    }
+    info?.(`  ${d.page} 「${label}」OK（弹窗内控件累计 ${withDialog.length} 个）`);
+  }
+}
+
+/**
  * 台账：`touched` 是"这一轮真的被点过/填过"的控件键，`seen` 是"看见过"的。
  * 未覆盖 = `seen - touched`。**只有 seen 没有 touched 的账，就等于没记**：
  * 所以 `bless` 会把当前名单原样打出来，贴回脚本当棘轮基线（只许变短）。
@@ -210,4 +284,78 @@ export class Ledger {
     }
     return byPage;
   }
+}
+
+/**
+ * 流程用的最小工具集。
+ *
+ * 为什么每个动作都要经过它而不是直接用 Playwright 对象：**它顺手把"这个控件被操作过"记进台账**。
+ * 记不上就抛错 —— 否则场景写错一个标签名，每步都显示 ✓ 而覆盖率一步没动（笔 1 就靠这条
+ * 抓出了"kind 记成 button 而场景写 按钮"这类自己骗自己的写法）。
+ */
+export function makeToolkit({ page, role, ledger, apiCall, baseUrl, fail, WAIT }) {
+  const norm = (v) => (v ?? '').replace(/\s+/g, '');
+
+  async function findControl(pageKey, label, kind) {
+    const items = await inventory(page);
+    ledger.observe(pageKey, role, items);
+    const hit = items.find((i) => (!kind || i.kind === kind) && norm(i.label).includes(norm(label)));
+    if (!hit) {
+      throw new Error(
+        `[${role}] ${pageKey} 上找不到${kind ?? '控件'}「${label}」` +
+          `｜现有：${items.filter((i) => !kind || i.kind === kind).map((i) => i.label).slice(0, 12).join(' / ')}` +
+          `｜URL ${page.url()}｜正文 ${(await page.locator('body').innerText()).replace(/\s+/g, ' ').slice(0, 120)}`,
+      );
+    }
+    return hit;
+  }
+
+  return {
+    page,
+    role,
+    fail,
+    async goto(pageKey) {
+      await page.goto(baseUrl + pageKey, { waitUntil: 'domcontentloaded' });
+      await page.waitForTimeout(1000);
+      await findControl(pageKey, '', null).catch(() => null); // 先登记这一页的控件，后面 tap 才记得上
+    },
+    async api(p) {
+      return apiCall(p);
+    },
+    async tap(pageKey, label, kind = '按钮') {
+      const hit = await findControl(pageKey, label, kind);
+      await page.locator(kind === '按钮' ? 'button' : 'a').filter({ hasText: hit.label }).first().click({ timeout: WAIT });
+      if (!ledger.touch(pageKey, hit.key)) throw new Error(`[${role}] 点了「${label}」却记不进台账（键 ${hit.key}）`);
+      return hit;
+    },
+    /** 往输入框 / 文本框里写东西也算一次真实操作（很多缺陷只在"填了值之后"才出现） */
+    async fill(pageKey, label, value) {
+      const hit = await findControl(pageKey, label, null);
+      const box = page.getByPlaceholder(hit.label.slice(0, 12)).first();
+      if ((await box.count()) === 0) throw new Error(`[${role}]「${label}」在台账里，但按占位符找不到输入框`);
+      await box.fill(value);
+      await page.waitForTimeout(600);
+      if (!ledger.touch(pageKey, hit.key)) throw new Error(`[${role}] 填了「${label}」却记不进台账`);
+      return box;
+    },
+    async selectOption(pageKey, label, optionText) {
+      const hit = await findControl(pageKey, label, '下拉');
+      await page.locator('.ant-select').filter({ hasText: hit.label }).first().click({ timeout: WAIT });
+      await page
+        .locator('.ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option-content')
+        .filter({ hasText: optionText })
+        .first()
+        .click({ timeout: WAIT });
+      await page.waitForTimeout(500);
+      if (!ledger.touch(pageKey, hit.key)) throw new Error(`[${role}] 选了「${label}」却记不进台账`);
+    },
+    async waitForOverlayGone() {
+      await page
+        .waitForSelector('.ant-modal-wrap:visible, .ant-drawer-open', { state: 'hidden', timeout: 12_000 })
+        .catch(() => fail('还有弹窗 / 抽屉没关掉，后续步骤会被遮罩吃掉点击'));
+    },
+    async timelineItems() {
+      return page.locator('.ant-timeline-item').allInnerTexts();
+    },
+  };
 }

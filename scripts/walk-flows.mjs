@@ -1,0 +1,148 @@
+/**
+ * 笔 2 之二：**真动作流程**（每条都必须落到接口能核对的结果上）。
+ *
+ * 与 `ui-check` 的分工不是"再点一遍"，而是**换人来点**：`ui-check` 全程以 admin 操作
+ * （`ui-check.mjs:211` 是它唯一一次界面登录），而日常用这套系统的是仓管。
+ * 同一个按钮在不同角色下的可见性与"做完之后账对不对"，以前没有一支自检从界面层验过。
+ *
+ * 约定：界面弹了提示不等于账落下了，所以每条流程后面都跟着一次接口回读；
+ * 真值一律从接口拿，不从界面拿。工具集（tap / fill / selectOption）会把这次操作记进台账，
+ * 记不上就抛错。
+ */
+export const FLOWS = [
+  {
+    page: '/screen',
+    role: 'ADMIN',
+    label: '大屏扫一台机器，定位弹窗必须给出它所在的那一格',
+    async run(t) {
+      const row = await pickInStock(t);
+      await t.goto('/screen');
+      const box = await t.fill('/screen', '扫描 / 输入序列号后回车', row.sn);
+      await box.press('Enter');
+      const modal = t.page.locator('.ant-modal', { hasText: '这台机器在库位' }).last();
+      await modal.waitFor({ timeout: 20_000 });
+      const shown = (await modal.innerText()).replace(/\s+/g, '');
+      const want = (row.location?.code ?? '未归位').replace(/\s+/g, '');
+      if (!shown.includes(want)) {
+        t.fail(`大屏定位「${row.sn}」显示的不是它所在的 ${want}：${shown.slice(0, 80)}`);
+      }
+      await modal.locator('.ant-modal-close').first().click().catch(() => undefined);
+      await t.waitForOverlayGone();
+      return `${row.sn} → ${row.location?.code ?? '未归位'}`;
+    },
+  },
+  {
+    page: '/query',
+    role: 'WAREHOUSE',
+    label: '仓管在库位查询里按 SN 查得到这台机器',
+    async run(t) {
+      const row = await pickInStock(t);
+      await t.goto('/query');
+      await t.fill('/query', '扫码或输入', row.sn);
+      await t.tap('/query', '查询');
+      await t.page.waitForTimeout(1200);
+      const text = await t.page.locator('body').innerText();
+      if (!text.includes(row.sn)) t.fail(`[WAREHOUSE] 库位查询界面上查不到刚在库的 ${row.sn}`);
+      const hit = (await t.api(`/stock/serials?sn=${row.sn}`))?.items?.[0];
+      if (hit?.sn !== row.sn) t.fail(`界面说查到了 ${row.sn}，接口却没查到（两边各说一套）`);
+      return row.sn;
+    },
+  },
+  {
+    page: '/machine',
+    role: 'WAREHOUSE',
+    label: '仓管在单据中心查履历：界面画的条数不得少于接口给的流水数',
+    async run(t) {
+      const row = await pickInStock(t);
+      await t.goto('/machine');
+      await t.fill('/machine', '扫码枪扫一下', row.sn);
+      await t.tap('/machine', '查履历');
+      await t.page.getByText(`机器档案 · ${row.sn}`).waitFor({ timeout: 20_000 });
+      await t.page.waitForTimeout(800);
+      const items = await t.timelineItems();
+      const rec = await t.api(`/stock/serial/${row.sn}`);
+      const n = (rec?.timeline ?? []).length;
+      if (items.length === 0) t.fail(`[WAREHOUSE] 单据中心里 ${row.sn} 的履历一条都没画`);
+      if (n === 0) t.fail(`接口说这台机器有 0 条流水（不对，至少该有一条入库）`);
+      // 流水 + 库位移动两块并成一条时间线，界面条数只多不少
+      if (items.length && items.length < n) t.fail(`履历界面画了 ${items.length} 条，接口光流水就有 ${n} 条`);
+      return `${row.sn}：${items.length} 条 / 接口流水 ${n} 条`;
+    },
+  },
+  {
+    page: '/outbound',
+    role: 'WAREHOUSE',
+    label: '仓管出库一台 → 到出入库记录里点「作废」→ 机器必须回到在库（整条链在界面上走通）',
+    async run(t) {
+      const row = await pickInStock(t);
+      const cust = await pickCustomer(t);
+      await t.goto('/outbound');
+      await t.fill('/outbound', '把光标放在这里，逐台扫码', row.sn);
+      await t.page.waitForTimeout(1500);
+      const modelName = row.product?.name ?? '';
+      if (modelName && !(await t.page.locator('body').innerText()).includes(modelName)) {
+        t.fail(`[WAREHOUSE] 扫码框粘了 ${row.sn}，核对卡却没认出这台机器的型号「${modelName}」`);
+      }
+      await t.selectOption('/outbound', '选择客户', cust.name);
+      await t.tap('/outbound', '确认出库');
+      // 出库要**二次确认**（modal.confirm）—— 少了这一刀，机器根本不会被扣减，
+      // 而界面上一句"完成，共 N 台"照样弹（这条是我自己踩出来的：第一次跑就在报"机器还是 IN_STOCK"）
+      const ok = t.page.locator('.ant-modal-confirm .ant-btn-primary').first();
+      await ok.waitFor({ timeout: 15_000 });
+      await ok.click();
+      await t.page.getByText(/完成，共 \d+ 台/).first().waitFor({ timeout: 25_000 });
+      await t.page.waitForTimeout(1200);
+      await t.waitForOverlayGone();
+      const afterOut = (await t.api(`/stock/serials?sn=${row.sn}`))?.items?.[0];
+      if (afterOut?.status !== 'SOLD') {
+        t.fail(`界面上出库成功，接口里这台机器却是 ${afterOut?.status}（应为已售）`);
+        return null;
+      }
+
+      await t.goto('/history');
+      const rowLoc = t.page.locator('tbody tr').filter({ hasText: row.sn }).first();
+      if ((await rowLoc.count()) === 0) throw new Error(`出入库记录第一页找不到含 ${row.sn} 的那一行`);
+      await rowLoc.locator('button', { hasText: '作废' }).first().click();
+      await t.page.waitForTimeout(800);
+      const confirm = t.page.locator('.ant-modal-wrap').filter({ hasText: '作废' }).last();
+      await confirm.waitFor({ timeout: 15_000 });
+      await confirm.locator('button').filter({ hasText: /确定作废/ }).first().click();
+      await t.page.waitForTimeout(2500);
+      await t.waitForOverlayGone();
+      const back = (await t.api(`/stock/serials?sn=${row.sn}`))?.items?.[0];
+      if (back?.status !== 'IN_STOCK') {
+        t.fail(`界面上作废成功，接口里这台机器却还是 ${back?.status} —— 红冲没把机器放回在库`);
+      }
+      return `${row.sn} 出库 → 界面作废 → 回到 ${back?.status}`;
+    },
+  },
+  {
+    page: '/settings',
+    role: 'ADMIN',
+    label: '系统设置点「立即备份」，备份文件数必须真的 +1',
+    async run(t) {
+      await t.goto('/settings');
+      const before = ((await t.api('/system/backups'))?.files ?? []).length;
+      await t.tap('/settings', '立即备份');
+      await t.page.waitForTimeout(3000);
+      const after = ((await t.api('/system/backups'))?.files ?? []).length;
+      if (after <= before) t.fail(`点「立即备份」之后备份文件还是 ${after} 份（之前 ${before}），界面那句成功是空的`);
+      return `备份 ${before} → ${after} 份`;
+    },
+  },
+];
+
+async function pickInStock(t) {
+  const d = await t.api('/stock/serials?status=IN_STOCK&pageSize=1');
+  const row = (d?.items ?? [])[0];
+  if (!row) throw new Error('临时实例里没有一台在库机器，走查流程走不下去');
+  return row;
+}
+
+async function pickCustomer(t) {
+  const d = await t.api('/partners');
+  const list = d?.items ?? d ?? [];
+  const cust = list.find((p) => p.type === 'CUSTOMER' && p.active !== false);
+  if (!cust) throw new Error('演示库里没有可用客户，出库这条流程走不下去');
+  return cust;
+}
