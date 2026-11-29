@@ -240,6 +240,11 @@ const SIZE_SOFT = 400;
 // 2026-11-29 删掉一行：routes/history.ts 462 → 108，按**依赖不同**切进 routes/history/ 三片
 // （query 取数 170 / sheets 表形状 77 / moves 原生 SQL 与批次折叠 141），
 // 端点注册全部留在原文件的字面量里 —— 挪走就会被 docs-drift 的静态扫描看不见，文档可以随便漂。
+// 2026-11-29 第二刀，同一套切法：routes/inbound.ts 499 → 236，切进 routes/inbound/ 四片
+// （list 列表筛选 28 / draft 入参契约与草稿校验 100 / quick 粘贴入库 128 / return 退货入库 102）。
+// 这里也不按端点切：八个端点里真正有逻辑的只有建单/改单/粘贴/退货四条，而它们的依赖本来就没有交集
+// （校验与跨单据占位 / Excel 整行解析 + 型号 upsert / SN 反查 + 当初入库人）。按端点切只会得到
+// 四个两行的薄文件；按依赖切之后，注册那一侧只剩 parse → 调实现 → 写审计 → 拼响应。
 const SIZE_BASELINE = {
   'web/src/pages/Inbound.tsx': 576,
   'web/src/pages/Screen.tsx': 683,
@@ -248,7 +253,6 @@ const SIZE_BASELINE = {
   'web/src/pages/Loans.tsx': 692,
   'web/src/pages/Outbound.tsx': 592,
   'web/src/pages/Users.tsx': 500,
-  'src/server/routes/inbound.ts': 500,
   'web/src/pages/Locations.tsx': 490,
   'src/server/index.ts': 463,
 };
