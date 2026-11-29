@@ -13,7 +13,7 @@ export const FLOWS = [
   {
     page: '/screen',
     role: 'ADMIN',
-    label: '大屏扫一台机器，定位弹窗必须给出它所在的那一格',
+    label: '大屏扫一台机器，定位弹窗必须给出它所在的那一格（回车与「定位库位」两条路径都走）',
     async run(t) {
       const row = await pickInStock(t);
       await t.goto('/screen');
@@ -28,7 +28,45 @@ export const FLOWS = [
       }
       await modal.locator('.ant-modal-close').first().click().catch(() => undefined);
       await t.waitForOverlayGone();
-      return `${row.sn} → ${row.location?.code ?? '未归位'}`;
+
+      // 第二条路径：不回车，点 `Input.Search` 那个 enterButton「定位库位」。
+      // 它和回车走的是同一个 `onLocate`，但**按钮渲染与点击绑定是另一段代码** ——
+      // 台账里这条以前一直算"从没被点过"（2026-11-30）。
+      await t.fill('/screen', '扫描 / 输入序列号后回车', row.sn);
+      await t.tap('/screen', '定位库位');
+      const modal2 = t.page.locator('.ant-modal', { hasText: '这台机器在库位' }).last();
+      await modal2.waitFor({ timeout: 20_000 });
+      const shown2 = (await modal2.innerText()).replace(/\s+/g, '');
+      if (!shown2.includes(want)) {
+        t.fail(`点「定位库位」按钮定位「${row.sn}」显示的不是 ${want}：${shown2.slice(0, 80)}`);
+      }
+      await modal2.locator('.ant-modal-close').first().click().catch(() => undefined);
+      await t.waitForOverlayGone();
+
+      // 清除 ×：组件自己的像素、不进台账，但用户靠它复位搜索框，所以要按行为断言一次
+      await t.clearField('/screen', '扫描 / 输入序列号后回车');
+      return `${row.sn} → ${row.location?.code ?? '未归位'}（回车与按钮两条路径都对、清除 × 能用）`;
+    },
+  },
+  {
+    page: '/screen',
+    role: 'ADMIN',
+    label: '顶栏「切换菜单」折叠：侧栏宽度真的变了，再点一次能展开回原宽',
+    async run(t) {
+      // 折叠状态会写进 localStorage（`wms.sider.collapsed`），所以这一步必须**点回原状**再退出，
+      // 否则后面的步骤是在折叠布局里跑的（窄侧栏会让菜单项文字消失，症状像"入口没了"）
+      await t.goto('/screen');
+      const w = () => t.page.locator('.ant-layout-sider').first().evaluate((e) => e.getBoundingClientRect().width);
+      const before = await w();
+      await t.tapHeader('@header', '切换菜单');
+      await t.page.waitForTimeout(900);
+      const after = await w();
+      if (!(after < before)) t.fail(`点「切换菜单」之后侧栏宽度没变（${Math.round(before)} → ${Math.round(after)} px）`);
+      await t.tapHeader('@header', '切换菜单');
+      await t.page.waitForTimeout(900);
+      const back = await w();
+      if (Math.abs(back - before) > 2) t.fail(`再点一次没展开回原宽（${Math.round(before)} → ${Math.round(back)} px）`);
+      return `侧栏 ${Math.round(before)} → ${Math.round(after)} → ${Math.round(back)} px`;
     },
   },
   {

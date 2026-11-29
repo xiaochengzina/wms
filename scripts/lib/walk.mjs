@@ -63,7 +63,16 @@ export async function inventory(page, within) {
       // 于是"建盘点单"这条流程永远扫不到「开始盘点」，症状长得像界面少了按钮）。
       !!el.closest('[style*="display: none"]') ||
       el.getAttribute('type') === 'hidden' ||
-      el.getAttribute('type') === 'file';
+      el.getAttribute('type') === 'file' ||
+      // **组件自带的装饰性按钮不进台账**（清除 × / 密码眼睛 / 弹窗右上 X）。
+      // 它们是 antd 自己的像素，走的是组件内部的 `onClear` / `onCancel`，不会因为我们的改动而坏；
+      // 而它们的 `aria-label` 来自 antd 的 zh_CN locale（`global.clear = '清除'`），
+      // 不排掉的话每个 `allowClear` 输入框都给台账添一条 `按钮|清除` ——
+      // 本轮实测：未覆盖 253 条里有 26 条是这类（`清除` 11 页 + `关闭` 13 处 + `显示` 2 处），
+      // 把真正"没人点过的功能入口"埋在噪声里。类名是 2026-11-30 用临时实例现场量的
+      // （`.artifacts/probe-chrome.mjs`，脚本已删，结论在这），**别改成按标签名排除** ——
+      // 标签随语言包变，而且那正是"第二处真相"。
+      el.closest('.ant-input-clear-icon, .ant-input-password-icon, .ant-select-clear, .ant-modal-close, .ant-drawer-close');
     const out = [];
     const seen = new Map();
     for (const el of nodes) {
@@ -488,6 +497,33 @@ export function makeToolkit({ page, role, ledger, apiCall, baseUrl, fail, WAIT, 
       }
       await page.locator('.ant-modal-wrap button, .ant-drawer-open button').filter({ hasText: hit.label }).first().click({ timeout: WAIT });
       if (!ledger.touch(scopeKey, hit.key)) throw new Error(`[${role}] 点了弹窗里的「${label}」却记不进台账（键 ${hit.key}）`);
+    },
+    /**
+     * 点顶栏那种纯图标按钮（`button[aria-label=…]`）。顶栏在 `inventory()` 里被刻意排除
+     * （全站共用，由 walkthrough 的顶栏扫描单独记账），所以这里按同一套键规则复现它的键。
+     */
+    async tapHeader(scopeKey, aria) {
+      const loc = page.locator(`button[aria-label="${aria}"]`).first();
+      if ((await loc.count()) === 0) throw new Error(`[${role}] 顶栏找不到「${aria}」｜URL ${page.url()}`);
+      const key = `按钮|${aria.slice(0, 26)}`;
+      ledger.observe(scopeKey, role, [{ kind: '按钮', label: aria.slice(0, 26), key }]);
+      await loc.click({ timeout: WAIT });
+      if (!ledger.touch(scopeKey, key)) throw new Error(`[${role}] 点了顶栏「${aria}」却记不进台账`);
+    },
+    /**
+     * 验证输入框自带的那个清除 × 真能把框清空。
+     * 它**不进台账**（组件自己的像素，见 `inventory()` 的排除名单），但"传了 `allowClear`
+     * 却没渲染出来 / 清了个寂寞"是会被用户撞见的缺陷，所以在这里按行为断言一次。
+     */
+    async clearField(pageKey, placeholder) {
+      const box = page.getByPlaceholder(placeholder).first();
+      if ((await box.count()) === 0) throw new Error(`[${role}] ${pageKey} 找不到占位符「${placeholder}」的输入框`);
+      const icon = page.locator('.ant-input-affix-wrapper').filter({ has: box }).locator('.ant-input-clear-icon').first();
+      if ((await icon.count()) === 0) throw new Error(`[${role}]「${placeholder}」这个框没渲染出清除按钮（allowClear 没生效？）`);
+      await box.fill('走查清除探针');
+      await icon.click({ timeout: WAIT });
+      const left = await box.inputValue();
+      if (left !== '') throw new Error(`[${role}] 点了清除 × 之后框里还剩「${left}」`);
     },
     /** antd 的 message 提示文本（"界面弹了提示"不等于账落下了，但错误提示本身就是界面行为） */
     async toastText() {
