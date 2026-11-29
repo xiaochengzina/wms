@@ -721,3 +721,16 @@ test('开机自启：读回来的值按 base64 解码 —— 换成直接打印�
   assert.equal(decodeRegValue('无法将术语识别为 cmdlet'), null, '报错文本不能当路径用');
 });
 
+
+test('走查工装能真读到导航表（ADMIN 看到全部页，只读角色少几页）', async () => {
+  // 2026-11-30 把 `readNav` 挪进 `lib/nav.mjs` 时撞上：`export { readNav } from './nav.mjs'`
+  // 只是**转出**，不会在本模块生成本地绑定，于是 `pagesForRole` 里那句调用是 ReferenceError。
+  // `tsc` 不管（.mjs），`npm run check` 也不跑走查 —— 这个错会一路潜伏到 `test:browser` 才炸。
+  // 所以把"能不能真的调用到"钉进单测：import 写歪、NAV 解析改坏，都在这里当场红。
+  const { readNav, pagesForRole } = await import('./lib/walk.mjs');
+  const nav = readNav();
+  assert.ok(nav.length >= 8, `NAV 只解析出 ${nav.length} 项，解析八成失败了（不是"系统只有这么点页面"）`);
+  assert.ok(nav.every((n) => n.key.startsWith('/') && n.label && n.perm), '导航项必须齐 key / label / perm');
+  assert.equal(pagesForRole('ADMIN').length, nav.length, 'ADMIN 应当看到全部页面');
+  assert.ok(pagesForRole('VIEWER').length < nav.length, '只读角色不该看到全部页面');
+});

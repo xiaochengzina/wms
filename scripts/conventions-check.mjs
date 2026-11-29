@@ -763,6 +763,90 @@ const SIZE_BASELINE = {
   }
 }
 
+// ---------------------------------------------------------------- 18) 手机端自检必须逐页走到
+// `scripts/mobile-check.mjs` 里"这一页要不要看"是**手写的一串 step()**，它不读导航表 ——
+// 所以新加一个页面时，桌面那边（`test:walk` 的身份矩阵）会红，手机端不会：
+// 390×844 的横向溢出恰恰是最容易只在新页面出现的那类问题。
+// 而且本轮盘点时发现文档里"覆盖全部 15 页"对不上任何一种口径（NAV 13 页 / 页面组件 14 个 /
+// mobile 的 step 15 个，其中两个不是页面）—— 手抄的数一多就等着漂，这里改成从 `AppShell.tsx` 现读。
+{
+  const { readNav } = await import('./lib/nav.mjs');
+  // 必须过 `codeOnly`：把进页面的那一行注释掉，算不算"走过了"？不剥注释的话答案会是"算"
+  // （变异测试就是这样撞出来的：`// await nav('系统设置');` 仍然被正则数进去）
+  const src = codeOnly(fs.readFileSync(path.join(ROOT, 'scripts', 'mobile-check.mjs'), 'utf8'));
+  const navs = readNav();
+  const called = [...src.matchAll(/nav\('([^']+)'\)/g)].map((m) => m[1]);
+  if (called.length < 8) {
+    fails.push({
+      label: '手机端覆盖对账没干活（`nav()` 调用少于 8 次）',
+      hits: [`实际 ${called.length} 次`],
+      hint: '要么 mobile-check 的写法变了（不再用 nav(标签) 进页面），要么它真的空了。两种都不能让它继续打印 ✓。',
+    });
+  } else {
+    // 进页面只有两种合法证据：`nav('<标签>')`，或按路由 `goto(BASE + '/<key>')`。
+    // **不能写成"标签名在文件里出现过"** —— 那第一版就是这么写的，`measure('系统设置')` 里
+    // 就有这三个字，于是我把 `nav('系统设置')` 注释掉它照样打印 ✓（假绿）。
+    // 登录后直接落地的那一页（库存大屏）不调任何跳转，用下面的例外名单点名它并写明理由。
+    const LANDED = { '/screen': '登录后就落在这页，step(screen) 直接量它' };
+    const entered = (n) => called.includes(n.label) || src.includes(`'${n.key}'`) || LANDED[n.key];
+    const missed = navs.filter((n) => !entered(n));
+    const stale = [...new Set(called)].filter((l) => !navs.some((n) => n.label === l));
+    const hits = [
+      ...missed.map((n) => `${n.key}（${n.label}）在导航表里，但 mobile-check 从没进过这一页`),
+      ...stale.map((l) => `mobile-check 还在点「${l}」，可它已经不在导航表里了（页面改名或被删 —— 这一步会超时，却不会有人说为什么）`),
+    ];
+    if (hits.length) {
+      fails.push({
+        label: '手机端逐页覆盖与导航表不一致',
+        hits,
+        hint: '在 scripts/mobile-check.mjs 里补一个 step 并真的进这一页：`await nav(' + "'<菜单标签>'" + ')`，或按路由 `goto(BASE + "/<路由>")`。'
+          + '登录后不用点就落地的那一页，写进本规则里的 LANDED 例外名单并写明理由。依据只有一份：web/src/ui/AppShell.tsx 的 NAV。',
+      });
+    } else {
+      notes.push(`✓ 手机端逐页覆盖对得上导航表（NAV ${navs.length} 页全部走到：${called.length} 页靠 nav() 进，`
+        + `其余靠路由或"登录后落地"的例外名单）`);
+    }
+  }
+}
+
+// ---------------------------------------------------------------- 19) 注入的假故障要登记，登记了要撤销
+// `ui-check` 靠 `plannedFail` 告诉全局监听器"这条 5xx 是我自己造的"。两侧都会出错，而且都不是崩溃：
+// 漏登记 = 一条正确行为被报成几十条故障（第一次跑就是这样冒出 32 条，人下一步就是去关断言）；
+// **登记了忘了撤 = 后面每一步的真故障被一起吞掉**，那才是真的危险。
+{
+  const src = codeOnly(fs.readFileSync(path.join(ROOT, 'scripts', 'ui-check.mjs'), 'utf8'));
+  const marks = [...src.matchAll(/step\('([a-z0-9-]+)'/g)];
+  const segs = marks.map((m, i) => ({
+    name: m[1],
+    body: src.slice(m.index, i + 1 < marks.length ? marks[i + 1].index : src.length),
+  }));
+  const hits = [];
+  let injected = 0;
+  let registered = 0;
+  for (const s of segs) {
+    const routes = (s.body.match(/page\.route\(/g) ?? []).length;
+    // 不能写成 `plannedFail\s*=\s*(?!null)`：`\s*` 会回退成零宽，于是
+    // `plannedFail = null` 也被当成"一次登记"（第一版就是这样，注释掉真的登记行它照样 ✓）
+    const sets = (s.body.match(/plannedFail\s*=\s*([^;]+)/g) ?? []).filter((x) => !/= null\b/.test(x)).length;
+    const resets = (s.body.match(/plannedFail\s*=\s*null/g) ?? []).length;
+    injected += routes;
+    registered += sets;
+    if (routes && !sets) hits.push(`步骤 ${s.name}：有 ${routes} 处 page.route 注入，却一次 plannedFail 都没登记（这些 5xx 会被当成真故障报出来）`);
+    if (sets && !resets) hits.push(`步骤 ${s.name}：登记了 plannedFail 却没有 \`plannedFail = null\`（漏到后面每一步，会把那几步的真故障一起吞掉）`);
+  }
+  if (segs.length < 20) {
+    fails.push({
+      label: 'plannedFail 对账没干活（切出的步骤少于 20 个）',
+      hits: [`实际 ${segs.length} 个`],
+      hint: 'ui-check.mjs 里 step 的写法变了，判据就切不开步骤了 —— 改读法，别让它一路打印 ✓。',
+    });
+  } else if (hits.length) {
+    fails.push({ label: '注入的假故障与 plannedFail 登记不一致', hits, hint: '注入前后各加一句：`plannedFail = /该接口/` 与（在 finally 里）`plannedFail = null`。' });
+  } else {
+    notes.push(`✓ 注入的假故障与 plannedFail 一致（${segs.length} 个步骤，${injected} 处注入 / ${registered} 处登记，登记过的都在同一步撤掉）`);
+  }
+}
+
 for (const n of notes) console.log('  ' + n);
 if (fails.length) {
   console.log(`\n✗ 工程约定自检：${fails.length} 条规则不通过`);

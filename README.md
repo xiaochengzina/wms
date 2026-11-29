@@ -736,7 +736,7 @@ prisma CLI 等约 200MB —— 要么已经打进 `dist`，要么只在开发期
 
 ```bash
 npm run check
-# = 类型检查 + 单元测试59项 + Excel解析41项 + 完整性模糊测试（8 条不变量）
+# = 类型检查 + 单元测试60项 + Excel解析41项 + 完整性模糊测试（8 条不变量）
 #   + 接口回归425项 + DTO契约17个interface + queryKey约定6项
 #   + 并发自检 + 崩溃自愈 + 演示数据自检 + 工程约定15条 + ESLint + 文档漂移自检
 #   耗时只在 docs/工程门禁.md §一 记一份（这里以前抄过"84 秒 / 比上一版涨 29 秒"，
@@ -778,7 +778,8 @@ npm run test:ui     # 界面自检：真实浏览器走一遍并截图
 npm run test:label  # 标签打印自检：尺寸、条码、是否只出一页
 npm run test:label-pages # 标签分页自检：勾 N 台 → N 次串行出纸、每张只占一页
 npm run test:label-shot # 标签版式自检：真入库一次，放大截图并核对 8 项内容与尺寸
-npm run test:mobile # 手机端自检：390×844 视口逐页检查横向溢出与报错（覆盖全部 15 页）
+npm run test:mobile # 手机端自检：390×844 视口逐页检查横向溢出与报错（页面清单取自 AppShell.tsx 的 NAV，
+                      # 有没有漏页由 test:conventions 第 18 条对账，所以这里不写"共 N 页"）
 npm run test:camera # 相机自检：https 下拿到高分辨率轨道、http 有明确提示
                     #（假摄像头只吐 2×2 的帧，"能不能真认出条码"必须真机验）
 npm run test:qr     # 扫码端到端：12 个二维码喂给假摄像头，验证全部识别（缺测试视频会现生成）

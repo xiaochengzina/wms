@@ -11,39 +11,18 @@
  * 本文件只放"怎么开浏览器、怎么读导航表、怎么列控件、怎么记账"；
  * 场景本身在 `scripts/walkthrough.mjs`。
  */
-import fs from 'node:fs';
-import path from 'node:path';
 import { launchBrowser, WAIT } from './browser.mjs';
 import { checkTarget } from './instance.mjs';
 import { ROLE_PERMISSIONS } from '../../src/shared/constants.ts';
 
-const APP = path.resolve(path.dirname(new URL(import.meta.url).pathname).replace(/^\/([A-Za-z]:)/, '$1'), '../..');
-
 /**
- * 从 `AppShell.tsx` 里读出导航表（页面 → 需要哪个权限 → 分组）。
- *
- * 为什么不 import 它，也不用手抄一份清单：那个文件里有 JSX，Node 的原生类型剥离不处理 JSX，
- * 而手抄一份"页面要什么权限"正是这整套代码最忌的**第二处真相**（`LIMITS`、`specLine`、
- * `RESTORE_PHRASE` 管的都是同一种病）。读源码 + 解析失败就报错，是唯一两边都不会漂的做法。
- *
- * **解析结果为空必须抛**，不能返回空数组往下跑：空表会让"菜单权限矩阵"变成一条
- * 永远绿的死检查（这个仓库为这类事掉过五次）。
+ * 导航表读取挪到了 `./nav.mjs`（纯静态判据不该为此拉进 playwright）。
+ * 这里既 import 又 export：**`export { readNav } from './nav.mjs'` 是"转出"，不会生成本地绑定**，
+ * 下面的 `pagesForRole` 就直接 ReferenceError —— 而 `npm run check` 不跑走查，
+ * 这个错要到 `test:browser` 才炸（2026-11-30 挪文件时就是这么撞上的）。
  */
-export function readNav() {
-  const src = fs.readFileSync(path.join(APP, 'web', 'src', 'ui', 'AppShell.tsx'), 'utf8');
-  const start = src.indexOf('export const NAV');
-  const end = src.indexOf('] as const', start);
-  if (start < 0 || end < 0) throw new Error('AppShell.tsx 里找不到 `export const NAV = [...] as const`，导航表换了写法，走查台账需要先更新读法');
-  const out = [];
-  for (const line of src.slice(start, end).split('\n')) {
-    const m = line.match(/key:\s*'([^']+)'.*?label:\s*'([^']+)'.*?perm:\s*'([^']+)'/);
-    if (m) out.push({ key: m[1], label: m[2], perm: m[3] });
-  }
-  if (out.length < 8) {
-    throw new Error(`从 AppShell.tsx 只解析出 ${out.length} 个导航项（少于 8 个说明解析失败，不是"系统只有这么点页面"）`);
-  }
-  return out;
-}
+import { readNav } from './nav.mjs';
+export { readNav };
 
 /** 这个角色**应该**看到哪些页面（取自 shared 的 ROLE_PERMISSIONS，与菜单过滤同一份依据） */
 export function pagesForRole(role) {
