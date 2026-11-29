@@ -434,8 +434,9 @@ try {
     }
   }
   // 升级会**另起一个进程**把服务拉回来（launch-hidden 写的 PID 在 WMS_PID_FILE 里），
-  // 那个进程不是 `server`，按 server.pid 杀不到 —— 不管它，每次跑完就留一个孤儿服务
-  // 占着临时库和端口，下一轮的 pickPort 会一路往后撞。
+  // 那个进程不是 `server`，按 server.pid 杀不到 —— 所以这里按 WMS_PID_FILE 再补一刀并删掉它。
+  // （这句旁边原来写的是"不管它，每次跑完就留一个孤儿服务占着临时库和端口"——那是下面的补杀
+  //   逻辑加进来**之前**的结论，留着会让下一个人以为这是个已知洞；2026-11-29 就被它带偏过一次。）
   try {
     const restarted = Number(fs.readFileSync(env.WMS_PID_FILE, 'utf8').trim());
     if (restarted) process.kill(restarted);
