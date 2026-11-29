@@ -2381,10 +2381,29 @@ if (!READONLY) await step('settings-backup', async () => {
       const form1 = await readForm();
       if (form1.keep !== 7) fail(`保存后界面回填的保留份数是「${form1.keep}」，应为 7（回填来自接口还是那份 initialValues？）`);
       if (form1.freqText !== chosen.t) fail(`保存后界面频率那格是「${form1.freqText}」，不是我选的「${chosen.t}」`);
-      /* ---- 3. 「下次备份」预告要跟着新频率走 */
+      /**
+       * 上面两条其实**测不到回填失效**：表单里是我自己刚填的值，回填 effect 就算整段删掉也照样绿。
+       * 真正的判据要重载一次：重新挂载后表单的初值来自那份写死的
+       * `initialValues={{ enabled:false, intervalHours:24, keep:30 }}`，
+       * 只有"服务端设置回来后同步到表单"这个 effect 在跑，才会显示我保存的 7 与新档位。
+       * 这也正是这张卡片最坏的那个故障：回填一漏，界面**安静地显示默认值**，
+       * 看着像"配置没生效"，接口里却是另一份，而没有人报错。
+       */
+      await page.reload({ waitUntil: 'networkidle' });
+      await page.locator('.ant-tabs-tab', { hasText: /备份/ }).first().click();
+      await page.waitForTimeout(1500);
+      const reloaded = await readForm();
+      if (reloaded.keep !== 7) {
+        fail(`重新打开系统设置后，保留份数显示「${reloaded.keep}」（接口存的是 7）—— 表单回填没跑，界面在显示那份写死的 initialValues`);
+      }
+      if (reloaded.freqText !== chosen.t) {
+        fail(`重新打开后频率那格是「${reloaded.freqText}」，接口存的是我选的「${chosen.t}」`);
+      }
+      /* ---- 3. 「下次备份」预告要跟着新频率走（前提是自动备份开着且跑过一次的 lastRunAt，
+       *         否则界面本来就不该有这句 —— 变异那一轮就是被我这条缺前提的判据撞出的假阳性） */
       const hintAfter = await settingsCard().innerText();
-      if (before0.lastRunAt && !/下次|下一次|每次/.test(hintAfter)) {
-        fail('改了备份频率之后，卡片上没有"下次备份"那句预告了（它按 lastRunAt + intervalHours 算）');
+      if (before0.enabled && before0.lastRunAt && !/下次|下一次|每次/.test(hintAfter)) {
+        fail('开了自动备份、也有 lastRunAt，卡片上却没有"下次备份"那句预告（它按 lastRunAt + intervalHours 算）');
       }
     }
   }
