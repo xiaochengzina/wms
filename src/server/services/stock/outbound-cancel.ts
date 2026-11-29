@@ -5,10 +5,10 @@
 
 import { writeTx } from '../../db.ts';
 import { badRequest, conflict, notFound } from '../../lib/http.ts';
-import { assertLocationCapacity } from '../capacity.ts';
+import { assertLocationCapacityMany } from '../capacity.ts';
 import { releaseHolds } from '../orderSerials.ts';
 import { OUTBOUND_TYPES } from '../../../shared/constants.ts';
-import { TX_OPTIONS, statusLabel, bookingTimeOf, bumpBalance, validLedgerRows } from './shared.ts';
+import { TX_OPTIONS, statusLabel, bookingTimeOf, bumpBalance, chunk, validLedgerRows } from './shared.ts';
 import { Prisma } from '@prisma/client';
 import type { OpCtx } from './shared.ts';
 
@@ -67,11 +67,16 @@ export async function cancelOutboundOrder(orderId: string, ctx: OpCtx) {
       const laterRaw = await tx.stockLedger.findMany({
         where: {
           serialId: { in: serialIds },
-          bizNo: { not: order.orderNo },
           createdAt: { gt: anchor?.createdAt ?? new Date(0) },
         },
         select: { bizNo: true, serialId: true, createdAt: true },
       });
+      /**
+       * 这里**不能**再写 `bizNo: { not: order.orderNo }`：同一条查询里"长 IN 列表 + 否定过滤"
+       * 会让 Prisma 放弃自动拆分（实测 999 台过、1000 台报 P2029 → 接口 500），
+       * 而"本单自己的流水要排除"这件事 `validLedgerRows` 在 JS 里已经做了（它第二个参数就是本单号）。
+       * 2026-11-29 量出来的，写在这儿是因为它反直觉：限制不在 SQLite，在拆分器。
+       */
       const laterValid = await validLedgerRows(tx, laterRaw, order.orderNo);
       // 先取出来再判：`if (arr.length)` 之后写 `arr[0].x` 在 noUncheckedIndexedAccess 下
       // 并不是"已经被证明存在"，绑成变量才是
@@ -102,40 +107,75 @@ export async function cancelOutboundOrder(orderId: string, ctx: OpCtx) {
 
     const reverseRows: Prisma.StockLedgerCreateManyInput[] = [];
     const balanceDelta = new Map<string, { productId: string; warehouseId: string; delta: number }>();
+    const homeWarehouse = order.warehouseId;
+
+    /**
+     * 撤销后要把机器放回原来的库位：从本单的出库流水里取当时的库位。
+     * （出库时库位被清空是对的，但撤销就该还回去，否则机器会变成"未归位"。）
+     *
+     * 原来这里是"每台一次 findFirst + 每台一条 UPDATE"：8000 台 ≈ 三万次往返，全部挤在
+     * **同一个写事务**里，而写队列只有一个写者（见 `services/writeQueue.ts`）——
+     * 实测撤销 8000 台要 13.3 秒（另一次 12.2 秒），这十几秒里**别人**的入库/出库/盘点也动不了。
+     * 和确认出库那次改批量是同一个病，判据也同：整单一次查完，再按目标库位分组批量写。
+     */
+    const legs = await tx.stockLedger.findMany({
+      where: { bizNo: order.orderNo, direction: 'OUT', serialId: { in: serialIds } },
+      select: { serialId: true, locationId: true, occurredAt: true },
+    });
+    const legBySerial = new Map<string, { locationId: string | null; occurredAt: Date }>();
+    for (const r of legs) {
+      // 一台机器在本单里正常只有一条 OUT 腿；真出现多条时取先查到的那条，
+      // 和原来逐件 `findFirst`（无 orderBy，同样取先到的）的取舍一致
+      if (r.serialId && !legBySerial.has(r.serialId)) {
+        legBySerial.set(r.serialId, { locationId: r.locationId, occurredAt: r.occurredAt });
+      }
+    }
+
+    // 库位有可能在这期间被删掉（机器当时不在库，允许删），所以要确认它还在
+    const locIds = [...new Set([...legBySerial.values()].map((v) => v.locationId).filter((x): x is string => !!x))];
+    const liveLocs = locIds.length ? await tx.location.findMany({ where: { id: { in: locIds } }, select: { id: true } }) : [];
+    const stillThere = new Set(liveLocs.map((l) => l.id));
+    /** 这台机器撤销后回到哪一格（ null = 出库时本来就没归位，或者那一格已被删掉） */
+    const restoredOf = (serialId: string): string | null => {
+      const id = legBySerial.get(serialId)?.locationId ?? null;
+      return id && stillThere.has(id) ? id : null;
+    };
+
+    // 归位也是"进入库位"，所以同样受容量限制（按决定：拦住并提示先腾位）。
+    // 不做"允许它回去"的例外 —— 上限若能被"出库再撤销"绕过，就不是约束而是装饰。
+    const needByLoc = new Map<string, number>();
+    for (const s of serials) {
+      const id = restoredOf(s.id);
+      if (id) needByLoc.set(id, (needByLoc.get(id) ?? 0) + 1);
+    }
+    await assertLocationCapacityMany(tx, needByLoc, order.orderNo);
+
+    // 回到同一格的机器一起 UPDATE（一单撤销的机器大多同源，所以通常只有一两组）
+    const idsByLoc = new Map<string, string[]>();
+    for (const s of serials) {
+      const key = restoredOf(s.id) ?? '';
+      const arr = idsByLoc.get(key) ?? [];
+      arr.push(s.id);
+      idsByLoc.set(key, arr);
+    }
+    for (const [locKey, ids] of idsByLoc) {
+      for (const part of chunk(ids)) {
+        await tx.serialItem.updateMany({
+          where: { id: { in: part } },
+          data: {
+            status: 'IN_STOCK',
+            warehouseId: homeWarehouse,
+            locationId: locKey || null,
+            outboundOrderNo: null,
+            outboundAt: null,
+          },
+        });
+      }
+    }
 
     for (const s of serials) {
-      const homeWarehouse = order.warehouseId;
-
-      // 撤销后要把机器放回原来的库位：从本单的出库流水里取当时的库位。
-      // （出库时库位被清空是对的，但撤销就该还回去，否则机器会变成"未归位"。）
-      const original = await tx.stockLedger.findFirst({
-        where: { serialId: s.id, bizNo: order.orderNo, direction: 'OUT' },
-        select: { locationId: true, occurredAt: true },
-      });
-      // 库位有可能在这期间被删掉（机器当时不在库，允许删），所以要确认它还在
-      const restored = original?.locationId
-        ? await tx.location.findUnique({ where: { id: original.locationId }, select: { id: true } })
-        : null;
-
-      // 归位也是"进入库位"，所以同样受容量限制（按决定：拦住并提示先腾位）。
-      // 不做"允许它回去"的例外 —— 上限若能被"出库再撤销"绕过，就不是约束而是装饰。
-      await assertLocationCapacity(tx, {
-        locationId: restored?.id ?? null,
-        need: 1,
-        orderNo: order.orderNo,
-      });
-
-      await tx.serialItem.update({
-        where: { id: s.id },
-        data: {
-          status: 'IN_STOCK',
-          warehouseId: homeWarehouse,
-          locationId: restored?.id ?? null,
-          outboundOrderNo: null,
-          outboundAt: null,
-        },
-      });
-
+      const restoredId = restoredOf(s.id);
+      const occurredAt = legBySerial.get(s.id)?.occurredAt ?? order.bookedAt ?? bookingTimeOf(order.bizDate);
       const curWh = s.warehouseId ?? homeWarehouse;
       // 反向腿要和"机器实际回到哪里"一致：撤销后机器回到本单的调出仓库（homeWarehouse），
       // 所以 IN 记在 homeWarehouse；若它此刻在别的仓库（调拨过去的），再补一条 OUT 从那个仓库减掉。
@@ -145,8 +185,8 @@ export async function cancelOutboundOrder(orderId: string, ctx: OpCtx) {
       reverseRows.push({
         productId: s.productId,
         warehouseId: homeWarehouse,
-        locationId: restored?.id ?? null,
-        occurredAt: original?.occurredAt ?? order.bookedAt ?? bookingTimeOf(order.bizDate),
+        locationId: restoredId,
+        occurredAt,
         qty: 1,
         direction: 'IN',
         bizType: 'REVERSE_OUT',
@@ -161,7 +201,7 @@ export async function cancelOutboundOrder(orderId: string, ctx: OpCtx) {
           productId: s.productId,
           warehouseId: curWh,
           locationId: null,
-          occurredAt: original?.occurredAt ?? order.bookedAt ?? bookingTimeOf(order.bizDate),
+          occurredAt,
           qty: -1,
           direction: 'OUT',
           bizType: 'REVERSE_OUT',

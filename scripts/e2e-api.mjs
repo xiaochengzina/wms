@@ -1011,6 +1011,20 @@ async function main() {
   const scanGhost = await call(`/stocktakes/${stId}/scan`, 'POST', { sns: ['GHOST-TEST-SN'] });
   check('扫到系统里没有的机器，记为多出来', scanGhost.data?.stat?.extra === 1, JSON.stringify(scanGhost.data?.stat));
 
+  // 列表页上那五个数字是**另一份实现**（一次 groupBy 聚合，不是把明细全捞进来数），
+  // 而上面这几条断言全部打在详情接口那一份上 —— 也就是说列表的聚合改坏了，一条都不会红。
+  // 2026-11-29 把"已扫到多少条"从第二条查询（`scannedAt: { not: null }`）换成
+  // `_count: { scannedAt: true }`（SQL 的 COUNT(列) 天然忽略 NULL），靠的就是这条兜住。
+  const stList = await call('/stocktakes?pageSize=100');
+  const stRow = (stList.data?.items ?? []).find((x) => x.id === stId);
+  const statKeys = ['expected', 'scanned', 'scannedExpected', 'missing', 'extra'];
+  const sameStat = !!stRow && statKeys.every((k) => stRow.stat?.[k] === scanGhost.data?.stat?.[k]);
+  check(
+    '列表页的盘点统计与详情一致（两份实现不许各说各话）',
+    sameStat,
+    `列表 ${JSON.stringify(stRow?.stat ?? null)} vs 详情 ${JSON.stringify(scanGhost.data?.stat ?? null)}`,
+  );
+
   const finishSt = await call(`/stocktakes/${stId}/finish`, 'POST');
   check('结束盘点', finishSt.status === 200 && finishSt.data?.status === 'DONE', JSON.stringify(finishSt.data?.status));
 
@@ -2635,6 +2649,101 @@ async function main() {
     await pxb.location.deleteMany({ where: { id: locBulk.id } });
     await pxb.product.deleteMany({ where: { id: prodBulk.id } });
     await pxb.$disconnect();
+  }
+
+  // ---------------------------------------------------------------- 大批量"归还类撤销"：1000 台是硬线
+  // 2026-11-29 实测：撤销 2000 台的退货入库单**直接 500**（P2029），20 台却能成。
+  // 真因不在台数，而在 `serialId: { in: [...] }` 和 `bizNo: { not: ... }` 写在同一条查询里 ——
+  // Prisma 遇到否定过滤就不肯把这条查询自动拆成多条（实测 999 台过、1000 台崩；
+  // 把 not 去掉后同一个 IN 到 8000 都照过）。所以这条线只能靠断言钉住，靠"看起来没问题"看不见。
+  //
+  // 同时钉住另外两件事：机器要回到**自己**原来那一格（撤销归位现在是"按目标库位分组批量 UPDATE"，
+  // 选错桶就会整批串位），以及作废之后流水净额仍归零（不变量 C）。
+  {
+    const RET_N = 1500; // 必须 > 999：低于这条线旧写法根本不会失败，断言就是假的
+    const { PrismaClient: PCRet } = await import('@prisma/client');
+    const pxr = new PCRet();
+    const whR = ((await call('/warehouses')).data ?? [])[0];
+    const skuRet = `E2ERT${Date.now().toString(36).toUpperCase()}`;
+    const who = await pxr.user.findFirst({ select: { id: true } });
+    const prodRet = await pxr.product.create({ data: { name: 'E2E 归还批量', sku: skuRet, specKey: `R-${Date.now()}` } });
+    // 两个库位，各放一部分：撤销后必须按每台自己的原库位回去
+    const locX = await pxr.location.create({ data: { code: `RX${skuRet.slice(-5)}`, name: '归还批量 X', warehouseId: whR.id, capacity: null } });
+    const locY = await pxr.location.create({ data: { code: `RY${skuRet.slice(-5)}`, name: '归还批量 Y', warehouseId: whR.id, capacity: null } });
+    const sns = Array.from({ length: RET_N }, (_, i) => `${skuRet}-${String(i).padStart(5, '0')}`);
+    const locOf = new Map(sns.map((sn, i) => [sn, i < 700 ? locX.id : locY.id]));
+    const inNo = `E2ERTIN-${skuRet}`;
+    const born = new Date(Date.now() - 3600_000);
+    await pxr.serialItem.createMany({
+      data: sns.map((sn) => ({ sn, productId: prodRet.id, warehouseId: whR.id, locationId: locOf.get(sn), status: 'IN_STOCK', inboundOrderNo: inNo, inboundAt: born })),
+    });
+    const po = await pxr.inboundOrder.create({
+      data: { orderNo: inNo, type: 'PURCHASE', status: 'CONFIRMED', warehouseId: whR.id, locationId: locX.id, bizDate: born, confirmedAt: born, bookedAt: born, operatorId: who?.id, totalQty: RET_N, totalAmountCents: 0, lines: { create: [{ productId: prodRet.id, qty: RET_N, unitCostCents: 0 }] } },
+    });
+    const poLine = await pxr.inboundLine.findFirstOrThrow({ where: { orderId: po.id } });
+    await pxr.inboundSerial.createMany({ data: sns.map((sn) => ({ lineId: poLine.id, sn, heldSn: null })) });
+    const idOf = new Map((await pxr.serialItem.findMany({ where: { productId: prodRet.id }, select: { id: true, sn: true } })).map((s) => [s.sn, s.id]));
+    await pxr.stockLedger.createMany({
+      data: sns.map((sn) => ({ productId: prodRet.id, warehouseId: whR.id, locationId: locOf.get(sn), qty: 1, direction: 'IN', bizType: 'PURCHASE_IN', bizNo: inNo, serialId: idOf.get(sn), operatorId: who?.id, remark: '采购入库', occurredAt: born, createdAt: born })),
+    });
+    await pxr.stockBalance.create({ data: { productId: prodRet.id, warehouseId: whR.id, qty: RET_N } });
+
+    // 出库 1500 台 → 退货入库 1500 台（全部进 X）→ 撤销这张退货单
+    const outRet = await call('/outbound', 'POST', { type: 'OTHER', warehouseId: whR.id, lines: [{ productId: prodRet.id, qty: RET_N, unitPriceCents: 0, snList: sns }], confirm: true });
+    check(`批量用例：先出库 ${RET_N} 台`, outRet.status === 200 && !!outRet.data?.id, JSON.stringify(outRet.data?.message ?? outRet.status));
+    const backOrd = await call('/inbound', 'POST', { type: 'RETURN', warehouseId: whR.id, locationId: locX.id, lines: [{ productId: prodRet.id, qty: RET_N, unitCostCents: 0, snList: sns }] });
+    const backConfirmed = await call(`/inbound/${backOrd.data?.id}/confirm`, 'POST');
+    check('退货入库确认成功（1500 台一次进 X 格）', backConfirmed.status === 200, JSON.stringify(backConfirmed.data?.message ?? backConfirmed.status));
+
+    const tRetCancel = Date.now();
+    const backCancel = await call(`/inbound/${backOrd.data?.id}/cancel`, 'POST');
+    check(
+      `一次撤销 ${RET_N} 台的退货入库单不再报 500（P2029 参数超限）`,
+      backCancel.status === 200,
+      `${Date.now() - tRetCancel}ms → ${JSON.stringify(backCancel.data?.message ?? backCancel.status)}`,
+    );
+    const soldAgain = await pxr.serialItem.count({ where: { productId: prodRet.id, status: 'SOLD', outboundOrderNo: outRet.data?.orderNo } });
+    check('撤销退货之后每台重新挂回原出库单', soldAgain === RET_N, `实际 ${soldAgain}`);
+    const homeX = await pxr.serialItem.count({ where: { productId: prodRet.id, locationId: locX.id } });
+    const homeY = await pxr.serialItem.count({ where: { productId: prodRet.id, locationId: locY.id } });
+    check(
+      '撤销退货后每台回到**自己**原来那一格（不是整批塞进退货单那一格）',
+      homeX === 700 && homeY === RET_N - 700,
+      `X=${homeX}（应 700） Y=${homeY}（应 ${RET_N - 700}）`,
+    );
+
+    // 再撤销那笔出库：反向腿按每台自己的出库库位归位，同样是分组批量 UPDATE
+    const tOutCancel = Date.now();
+    const outCancel = await call(`/outbound/${outRet.data?.id}/cancel`, 'POST');
+    check(
+      `接着撤销 ${RET_N} 台的出库单能成`,
+      outCancel.status === 200,
+      `${Date.now() - tOutCancel}ms → ${JSON.stringify(outCancel.data?.message ?? outCancel.status)}`,
+    );
+    const backX = await pxr.serialItem.count({ where: { productId: prodRet.id, status: 'IN_STOCK', locationId: locX.id } });
+    const backY = await pxr.serialItem.count({ where: { productId: prodRet.id, status: 'IN_STOCK', locationId: locY.id } });
+    check('撤销出库后仍按各自原库位归位', backX === 700 && backY === RET_N - 700, `X=${backX} Y=${backY}`);
+    const balRet = (await pxr.stockBalance.findFirst({ where: { productId: prodRet.id, warehouseId: whR.id } }))?.qty ?? -1;
+    check('两笔撤销之后余额回到原值', balRet === RET_N, `实际 ${balRet}`);
+    const retVerify = await call(`/stock/verify?productId=${prodRet.id}`);
+    const retIssues = (retVerify.data?.issues ?? []).filter((i) => i.sku === skuRet);
+    check('大批量"出库→退货→撤销退货→撤销出库"之后对账干净', retIssues.length === 0, JSON.stringify(retIssues.slice(0, 2)));
+
+    await pxr.stockLedger.deleteMany({ where: { productId: prodRet.id } });
+    await pxr.serialItem.deleteMany({ where: { productId: prodRet.id } });
+    await pxr.inboundSerial.deleteMany({ where: { line: { orderId: backOrd.data?.id } } });
+    await pxr.inboundLine.deleteMany({ where: { orderId: backOrd.data?.id } });
+    await pxr.inboundOrder.deleteMany({ where: { id: backOrd.data?.id } });
+    await pxr.outboundSerial.deleteMany({ where: { line: { orderId: outRet.data?.id } } });
+    await pxr.outboundLine.deleteMany({ where: { orderId: outRet.data?.id } });
+    await pxr.outboundOrder.deleteMany({ where: { id: outRet.data?.id } });
+    await pxr.inboundSerial.deleteMany({ where: { line: { orderId: po.id } } });
+    await pxr.inboundLine.deleteMany({ where: { orderId: po.id } });
+    await pxr.inboundOrder.deleteMany({ where: { id: po.id } });
+    await pxr.stockBalance.deleteMany({ where: { productId: prodRet.id } });
+    await pxr.location.deleteMany({ where: { id: { in: [locX.id, locY.id] } } });
+    await pxr.product.deleteMany({ where: { id: prodRet.id } });
+    await pxr.$disconnect();
   }
 
   console.log(`\n通过 ${pass} 项，失败 ${fail} 项`);

@@ -7,7 +7,7 @@ import {writeTx, type Tx} from '../../db.ts';
 import { conflict, notFound } from '../../lib/http.ts';
 import { releaseHolds } from '../orderSerials.ts';
 import { INBOUND_TYPES, OUTBOUND_TYPES } from '../../../shared/constants.ts';
-import { TX_OPTIONS, statusLabel, bookingTimeOf, bumpBalance, docStatusMap, validLedgerRows } from './shared.ts';
+import { TX_OPTIONS, statusLabel, bookingTimeOf, bumpBalance, chunk, validLedgerRows } from './shared.ts';
 import { Prisma } from '@prisma/client';
 import type { OpCtx } from './shared.ts';
 
@@ -60,22 +60,23 @@ async function cancelInboundTx(tx: Tx, orderId: string, ctx: OpCtx) {
   // ---------- 通用防线：本单确认之后，这些机器还被别的"有效"单据动过吗？ ----------
   // 旧逻辑靠"状态恰好没变"来判断，归还/退货类只能整体拒绝；
   // 现在统一查流水，任何后续挂过非作废单据的机器都不允许撤销。
-  const laterRows = await tx.stockLedger.findMany({
+  //
+  // 条件里**没有** `bizNo: { not: order.orderNo }`：长 IN 列表 + 否定过滤会让 Prisma 放弃
+  // 自动拆分这条查询（实测 999 台过、1000 台 P2029 → 撤销 2000 台的退货入库单直接 500）。
+  // "排除本单自己"这件事 validLedgerRows 在 JS 里本来就在做，交给它。
+  const laterRaw = await tx.stockLedger.findMany({
     where: {
       serialId: { in: serialIds },
-      bizNo: { not: order.orderNo },
       createdAt: { gte: order.confirmedAt ?? order.createdAt },
     },
     select: { serialId: true, bizNo: true },
   });
-  const laterStatus = await docStatusMap(tx, laterRows.map((r) => r.bizNo));
+  const laterRows = await validLedgerRows(tx, laterRaw, order.orderNo);
   for (const r of laterRows) {
-    if (laterStatus.get(r.bizNo) !== 'CANCELLED') {
-      const s = serials.find((x) => x.id === r.serialId);
-      throw conflict(
-        `序列号 ${s?.sn ?? r.serialId} 在本单之后还有有效业务（单据 ${r.bizNo}），不能撤销本单，请先作废后续单据`,
-      );
-    }
+    const s = serials.find((x) => x.id === r.serialId);
+    throw conflict(
+      `序列号 ${s?.sn ?? r.serialId} 在本单之后还有有效业务（单据 ${r.bizNo}），不能撤销本单，请先作废后续单据`,
+    );
   }
 
   // 机器当前归属必须还挂着本单（防止本单之后有草稿在途、或数据被外部改过）
@@ -103,12 +104,24 @@ async function cancelInboundTx(tx: Tx, orderId: string, ctx: OpCtx) {
   // 仓库号为 "null" 的行上，而 A/G 两条对账都查不出来（两边都错得一致）。
   // 改成直接存结构化值，这类错位就不存在了。
   const balanceDelta = new Map<string, { productId: string; warehouseId: string | null; delta: number }>();
+  /**
+   * 本单当初的 IN 腿，一次查完整单（原来每台一次 findFirst：8000 台是八千次往返，
+   * 全挤在同一个写事务里，而写队列只有一个写者 —— 见 `services/writeQueue.ts`）。
+   * 一台命中多条时取先查到的那条，和原来逐件 `findFirst` 的取舍一致。
+   */
+  const srcLegs = await tx.stockLedger.findMany({
+    where: { bizNo: order.orderNo, direction: 'IN', serialId: { in: serialIds } },
+    select: { serialId: true, productId: true, warehouseId: true, occurredAt: true },
+  });
+  const legBySerial = new Map<string, { productId: string; warehouseId: string | null; occurredAt: Date }>();
+  for (const r of srcLegs) {
+    if (r.serialId && !legBySerial.has(r.serialId)) {
+      legBySerial.set(r.serialId, { productId: r.productId, warehouseId: r.warehouseId, occurredAt: r.occurredAt });
+    }
+  }
   for (const s of serials) {
+    const src = legBySerial.get(s.id) ?? null;
     // 冲哪笔记哪笔：用本单当初 IN 流水的口径（商品/仓库）反向，作废净额才严格归零
-    const src = await tx.stockLedger.findFirst({
-      where: { bizNo: order.orderNo, serialId: s.id, direction: 'IN' },
-      select: { productId: true, warehouseId: true, occurredAt: true },
-    });
     const productId = src?.productId ?? s.productId;
     const wh = src?.warehouseId ?? order.warehouseId;
     reverseRows.push({
@@ -145,50 +158,83 @@ async function cancelInboundTx(tx: Tx, orderId: string, ctx: OpCtx) {
   if (order.type === 'PURCHASE') {
     // 采购撤销 = 档案作废（VOIDED），不再物理删除：
     // SN 继续占用保证全局唯一，流水的 serialId 引用保留，重扫 /serial/:sn 仍是完整生命周期。
-    await tx.serialItem.updateMany({
-      where: { id: { in: serialIds } },
-      data: { status: 'VOIDED', warehouseId: null, locationId: null },
-    });
-  } else {
-    // 归还/退货撤销 = 回放流水，把机器恢复成"归还前"的状态（借出/已售/维修 + 原出库单号）
-    for (const s of serials) {
-      const rows = await tx.stockLedger.findMany({
-        where: { serialId: s.id },
-        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    for (const part of chunk(serialIds)) {
+      await tx.serialItem.updateMany({
+        where: { id: { in: part } },
+        data: { status: 'VOIDED', warehouseId: null, locationId: null },
       });
-      const history = await validLedgerRows(tx, rows, order.orderNo);
+    }
+  } else {
+    /**
+     * 归还/退货撤销 = 回放流水，把机器恢复成"归还前"的状态（借出/已售/维修 + 原出库单号）。
+     *
+     * 原来每台机器都要跑一整套"查自己的全部流水 → 问这些流水属于哪些单据 → 查那笔出库单 →
+     * 查库位 → 一条 UPDATE"，2000 台就是上万次往返，而且全在**同一个写事务**里 ——
+     * 写队列只有一个写者（见 `services/writeQueue.ts`），这期间全系统的写都在排队。
+     * 下面改成"整批各查一次 + 按结果分组批量写"，往返次数与台数无关。
+     */
+    const histRows = await tx.stockLedger.findMany({
+      where: { serialId: { in: serialIds } },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      select: { serialId: true, bizNo: true, direction: true, bizType: true, occurredAt: true, createdAt: true, locationId: true, warehouseId: true },
+    });
+    const validHist = await validLedgerRows(tx, histRows, order.orderNo);
+    // 全局按 (createdAt, id) 升序，分组只是切段，所以每台自己的流水顺序和原来逐台查一致，
+    // 而下面"倒着找最后一笔"依赖的就是这个顺序
+    const histBySerial = new Map<string, typeof validHist>();
+    for (const r of validHist) {
+      if (!r.serialId) continue;
+      const arr = histBySerial.get(r.serialId) ?? [];
+      arr.push(r);
+      histBySerial.set(r.serialId, arr);
+    }
 
-      const priorOut = [...history].reverse().find((r) => r.direction === 'OUT' && r.bizType !== 'TRANSFER_OUT');
-      if (!priorOut) {
+    const priors: { serialId: string; out: (typeof validHist)[number]; inn: (typeof validHist)[number] | undefined }[] = [];
+    for (const s of serials) {
+      const rev = [...(histBySerial.get(s.id) ?? [])].reverse();
+      const out = rev.find((r) => r.direction === 'OUT' && r.bizType !== 'TRANSFER_OUT');
+      if (!out) {
         throw conflict(`序列号 ${s.sn} 无法确定归还前的状态（流水里没有有效的出库记录），请改用反向出库单冲销`);
       }
-      const priorOrder = await tx.outboundOrder.findUnique({
-        where: { orderNo: priorOut.bizNo },
-        select: { type: true, warehouseId: true },
-      });
-      const priorStatus = OUTBOUND_TYPES[priorOrder?.type ?? 'SALE']?.serialStatus ?? 'SOLD';
-
       // 归还前挂在哪个入库单：该出库之前的最后一笔有效入库流水
-      const priorIn = [...history]
-        .reverse()
-        .find((r) => r.direction === 'IN' && r.bizType !== 'TRANSFER_IN' && r.createdAt <= priorOut.createdAt);
+      const inn = rev.find((r) => r.direction === 'IN' && r.bizType !== 'TRANSFER_IN' && r.createdAt <= out.createdAt);
+      priors.push({ serialId: s.id, out, inn });
+    }
 
-      const restoredLoc = priorOut.locationId
-        ? await tx.location.findUnique({ where: { id: priorOut.locationId }, select: { id: true } })
-        : null;
+    // 那笔出库单是什么类型（决定机器回到"已售/借出/维修"哪一种）、原来挂在哪一格：各一次查完
+    const outNos = [...new Set(priors.map((pv) => pv.out.bizNo))];
+    const priorOrders = outNos.length
+      ? await tx.outboundOrder.findMany({ where: { orderNo: { in: outNos } }, select: { orderNo: true, type: true, warehouseId: true } })
+      : [];
+    const priorOrderBy = new Map(priorOrders.map((o) => [o.orderNo, o]));
+    // 库位有可能在这期间被删掉（机器当时不在库，允许删），所以要确认它还在
+    const locIds = [...new Set(priors.map((pv) => pv.out.locationId).filter((x): x is string => !!x))];
+    const liveLocs = locIds.length ? await tx.location.findMany({ where: { id: { in: locIds } }, select: { id: true } }) : [];
+    const stillThere = new Set(liveLocs.map((l) => l.id));
 
-      await tx.serialItem.update({
-        where: { id: s.id },
-        data: {
-          status: priorStatus,
-          warehouseId: priorOut.warehouseId ?? priorOrder?.warehouseId ?? null,
-          locationId: restoredLoc?.id ?? null,
-          inboundOrderNo: priorIn?.bizNo ?? null,
-          inboundAt: priorIn?.occurredAt ?? null,
-          outboundOrderNo: priorOut.bizNo,
-          outboundAt: priorOut.occurredAt ?? priorOut.createdAt,
-        },
-      });
+    // 回到同一种状态的机器一起 UPDATE：分组键就是那七个字段，一单撤销通常只有几种组合。
+    // 类型用 Unchecked 那一份 —— warehouseId / locationId 是带外键的标量，只在 Unchecked 里能直接写
+    const buckets = new Map<string, { ids: string[]; data: Prisma.SerialItemUncheckedUpdateManyInput }>();
+    for (const { serialId, out, inn } of priors) {
+      const po = priorOrderBy.get(out.bizNo);
+      const data: Prisma.SerialItemUncheckedUpdateManyInput = {
+        status: OUTBOUND_TYPES[po?.type ?? 'SALE']?.serialStatus ?? 'SOLD',
+        warehouseId: out.warehouseId ?? po?.warehouseId ?? null,
+        locationId: out.locationId && stillThere.has(out.locationId) ? out.locationId : null,
+        inboundOrderNo: inn?.bizNo ?? null,
+        inboundAt: inn?.occurredAt ?? null,
+        outboundOrderNo: out.bizNo,
+        outboundAt: out.occurredAt ?? out.createdAt,
+      };
+      const key = JSON.stringify(data);
+      const bucket = buckets.get(key) ?? { ids: [], data };
+      bucket.ids.push(serialId);
+      buckets.set(key, bucket);
+    }
+    for (const { ids, data } of buckets.values()) {
+      for (const part of chunk(ids)) {
+        await tx.serialItem.updateMany({ where: { id: { in: part } }, data });
+      }
     }
   }
 

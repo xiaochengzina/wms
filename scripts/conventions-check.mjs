@@ -546,6 +546,87 @@ const SIZE_BASELINE = {
   } else notes.push('✓ 表单取值都走 validateOrNone（校验失败不再留未处理的拒绝）');
 }
 
+// ---------------------------------------------------------------- 15) 长 IN 列表不许和否定过滤写在同一层
+// 2026-11-29 实测（.artifacts 里两份探针脚本，结论抄在这儿）：
+//   `serialId: { in: [...] }` + `bizNo: { not: ... }` 写在**同一层**时，撤销 2000 台的退货入库单
+//   直接 500 —— P2029「参数超限，本该拆成多条查询，但你用了否定过滤所以拆不了」。999 台过、1000 台崩。
+//   同一个 IN 去掉 not 之后到 8000 都照过；而把 not 挪进关系里（`line: { orderId: { not: … } }`，
+//   即 orderSerials.ts 的 findDraftHold）也照过 8000。**所以限制不是 SQLite 的，是 Prisma 拆分器的，
+//   且只针对"同层否定"**。这类东西不看一次报错永远不会知道，而它又正好是"台数决定炸不炸"那一类。
+// 行为断言（e2e 那条 1500 台）只守得住已经改过的两处；这条静态规则守的是"再写第三处"。
+{
+  const hits = [];
+  /** 从位置 k 往前找包住它的那个 `{`，再配对回来，返回该对象字面量的文本（含花括号） */
+  function enclosingObject(src, k) {
+    let depth = 0;
+    let start = -1;
+    for (let i = k; i >= 0; i--) {
+      if (src[i] === '}') depth++;
+      else if (src[i] === '{') {
+        depth--;
+        if (depth < 0) {
+          start = i;
+          break;
+        }
+      }
+    }
+    if (start < 0) return null;
+    let d = 0;
+    for (let i = start; i < src.length; i++) {
+      if (src[i] === '{') d++;
+      else if (src[i] === '}') {
+        d--;
+        if (d === 0) return src.slice(start, i + 1);
+      }
+    }
+    return null;
+  }
+  /** 只看这一层的直接子键（嵌套进去的不算 —— 关系里的 not 实测是可以拆的） */
+  function directSiblings(objText) {
+    const body = objText.slice(1, -1);
+    const out = [];
+    let d = 0;
+    let seg = '';
+    for (const ch of body) {
+      if (ch === '{' || ch === '[' || ch === '(') d++;
+      else if (ch === '}' || ch === ']' || ch === ')') d--;
+      else if (ch === ',' && d === 0) {
+        out.push(seg);
+        seg = '';
+        continue;
+      }
+      seg += ch;
+    }
+    out.push(seg);
+    return out.map((s) => /^\s*([A-Za-z_$][\w$]*)\s*:\s*([\s\S]*)$/.exec(s)).filter(Boolean).map((m) => [m[1], m[2].trim()]);
+  }
+  walk(path.join('src'), (p) => {
+    if (!/\.(ts)$/.test(p)) return;
+    const rel = path.relative(ROOT, p).replace(/\\/g, '/');
+    const src = codeOnly(fs.readFileSync(p, 'utf8'));
+    const re = /([A-Za-z_$][\w$]*)\s*:\s*\{\s*(in|notIn|nin)\s*:/g;
+    let m;
+    while ((m = re.exec(src))) {
+      const obj = enclosingObject(src, m.index);
+      if (!obj) continue;
+      const neg = directSiblings(obj).find(([, v]) => /^\{\s*(not|notIn|nin)\s*:/.test(v));
+      if (!neg) continue;
+      const line = src.slice(0, m.index).split(String.fromCharCode(10)).length;
+      hits.push(`${rel}:${line} —— 「${m[1]}: { ${m[2]}: … }」和「${neg[0]}: { not… }」写在同一层`);
+    }
+  });
+  if (hits.length) {
+    fails.push({
+      label: '同层的 in + not 会让 Prisma 放弃拆分查询（1000 条即 P2029）',
+      hits,
+      hint:
+        '把否定条件挪到 JS 里过滤（inbound-cancel 用的是 validLedgerRows(rows, order.orderNo)，'
+        + '它本来就会排除本单自己），或者把 not 放进关系过滤里（`line: { orderId: { not: … } }` 实测可拆）。'
+        + '别靠缩小 IN_CHUNK 绕过去：那条线在拆分器里，不在 SQLite 里。',
+    });
+  } else notes.push('✓ 没有"同层 in + not"的查询（P2029 那个 1000 条硬线不会被写出来）');
+}
+
 for (const n of notes) console.log('  ' + n);
 if (fails.length) {
   console.log(`\n✗ 工程约定自检：${fails.length} 条规则不通过`);

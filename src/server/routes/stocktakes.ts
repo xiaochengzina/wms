@@ -50,37 +50,33 @@ export default async function stocktakeRoutes(app: FastifyInstance) {
       prisma.stocktake.count({ where }),
     ]);
 
-    // stat 用两条 groupBy 聚合出来，而不是把每单的明细行全部载入。
+    // stat 用一条 groupBy 聚合出来，而不是把每单的明细行全部载入。
     // 原来 include:{items} 在"20 单 × 每单上千条明细"下会把整张明细表搬进内存，
     // 而列表页每单只需要五个数字。
+    //
+    // "已扫到多少条"以前靠第二条查询（`scannedAt: { not: null }`）。改成 `_count: { scannedAt: true }`：
+    // 它编译成 SQL 的 `COUNT(scannedAt)`，而 COUNT(列) 天然忽略 NULL —— 少一条查询，
+    // 也少一处"同层 in + not"（那种组合会让 Prisma 放弃拆分查询，1000 条就 P2029，见约定自检第 15 条）。
     const ids = rows.map((r) => r.id);
-    const [all, scanned] = ids.length
-      ? await Promise.all([
-          prisma.stocktakeItem.groupBy({
-            by: ['stocktakeId', 'expected'],
-            where: { stocktakeId: { in: ids } },
-            _count: { _all: true },
-          }),
-          prisma.stocktakeItem.groupBy({
-            by: ['stocktakeId', 'expected'],
-            where: { stocktakeId: { in: ids }, scannedAt: { not: null } },
-            _count: { _all: true },
-          }),
-        ])
-      : [[], []];
+    const grouped = ids.length
+      ? await prisma.stocktakeItem.groupBy({
+          by: ['stocktakeId', 'expected'],
+          where: { stocktakeId: { in: ids } },
+          _count: { _all: true, scannedAt: true },
+        })
+      : [];
 
     const statOf = (id: string) => {
-      const c = (arr: typeof all, expected: boolean) =>
-        arr.find((x) => x.stocktakeId === id && x.expected === expected)?._count._all ?? 0;
-      const expected = c(all, true);
-      const extra = c(all, false);
-      const scannedExpected = c(scanned, true);
+      const g = (expected: boolean) => grouped.find((x) => x.stocktakeId === id && x.expected === expected);
+      const scannedOf = (expected: boolean) => g(expected)?._count.scannedAt ?? 0;
+      const expected = g(true)?._count._all ?? 0;
+      const scannedExpected = scannedOf(true);
       return {
         expected,
-        scanned: c(scanned, true) + c(scanned, false),
+        scanned: scannedOf(true) + scannedOf(false),
         scannedExpected,
         missing: expected - scannedExpected,
-        extra,
+        extra: g(false)?._count._all ?? 0,
       };
     };
 

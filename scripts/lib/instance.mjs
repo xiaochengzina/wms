@@ -155,8 +155,9 @@ export async function startTempInstance({
     process.env.WMS_BACKUP_DIR = env.WMS_BACKUP_DIR;
   }
 
-  const run = (args) =>
-    execFileSync(process.execPath, args, { cwd: ROOT, env, stdio: quiet ? 'pipe' : 'inherit', timeout: 600_000 });
+  // CHECK_VERBOSE=1 时 stdio 是 'inherit'，execFileSync 此时返回 **null** ——
+  // 直接 `.toString()` 会让"想看详细日志"的人撞一句 TypeError，比静默失败更难懂。
+  const run = (args) => String(execFileSync(process.execPath, args, { cwd: ROOT, env, stdio: quiet ? 'pipe' : 'inherit', timeout: 600_000 }) ?? '');
 
   if (web) {
     const staleness = webIsStale();
@@ -303,6 +304,13 @@ export async function startTempInstance({
     webDist: WEB_DIST,
     // 暴露出去是为了让模糊测试能监听"服务中途崩了"这种失败模式（比一堆 ECONNREFUSED 好读）
     server,
+    /**
+     * 服务进程 stdout/stderr 的尾部（各留 40 段）。
+     * 以前只有"起不来"那一条路径用得上它，跑起来之后服务自己报的 500 栈就丢了 ——
+     * 于是接口回归遇到全线 500 只能报"覆盖：出库 0 次"，看不出真因。
+     * 自检脚本失败时把它打出来即可（临时目录跑完就删，日志没有第二个落点）。
+     */
+    logTail: (n = 20) => (tail.out.join('') + tail.err.join('')).trim().split('\n').slice(-n).join('\n'),
     stop,
   };
 }
