@@ -24,7 +24,7 @@ import type { Order, ScreenData } from '../../types';
 /** 仓库下拉只需要这三列：/options 与 /stock/screen 的仓库投影字段集不一样，别混用 */
 type WarehouseOption = { id: string; code: string; name: string };
 import type { PastedRow } from '@shared/pastedRow';
-import type { QuickResult } from '../Inbound';
+import type { QuickResult } from './types';
 
 /** 入库成功后的那张绿卡：放哪、贴什么标签，都在这一屏说完 */
 export function SuccessCard({

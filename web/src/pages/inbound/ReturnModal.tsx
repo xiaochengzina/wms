@@ -1,8 +1,9 @@
 /**
  * 客户退货入库弹窗。从 Inbound.tsx 原样搬出（巨页拆分），文案与字段一字未改。
  *
- * `form` 仍由页面持有并传进来：退货成功时页面要在自己的 mutation 里 resetFields，
- * 把 Form 实例搬进弹窗就得反过来暴露一个"重置"句柄，那是为了搬家而新增的机制。
+ * `form` 仍由外面传进来（现在住在 `useInboundState` 的 `retForm`）：退货成功时要在
+ * mutation 的 onSuccess 里 resetFields，而相机扫码也要按落点写这张表单的 `sn` ——
+ * 把 Form 实例搬进弹窗就得反过来暴露一个"重置/写入"句柄，那是为了搬家而新增的机制。
  */
 import { useMemo } from 'react';
 import {

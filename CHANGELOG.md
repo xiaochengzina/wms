@@ -185,7 +185,7 @@
 
 第 1 条到此完成：`users-crud`（七段）、`location-crud` 跨记录回填、`stocktake`（盘盈 / 不改库存 / 差异口径 / 作废）、
 `loans-flow`（续借 + 归还落入库单）、`outbound-transfer`（调拨两腿 + 门槛）、`settings-backup`（配置回填与备份文件）。
-前五处有见过红的证据，`settings-backup` 目前只有绿 —— 下一笔该补它的变异。
+六处都有见过红的证据（`settings-backup` 那一处当时还没有，见下一节）。
 
 ### 补上那一刀：`settings-backup` 升 A，顺带一条更重要的方法学
 
@@ -208,6 +208,29 @@
 实测：变异轮真退出码 1（上面两句 + 那条我自己的前提错），还原并补上前提后
 `npm run test:ui` 真退出码 0（`自动备份卡片 OK…`），`git diff` 证明 `Settings.tsx` 与 HEAD 逐字节一致。
 档位从 B 改回 **A**。
+
+### 第 10 条开工：巨页拆分第四刀，`Inbound.tsx` 576 → 311（纯搬家，逻辑与文案一字未改）
+
+形状沿用库位页那一刀（见「架构」节的 `useLocationsState` 那条）：切**要不要碰渲染**这一条线。
+
+- `web/src/pages/inbound/useInboundState.tsx`（304 行）：四段取数（`/options`、`/stock/screen`、
+  SN 实时查重、草稿入库单）、三个变更（粘贴入库 / 确认草稿 / 作废草稿 / 退货入库）、
+  作废那个确认框、粘贴解析、相机扫码的落点、标签 `labelData` 与自动打印那条 effect。
+- `web/src/pages/Inbound.tsx`（311 行）：只剩渲染。`theme.useToken()`、`useIsMobile()`、
+  `can('inbound:write')` 留在页面 —— 它们只服务样式与禁用态，不是状态。
+- `web/src/pages/inbound/types.ts`（44 行）：`QuickResult` / `ResolveItem` / `InboundForm`。
+
+**为什么单独切一个 types 文件**：`InboundPanels.tsx` 原来反向
+`import type { QuickResult } from '../Inbound'`。类型住在页面根文件里时，"页面变薄"这件事
+本身就会把展示块编译断掉 —— 也就是这一刀切到一半才发现的，不是提前设计的。
+现在依赖方向是 页面 / 面板 / 状态层 → `types.ts`，单向。
+
+成本照实记：搬家前 576 行，搬家后 311 + 304 + 44 = **659 行**，多出的 83 行是文件头注释、
+import 清单和那一段 return 的名字映射。**换到的不是行数，是"改一句作废文案不用滚过四段 useQuery"**，
+以及 `Inbound.tsx` 从此退出 `SIZE_BASELINE`（棘轮名单 8 → 7）。
+
+`labelData` 那段"必须 useMemo，否则打印弹窗无限弹"的注释跟着代码一起搬进状态层，没缩写 ——
+那是这条路径上唯一一处踩过坑的地方，搬家把它搬丢了就等于把教训搬丢了。
 
 ---
 

@@ -249,8 +249,11 @@ const SIZE_SOFT = 400;
 // 状态层（选择状态 / 取数 / 变更 / 危险确认 / 弹窗开关）进 pages/locations/useLocationsState.tsx，
 // 根文件只剩 Tab 布局 + 可视块装配。这一页的可见块早就拆过了（同目录九个组件），
 // 所以剩下的能切的只有状态层 —— 这个形状也是后面六个前端巨页的切法（见 docs/架构.md）。
+// 2026-11-29 第四刀，同一形状：Inbound.tsx 576 行 → 311 行，状态层进 pages/inbound/useInboundState.tsx（304 行），
+// 跨文件引用的类型另放 pages/inbound/types.ts（45 行）：原先 InboundPanels.tsx 反向
+// `import type { QuickResult } from '../Inbound'`，类型住在页面根文件里，页面一变薄它就断。
+// 这一页没有"展示块"可切了（那五块 11-28 已切走），剩下的可切物只有状态层。
 const SIZE_BASELINE = {
-  'web/src/pages/Inbound.tsx': 576,
   'web/src/pages/Screen.tsx': 683,
   'web/src/pages/Settings.tsx': 632,
   'web/src/pages/Stocktake.tsx': 775,
