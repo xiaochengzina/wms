@@ -2247,6 +2247,211 @@ await step('users', async () => {
   await shot('14-users');
 });
 
+/**
+ * 账号管理的**真动线**（2026-11-29 补）。
+ *
+ * 上面那条 `users` 只有五行：点菜单、等「新增用户」按钮出现、截图 —— 它连一个表单都没打开过。
+ * 而这一页的按钮改的是**别人的登录会话**：停用 = 该账号全部会话立即下线（`routes/auth.ts` 的
+ * `!!user?.active` 就是那条闸），重置密码 = 旧凭据当场作废。这种页面"重构后不报错、只是功能没了"
+ * 是最坏的一类，所以切巨页之前必须先有一条**会失败**的断言钉住它。
+ *
+ * 钉的不只是"点了没报错"：
+ *   · 前端校验（用户名不足 3 位）要真的拦下请求；
+ *   · 编辑态**不给改用户名**（产品口径，靠 JSX 里那个 `!editing` 条件撑着）；
+ *   · 本人那一行不出现「停用」、自己的角色下拉是 disabled —— 防的是管理员把自己关在门外；
+ *   · 重置密码最后要**真的拿新密码登录一次、旧的登录失败**，而不是只看接口 200；
+ *   · 筛选是纯前端的，所以断言看的是行数与「共 N 个账号」那句文案一起变。
+ *   · 第 2 步与第 3 步的先后顺序是**故意的**（先编辑 admin、取消，再编辑测试账号）——
+ *     钉的就是"上一个账号的值留在表单里"这一类。这条上线第一次跑就抓到真缺陷：
+ *     `openEdit` 只靠 Form 的 `key` + `initialValues` 重置，而外部 `Form.useForm()` 的 store
+ *     不随子树重挂载重置，于是把 admin 的姓名和角色回填给被测账号 —— 点保存就写错人。已修。
+ * 账号没有 DELETE 接口（只有停用），所以收尾是把它停用 + 断言它登不进来，不是删掉。
+ */
+if (!READONLY) await step('users-crud', async () => {
+  const USER = `uitest${stamp.toLowerCase()}`;
+  const NAME = `自检账号 ${stamp}`;
+  const NAME2 = `自检账号改名 ${stamp}`;
+  const PWD1 = 'ui123456';
+  const PWD2 = 'ui654321';
+  const bad = [];
+
+  const rowOf = (text) =>
+    page.evaluate((t) => {
+      const row = [...document.querySelectorAll('.ant-table-tbody .ant-table-row')].find((r) =>
+        (r.textContent || '').includes(t),
+      );
+      if (!row) return null;
+      return {
+        cells: [...row.querySelectorAll('td')].map((td) => (td.innerText || '').replace(/\s+/g, ' ').trim()),
+        // antd 给"两个汉字且无图标"的按钮加了两字之间的间距，取文本时统一剥掉空白再比
+        btns: [...row.querySelectorAll('button')].map((b) => (b.textContent || '').replace(/\s/g, '')),
+      };
+    }, text);
+
+  const listHead = () =>
+    page.evaluate(() => {
+      const h = [...document.querySelectorAll('.ant-card-head')].find((x) => (x.innerText || '').includes('账号列表'));
+      return h ? (h.innerText || '').replace(/\s+/g, '') : '';
+    });
+
+  const apiUser = async () => {
+    const all = await apiGet('/users');
+    return all.find((u) => u.username === USER) ?? null;
+  };
+
+  /**
+   * 独立于界面会话的一次登录。
+   * 必须用 node 的 fetch，不能用 `context.request` —— 后者和页面共用 Cookie 罐，
+   * 用它登录一次会把后面每一步的身份换成这个测试账号，表现成"别的面板忽然没权限"。
+   */
+  const loginAs = async (username, password) => {
+    const r = await fetch(`${BASE}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password }),
+    });
+    return r.status;
+  };
+
+  const saveModal = () => page.locator('.ant-modal-footer button.ant-btn-primary').click();
+
+  try {
+    await page.locator('.ant-menu-item', { hasText: '账号管理' }).first().click();
+    await page.waitForTimeout(700);
+
+    // ---- 1. 前端校验先拦一次：用户名 2 位不该发出 POST
+    await page.getByRole('button', { name: '新增用户' }).click();
+    await page.waitForTimeout(500);
+    // 新建态必须是空的：外部 form 实例的 store 不随弹窗重挂载重置，残留会直接写进新账号
+    const blankAtCreate = await page.locator('.ant-modal input').evaluateAll((els) => els.map((e) => e.value));
+    if (blankAtCreate.some((v) => v)) bad.push(`「新增用户」弹窗不是空的，残留了上一个对象的值：${JSON.stringify(blankAtCreate)}`);
+    await page.getByPlaceholder('用于登录，如 zhangsan').fill(USER.slice(0, 2));
+    await page.getByPlaceholder('至少 6 位').fill(PWD1);
+    await page.getByPlaceholder('真实姓名').fill(NAME);
+    await saveModal();
+    await page.waitForTimeout(600);
+    if (!(await page.getByText('至少 3 位').count())) bad.push('用户名只有 2 位时没有出现「至少 3 位」，前端校验没拦住');
+    await page.getByPlaceholder('用于登录，如 zhangsan').fill(USER);
+    await saveModal();
+    await page.getByText('已保存').first().waitFor({ timeout: WAIT }).catch(() => bad.push('新建账号后没有出现「已保存」提示'));
+    await page.waitForTimeout(900);
+
+    const created = await rowOf(USER);
+    if (!created) bad.push(`新建的账号 ${USER} 没出现在列表里`);
+    else {
+      const joined = created.cells.join(' | ');
+      if (!joined.includes(NAME)) bad.push(`姓名没存进列表：${joined.slice(0, 90)}`);
+      // 默认角色是 WAREHOUSE（新建时的 initialValues），标签和"一句话权限说明"都得在
+      if (!joined.includes('仓管员')) bad.push(`角色列没显示「仓管员」：${joined.slice(0, 90)}`);
+      if (!joined.includes('出入库、库位移动、标签补打')) bad.push(`角色列下面那句权限说明丢了（ROLE_DESC 没共用）：${joined.slice(0, 90)}`);
+      if (created.btns.indexOf('停用') < 0) bad.push(`别人那一行该有的「停用」按钮不在：${created.btns.join('/')}`);
+    }
+
+    // ---- 2. 本人保护：自己那一行不能停用，角色也不能自己改
+    const selfRow = await rowOf('admin');
+    if (!selfRow) bad.push('找不到本人（admin）那一行');
+    else if (selfRow.btns.indexOf('停用') >= 0) bad.push('本人那一行出现了「停用」按钮 —— 管理员可以把自己关在门外');
+    if (selfRow) {
+      await page.locator('.ant-table-tbody .ant-table-row').filter({ hasText: 'admin' }).locator('button', { hasText: /编\s*辑/ }).first().click();
+      await page.waitForTimeout(600);
+      if (!(await page.locator('.ant-modal .ant-select-disabled').count())) bad.push('改自己时角色下拉不是 disabled');
+      if (!(await page.getByText('不能修改自己的角色').count())) bad.push('改自己时没有出现「不能修改自己的角色」这句说明');
+      await closeLeftoverOverlays();
+      await page.waitForTimeout(400);
+    }
+
+    // ---- 3. 编辑态不给改用户名，改名 + 改角色要落库
+    const userRow = page.locator('.ant-table-tbody .ant-table-row').filter({ hasText: USER });
+    await userRow.locator('button', { hasText: /编\s*辑/ }).first().click();
+    await page.waitForTimeout(600);
+    if (await page.getByPlaceholder('用于登录，如 zhangsan').count()) bad.push('编辑态出现了用户名输入框（口径是不能改用户名）');
+    const filledName = await page.getByPlaceholder('真实姓名').inputValue();
+    if (filledName !== NAME) {
+      // 带上弹窗正文：标题那句「编辑用户 · <用户名>」能分清"回填错值"和"根本没切到这个人"
+      const head = ((await openModalText()) || '').slice(0, 60);
+      bad.push(`编辑弹窗回填的姓名不对：看到「${filledName}」，应为「${NAME}」；弹窗=${head}`);
+    }
+    await page.getByPlaceholder('真实姓名').fill(NAME2);
+    await page.locator('.ant-modal .ant-select-content').click();
+    await page.waitForTimeout(400);
+    await page.locator('.ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option-content', { hasText: '只读用户' }).click();
+    await page.waitForTimeout(400);
+    // 选完角色，下面那句说明要跟着换（extra 用的是 Form.useWatch 的值）
+    if (!(await page.getByText('只能查看，不能修改').count())) bad.push('选了「只读用户」之后下面那句说明没跟着变');
+    await saveModal();
+    await page.getByText('已保存').first().waitFor({ timeout: WAIT }).catch(() => bad.push('改名后没有出现「已保存」提示'));
+    await page.waitForTimeout(900);
+    const afterEdit = await apiUser();
+    if (!afterEdit) bad.push('改完之后接口里查不到这个账号');
+    else {
+      if (afterEdit.displayName !== NAME2) bad.push(`姓名没落到库里：${afterEdit.displayName}`);
+      if (afterEdit.role !== 'VIEWER') bad.push(`角色没落到库里：${afterEdit.role}`);
+    }
+
+    // ---- 4. 停用 → 会话下线文案 → 启用（都按接口为准，不看界面自己说什么）
+    const row = page.locator('.ant-table-tbody .ant-table-row').filter({ hasText: USER });
+    await row.locator('button', { hasText: /停\s*用/ }).first().click();
+    await page.waitForTimeout(500);
+    const confirmText = (await openModalText()) || '';
+    if (!confirmText.includes('会话立即下线')) bad.push(`停用确认框没说清后果（缺「会话立即下线」）：${confirmText.slice(0, 90)}`);
+    await page.locator('.ant-modal-confirm .ant-btn-primary').click();
+    await page.getByText('已停用，该账号的全部登录会话已失效').first().waitFor({ timeout: WAIT }).catch(() => bad.push('停用后没有出现「已停用…」提示'));
+    await page.waitForTimeout(900);
+    if ((await apiUser())?.active !== false) bad.push('界面上停用成功，接口里 active 却还是 true');
+
+    await page.locator('.ant-table-tbody .ant-table-row').filter({ hasText: USER }).locator('button', { hasText: /启\s*用/ }).first().click();
+    await page.getByText('已启用，该账号可以重新登录').first().waitFor({ timeout: WAIT }).catch(() => bad.push('重新启用后没有出现「已启用…」提示'));
+    await page.waitForTimeout(900);
+    if ((await apiUser())?.active !== true) bad.push('重新启用后接口里 active 仍是 false');
+
+    // ---- 5. 重置密码：先讲后果，再开弹窗，最后**真的换一次凭据**
+    await page.locator('.ant-table-tbody .ant-table-row').filter({ hasText: USER }).locator('button', { hasText: '重置密码' }).first().click();
+    await page.waitForTimeout(500);
+    const askText = (await openModalText()) || '';
+    if (!askText.includes('重置') || !askText.includes('重新登录')) bad.push(`重置密码前那道确认框没讲清后果：${askText.slice(0, 90)}`);
+    await page.locator('.ant-modal-confirm .ant-btn-primary').click();
+    await page.waitForTimeout(600);
+    await saveModal(); // 空提交：该被规则拦下
+    await page.waitForTimeout(500);
+    if (!(await page.getByText('请输入新密码').count())) bad.push('新密码留空时没有出现「请输入新密码」');
+    await page.getByPlaceholder('至少 6 位').fill(PWD2);
+    await saveModal();
+    await page.getByText('密码已重置，该用户需要重新登录').first().waitFor({ timeout: WAIT }).catch(() => bad.push('重置后没有出现「密码已重置…」提示'));
+    await page.waitForTimeout(900);
+    if ((await loginAs(USER, PWD2)) !== 200) bad.push('重置后的新密码登不进去（重置到底改了没有效？）');
+    if ((await loginAs(USER, PWD1)) < 400) bad.push('旧密码还能登录 —— 重置只改了个样子');
+
+    // ---- 6. 筛选是纯前端的，所以行数和「共 N 个账号」要一起变
+    await page.getByPlaceholder('用户名或姓名，如 zhangsan / 张三').fill(NAME2);
+    await page.getByPlaceholder('用户名或姓名，如 zhangsan / 张三').press('Enter');
+    await page.waitForTimeout(900);
+    const onlyOne = await page.locator('.ant-table-tbody .ant-table-row').count();
+    const head = await listHead();
+    if (onlyOne !== 1) bad.push(`关键字筛完剩 ${onlyOne} 行，应为 1`);
+    if (!head.includes(`共1个账号`)) bad.push(`标题那句没跟着筛选变（当前：${head.slice(0, 40)}）`);
+    await page.getByPlaceholder('用户名或姓名，如 zhangsan / 张三').fill('');
+    // 取 `.first()`：筛选卡那张「重置」在表格之前，而操作列里每行还有一个「重置密码」，
+    // 两者都能被 /重\s*置/ 命中 —— 用 last() 会点到重置密码，那是另一件事（会留一个开着的弹窗）。
+    await page.getByRole('button', { name: /重\s*置/ }).first().click();
+    await page.waitForTimeout(900);
+    if ((await rowOf(USER)) === null) bad.push('清空筛选之后这个账号该重新出现在列表里');
+
+    // ---- 7. 收尾：没有 DELETE 接口，所以停用它，并断言它真的登不进来
+    await page.locator('.ant-table-tbody .ant-table-row').filter({ hasText: USER }).locator('button', { hasText: /停\s*用/ }).first().click();
+    await page.waitForTimeout(400);
+    await page.locator('.ant-modal-confirm .ant-btn-primary').click();
+    await page.waitForTimeout(900);
+    if ((await loginAs(USER, PWD2)) < 400) bad.push('停用了却还能登录 —— 界面那句"全部会话失效"是空话');
+    if ((await apiUser())?.active !== false) bad.push('收尾停用没落到库里');
+
+    if (bad.length) errors.push(`[users-crud] ${bad.slice(0, 8).join(' ; ')}`);
+    else console.log('     账号动线 OK（前端校验拦下 / 本人保护 / 编辑不改用户名 / 停用→启用 / 新密码真能登录 / 筛选跟着变 / 停用后登不进来）');
+    await shot('14b-users-crud');
+  } finally {
+    await closeLeftoverOverlays();
+  }
+});
+
 // ---------------------------------------------------------------- 型号 / CPU / 显卡的下拉候选
 /**
  * 这两个页的候选值来自 /options 的 specs，筛选是**服务端**筛的，所以断言看的是

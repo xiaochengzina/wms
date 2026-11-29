@@ -148,13 +148,19 @@ export default function Users() {
     onError: (err) => message.error((err as ApiError).message),
   });
 
+  // 每次打开都显式同步一次表单：`key={editing.id}` + `initialValues` **挡不住这里**。
+  // 那个 Form 用的是页面根上的外部实例（`Form.useForm()`），它的 store 不随弹窗子树重挂载而重置 ——
+  // 于是"先编辑甲、取消，再编辑乙"时表单里留着甲的姓名与角色（2026-11-29 界面自检第一次跑到这条就抓出来），
+  // 直接点保存就会把甲的值写给乙，而角色是带权限的字段。
   const openCreate = () => {
     setEditing(null);
+    form.setFieldsValue({ username: '', password: '', displayName: '', role: 'WAREHOUSE' });
     setOpen(true);
   };
 
   const openEdit = (r: UserRow) => {
     setEditing(r);
+    form.setFieldsValue({ displayName: r.displayName, role: r.role as Role });
     setOpen(true);
   };
 
