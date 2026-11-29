@@ -432,7 +432,7 @@ import 清单。换到的是根文件从 683 降到 157、三块渲染各自能�
 
 
 
-## 未发布 —— 第 6 条第一批：`no-explicit-any` 从 131 降到 85（改的全是类型，行为一字未动）
+## 未发布 —— 第 6 条：`no-explicit-any` 从 131 降到 1，并把这条规矩做成棘轮（改的全是类型，行为一字未动）
 
 不是一个一个"消警告"，而是**先按根因分堆**，三堆就吃掉 46 条：
 
@@ -453,6 +453,63 @@ import 清单。换到的是根文件从 683 降到 157、三块渲染各自能�
 实测：`npm run check` 0（41 项解析 + **完整性模糊测试 A–H 八条不变量全过** + 接口回归 391 项 0 失败 +
 并发 6 会话 + 崩溃自愈 + DTO 契约）。这批动到了 `services/stock/*` 与 `lib/sku.ts`，
 也就是确认/撤销入库出库的执行路径，所以判据是那八条账目不变量，不只是 tsc。
+
+---
+
+### 第二批到第五批：一路做到 1 条，并且让它不可能再涨回去
+
+继续按根因分堆，131 → 85 → 54 → 33 → 16 → 3 → **1**：
+
+- **`const where: any = {}`（约 14 处）** 换成 `Prisma.XxxWhereInput`。挡路的是这种写法：
+  `where.bizDate = {}; where.bizDate.gte = …` —— 子对象赋值在类型下过不了。于是加了
+  `lib/http.ts` 的 `dateRange(from, to)`，六处"起止日期"的拼法收成一处，`where` 才带上类型。
+  **收益不是好看**：字段名拼错从"运行时一条 Prisma 的 500"变成编译错误。
+- **回调上的 `(r: any)`（约 16 处）** 直接删标注就行 —— TS 会从数组本身推断。删完只剩 4 处报
+  "隐式 any"，那 4 处的根因是**上游本身是 any**（`normalize(o: any)`），于是把 `include` 声明成常量、
+  用 `Prisma.InboundOrderGetPayload<{ include: typeof include }>` 推行类型。顺带发现
+  `history/query.ts` 的 `common: any` 是两张表共用的筛选：自己拼字段清单会漏
+  （第一版就漏了 `lines: { some: … }`），改成两个 WhereInput 的**交集**。
+- **`validLedgerRows(tx, rows: any[])`** 改成 `<T extends { bizNo: string }>(tx, rows: T[])`：
+  它做的是去噪不是投影，写死行类型会把调用方 include 进来的字段抹掉。
+- **前端**：`pasteRef = useRef<any>` → `useRef<TextAreaRef>`；`api.ts` 的响应体 → `ParsedBody`；
+  `Machine.tsx` 读的 `timeline?: any[]` → 具名 `MachineTimelineItem`；CameraScanner 的 4 处
+  （zxing hints、torch 能力、`catch (err: any)`、applyConstraints）。
+- **`https.ts` 那个 `] as any` 根本不需要**：库自己的 `.d.ts` 写的就是 `extensions?: any[]`，
+  去掉 cast 直接通过。
+
+**唯一的幸存者：`prisma/seed.ts` 1 条**，登记表里写明理由 —— 造数脚本，换成 Prisma 的 CreateInput
+要把几十处下标访问全补空值判断，而那些数据全是编出来的（AGENTS 第六节：造数工具不进任何门禁判据）。
+
+### 新门禁 `scripts/lint-check.mjs`（=`npm run test:lint`）：把 any 做成棘轮
+
+原来 `test:lint` 跑 `eslint .`，而这条规则配的是 **warn**、脚本只把 error 当失败 ——
+所以 131 条躺在那里一直"绿"，没人知道是在变多还是变少。现在按文件数 `no-explicit-any` 的条数，
+**只许降不许升**，新文件冒出来直接红，清零的文件要从表里删掉（与 `SIZE_BASELINE` 同一套哲学：
+硬阈值会被现存债务当场判红，而"门禁不可能绿"的下场就是被人关掉）。
+
+**这条新门禁被三个靶子验过**：
+
+- 给已登记的 `seed.ts` 再加一条 → `prisma/seed.ts：2 条 no-explicit-any > 登记的 1 条（棘轮只许降不许升）`
+- 在未登记的 `lib/sheet.ts` 加一条 → `…而它不在登记表里（新债要么当场消掉，要么在提交说明里写清为什么消不掉）`
+- **让检查器看不见**：把 eslint 入口指向不存在的文件 → 退出码 1 并报
+  `eslint 没有产出任何结果（命令失败且 stdout 为空）—— 这条门禁拒绝在"看不到"的情况下判通过`。
+  这一条不是假设：脚本第一版用 `execFileSync('npx', …)`，在 Windows 上没有 shell 时根本起不来，
+  `e.stdout` 是空串 → 解析成空数组 → **棘轮读到"0 条 any"照样通过**。今天这是第三次踩
+  "检查器自己不干活"（前两次是 param-contract 的挂载前缀与具名 handler），
+  所以除了棘轮本身，还硬性要求"扫到的文件数为 0 就失败"。
+
+**去掉 any 顺手揭出两处原来没法被检查的地方**：`orderSerials.claimDraft` 把三个 delegate
+取成联合再 `updateMany`（TS 现在报不可调用 → 改成按类型分支）；`outbound-cancel` 里
+`if (laterValid.length)` 之后直接 `laterValid[0].serialId`（`noUncheckedIndexedAccess` 下
+这不算"已证明存在"，改成先解构绑定）。
+
+另外 `web/src/types.ts` 的 `timeline?: any[]` 换成具名类型之后，**`test:dto` 立刻报了两条**：
+一个字段（`qty`）所有生产端点都没给过、以及新类型既没进 PROBES 也没进 NOT_PROBED。
+这就是把 any 换成名字的回报 —— 它让别的门禁终于能看见这块地方。
+
+实测：`npm run typecheck` 0、`npm run check` 0（391 项接口回归 / A–H 八条不变量 / 并发 6 会话 /
+崩溃自愈 / DTO 契约 348 条字段证实、0 条缺失 / lint 棘轮）。`no-explicit-any` 当前 **1 条**，
+唯一出处是 `scripts/lint-check.mjs` 的 `ANY_BASELINE`，文档里不再抄第二份。
 
 ---
 
