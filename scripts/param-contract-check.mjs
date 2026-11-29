@@ -8,8 +8,10 @@
  *
  * 三条判据（沿用 `test:dto` 定下的可信度规矩）：
  *
- * 1. **只查两侧都有证据的端点**：文档有 `### \`METHOD /path\`` 独立小节，且代码里那句
- *    `parse(SCHEMA, req.body|req.query)` 的 schema 能被本脚本展开。展开不了的打印数量，不假装通过。
+ * 1. **只查两侧都有证据的端点**：文档有 `### \`METHOD /path\`` 独立小节（或至少在文档里被提到过），
+ *    且代码里的入参来源能抽出来 —— 请求体走 `parse(SCHEMA, req.body)`，
+ *    查询参数走 `listQuery(req)` 之后**实际读了哪几个键**（GET 侧没有 zod，键的读取处就是契约）。
+ *    抽不出来的打印成「无证据」，不假装通过。
  * 2. **一个端点至少判定成功一个字段**，否则整体红 —— 否则这条门禁会悄悄退化成比较空气。
  * 3. **文档写了、schema 里没有 → 直接失败，不豁免**；**schema 有、文档没写 → 可以进
  *    `PARAM_DOC_GAPS` 登记（带理由，只许变短）**。两个方向不对称是有意的：
@@ -188,48 +190,68 @@ function braceInner(s) {
   return i >= 0 && j > i ? s.slice(i + 1, j) : s;
 }
 
-/** 每个注册点：方法、**带挂载前缀的文档路径**、handler 正文（到下一个注册点为止，够用且可解释） */
+/**
+ * 每个注册点：方法、**挂载前缀算过的文档路径**、handler 正文。
+ *
+ * 按"路由函数"而不是按文件认前缀：`routes/stock.ts` 一个文件导出两个函数
+ * （`stockRoutes` 挂 `/api/stock`、`optionRoutes` 挂 `/api`），只按文件认会把 `/options`
+ * 错标成 `/stock/options`，还会让 `/serials` 这类端点丢掉 `/stock` 前缀 —— 文档里就找不到那一段了。
+ * 这个坑 `docs-drift` 早就踩过并写进了注释，我这里是第二次踩。
+ */
 function endpointsFromCode() {
   const out = [];
   const index = read('src/server/index.ts');
-  // 前缀只能从 index.ts 的挂载语句认（同 docs-drift 的做法）：
-  // 只按文件认会把 stock.ts 的 /options 错标成 /stock/options
   const fnToFile = new Map();
   for (const m of index.matchAll(/import\s+(\w+)?\s*(?:,\s*\{([^}]+)\})?\s*from\s*'\.\/routes\/([\w-]+)\.(?:js|ts)'/g)) {
     if (m[1]) fnToFile.set(m[1], m[3]);
     for (const n of (m[2] ?? '').split(',').map((s) => s.trim()).filter(Boolean)) fnToFile.set(n, m[3]);
   }
-  const prefixByFile = new Map();
+
+  const regRe = new RegExp(`app\\.(${METHODS.join('|')})\\(\\s*'([^']+)'`, 'g');
   for (const m of index.matchAll(/register\((\w+),\s*\{\s*prefix:\s*'([^']+)'\s*\}\)/g)) {
     const file = fnToFile.get(m[1]);
-    if (file) prefixByFile.set(file, m[2].replace(/^\/api/, ''));
-  }
-  for (const rel of FILES) {
+    if (!file) continue;
+    const rel = `src/server/routes/${file}.ts`;
+    if (!fs.existsSync(path.join(ROOT, rel))) continue;
+    const prefix = m[2].replace(/^\/api/, '');
     const src = read(rel);
-    // 子目录里的文件（routes/system/upgrade.ts）继承其顶层文件的挂载前缀
-    const own = rel.replace(/^src\/server\/routes\//, '').replace(/\.ts$/, '');
-    const prefix = prefixByFile.get(own) ?? prefixByFile.get(own.split('/')[0]) ?? '';
-    const re = new RegExp(`app\\.(${METHODS.join('|')})\\(\\s*'([^']+)'`, 'g');
-    const hits = [...src.matchAll(re)];
+    const at = src.search(new RegExp(`(export\\s+default\\s+)?(async\\s+)?function\\s+${m[1]}\\b`));
+    if (at < 0) continue;
+    const rest = src.slice(at + 1);
+    const nextDef = rest.search(/\nexport\s+(default\s+)?(async\s+)?function\s+\w+/);
+    const fnBody = nextDef < 0 ? rest : rest.slice(0, nextDef);
+    const hits = [...fnBody.matchAll(regRe)];
     hits.forEach((h, idx) => {
-      const from = h.index;
-      const to = idx + 1 < hits.length ? hits[idx + 1].index : src.length;
+      const to = idx + 1 < hits.length ? hits[idx + 1].index : fnBody.length;
       out.push({
         file: rel,
         method: h[1].toUpperCase(),
         path: `${prefix}${h[2]}`.replace(/\/+$/, ''),
-        body: src.slice(from, to),
+        body: fnBody.slice(h.index, to),
       });
     });
   }
+
+  // index.ts 里直接注册的两个顶层端点（路径写的是全 /api/...，文档里省掉 /api）
+  const topHits = [...index.matchAll(regRe)];
+  topHits.forEach((h, idx) => {
+    if (!h[2].startsWith('/api/')) return;
+    const to = idx + 1 < topHits.length ? topHits[idx + 1].index : index.length;
+    out.push({
+      file: 'src/server/index.ts',
+      method: h[1].toUpperCase(),
+      path: h[2].replace(/^\/api/, '').replace(/\/+$/, ''),
+      body: index.slice(h.index, to),
+    });
+  });
   return out;
 }
 
-/** handler 里的 `parse(EXPR, req.body|req.query)` */
+/** handler 里的 `parse(EXPR, req.body|req.query|袋子变量)` */
 function schemasUsed(handlerBody) {
-  const re = /parse\(\s*([\s\S]{1,600}?)\s*,\s*req\.(body|query)\s*\)/g;
+  const re = /parse\(\s*([\s\S]{1,600}?)\s*,\s*(req\.body|req\.query|\w+)\s*\)/g;
   const used = [];
-  for (const m of handlerBody.matchAll(re)) used.push({ expr: m[1], where: m[2] });
+  for (const m of handlerBody.matchAll(re)) used.push({ expr: m[1], where: m[2] === 'req.body' ? 'body' : m[2] });
   return used;
 }
 
@@ -251,12 +273,6 @@ const sections = new Map();
   }
 }
 
-/**
- * 小节里"点过这个字段名"的两种写法都认：
- *  1) 反引号包起来的标识符（表格与正文都用这种）
- *  2) ```json 代码块里的对象键（不少小节只给了一个请求示例，没建表）
- * 只认第 1 种会把"文档其实写了、只是写在示例里"误报成没写 —— 那是门禁自己在造第二个真相。
- */
 /**
  * 找到"文档里讲这个端点的那一段"。
  *  1) 有独立小节（`### \`POST /x\``）就用小节，**严判**：反引号点名 / 示例里的 JSON 键，
@@ -281,31 +297,142 @@ function docBlockFor(method, p) {
 /** 文档是否"提到过"这个字段名 */
 function mentionsField(block, field) {
   const where = block.strict ? block.lines.join('\n') : DOC_TEXT;
-  if (new RegExp('`' + field + '`').test(where)) return true;
+  // 三种写法都认：反引号点名（可带可选标记 `warehouseId?`）、示例里的 JSON 键、正文里的 `参数=值`
+  if (new RegExp('`' + field + '\\??`').test(where)) return true;
   if (new RegExp('"' + field + '"\\s*:').test(where)) return true;
+  if (new RegExp('`?' + field + '\\??`?\\s*=').test(where)) return true;
   // 全文这一层是弱匹配：文档里写 `{ id, code, name, manager, active }` 这种散装字段清单时
   // 不会加反引号。放宽到整词匹配，代价是"提过但说错了必填性"抓不住 —— 那种要建小节严判。
   return !block.strict && new RegExp('\\b' + field + '\\b').test(where);
 }
 
 
-/** 小节里的 `| 参数 | 必填 |` 表：[名, 文档声称必填?] */
-function docRequiredTable(sec) {
+/* ---------------------------------------------------------------- 2.5 查询参数这一侧 */
+
+/**
+ * GET 的查询参数**没有 zod**：`listQuery(req)` 把整包 `req.query` 原样返回成
+ * `Record<string, string>`（只统一"重复了"和"不是字符串"两种），所以"这个端点收哪些筛选参数"
+ * 的真相只存在于 handler 读了袋子里的哪几个键。
+ *
+ * 于是这里反向抽：**读了哪些 `q.xxx`，那些就是它支持的筛选参数**。
+ * 两种常见写法都跟：解构 `const { status } = listQuery(req)`，以及把整包递给单层 helper
+ * （`buildListWhere(q)` —— 字段其实读在 helper 里，不跟就会把每个筛选项都误报成"文档写了代码不读"）。
+ * helper 里再调 helper 就不追了（追进去要建调用图），那种端点会打印成「无证据」。
+ */
+// 这些助手只搬运/标准化参数，不决定"这个端点收哪些筛选"；
+// 真正的字段来源已经由 listQuery 的读取处与 parse(SCHEMA, 袋子) 覆盖
+const HTTP_HELPERS = new Set(["parse", "paged", "pageParams", "listQuery", "toDate", "badRequest", "notFound", "conflict", "Number", "String"]);
+
+/**
+ * 函数表扫整个 `src/server`，不只 routes。
+ * 这不是宽泛：只扫 routes 时 `pageParams(q)`（定义在 `lib/http.ts`）会被判成"追不进去"，
+ * 而每个列表端点都调它 —— 于是 6 个最该管的端点（`/inbound` `/outbound` `/partners`
+ * `/products` `/stocktakes` `/audit`）全部退化成无证据。第一版就是这么漏的，"下限"抓到过一次，
+ * 但这次是**静默漏**（判定数仍然达标），所以这里把范围放开而不是靠数字兜。
+ * 同名函数取先出现的那个（够用：本仓库 helper 不重名；真重名了读到的字段只会多不会少）。
+ */
+const fnFiles = [];
+(function walk(dir) {
+  for (const e of fs.readdirSync(path.join(ROOT, dir), { withFileTypes: true })) {
+    const rel = `${dir}/${e.name}`;
+    if (e.isDirectory()) walk(rel);
+    else if (e.name.endsWith('.ts')) fnFiles.push(rel);
+  }
+})('src/server');
+
+const fnBodies = new Map();
+for (const rel of fnFiles) {
+  const src = read(rel);
+  for (const m of src.matchAll(/(?:export\s+)?(?:async\s+)?function\s+(\w+)\s*\(([^)]*)\)\s*(?::[^{]{0,160})?\{([\s\S]{0,12000}?)\n\}/g)) {
+    if (!fnBodies.has(m[1])) fnBodies.set(m[1], { params: m[2], body: m[3], file: rel });
+  }
+}
+
+function queryFieldsFor(handlerBody) {
+  const fields = new Set();
+  const bags = new Set();
+  const misses = [];
+  let unresolved = false;
+
+  for (const m of handlerBody.matchAll(/(?:const|let)\s+(\w+)\s*=\s*listQuery\(\s*req\s*\)/g)) bags.add(m[1]);
+  for (const m of handlerBody.matchAll(/listQuery\(\s*req\s*\)\s*\.(\w+)/g)) fields.add(m[1]);
+  for (const b of bags) {
+    for (const m of handlerBody.matchAll(new RegExp(`\\b${b}\\s*\\.\\s*(\\w+)`, 'g'))) fields.add(m[1]);
+    for (const m of handlerBody.matchAll(new RegExp(`(?:const|let)\\s*\\{([^}]+)\\}\\s*=\\s*${b}\\b`, 'g'))) {
+      for (const n of m[1].split(',')) {
+        const name = n.split(':').pop().trim();
+        if (name) fields.add(name);
+      }
+    }
+    // 整包递给 helper：字段读在 helper 里面，只追一层
+    for (const m of handlerBody.matchAll(new RegExp(`\\b(\\w+)\\(\\s*(?:[^()]*,\\s*)?${b}\\s*[,)]`, 'g'))) {
+      if (HTTP_HELPERS.has(m[1])) continue;   // 这些是取数助手，不读筛选字段
+      const fn = fnBodies.get(m[1]);
+      if (!fn) {
+        unresolved = true;
+        misses.push(m[1]);
+        continue;
+      }
+      const argName = (() => {
+        const ps = fn.params.split(',').map((p) => p.trim().split(/[:?\s=]/)[0]).filter(Boolean);
+        // 找出调用处对应的那个形参名：按位置对齐，取 handler 里该实参所在的序号
+        const before = m[0].slice(0, m[0].indexOf(b)).split(',').length - 1;
+        return ps[ps.length === 1 ? 0 : before] ?? ps[0];
+      })();
+      if (!argName) {
+        unresolved = true;
+        continue;
+      }
+      followBag(fn, argName, fields, misses, 1);
+    }
+  }
+  return { fields, bags, unresolved, misses };
+}
+
+/**
+ * 跟着"整包递给 helper"这条链读字段，最深 3 层。
+ * 为什么要两层以上：`GET /history/moves` 的 handler 只调 `queryMoveBatches(q)`，
+ * 而字段真正读在 `queryMoveBatches` 里再调的 `buildMoveFilter(q)` —— 只追一层就会把
+ * 这个端点判成"没抽到字段"。**追不到的（misses）必须报出来，不许静默当"没有入参"。**
+ */
+function followBag(fn, argName, fields, misses, depth) {
+  for (const r of fn.body.matchAll(new RegExp(`\\b${argName}\\s*\\.\\s*(\\w+)`, 'g'))) fields.add(r[1]);
+  if (depth >= 3) return;
+  for (const m of fn.body.matchAll(new RegExp(`\\b(\\w+)\\(\\s*(?:[^()]*,\\s*)?${argName}\\s*[,)]`, 'g'))) {
+    if (HTTP_HELPERS.has(m[1])) continue;
+    const sub = fnBodies.get(m[1]);
+    if (!sub) {
+      misses.push(m[1]);
+      continue;
+    }
+    const ps = sub.params
+      .split(',')
+      .map((p) => p.trim().split(/[:?\s=]/)[0])
+      .filter(Boolean);
+    const pos = m[0].slice(0, m[0].indexOf(argName)).split(',').length - 1;
+    const na = ps.length === 1 ? ps[0] : (ps[pos] ?? ps[0]);
+    if (na) followBag(sub, na, fields, misses, depth + 1);
+  }
+}
+
+/** `| 参数 | 说明 |` 这种没有必填列的表也认（只用于反向判据，不比必填性） */
+function docParamRows(sec) {
   const rows = [];
-  const lines = sec.lines;
+  const lines = sec?.lines ?? [];
   for (let i = 0; i + 1 < lines.length; i++) {
-    if (!/^\|\s*参数\s*\|\s*必填\s*\|/.test(lines[i])) continue;
+    if (!/^\|\s*参数\s*\|/.test(lines[i])) continue;
+    const hasRequired = /\|\s*必填\s*\|/.test(lines[i]);
+    const cells = (row) => row.split('|').map((c) => c.trim());
+    const reqCol = hasRequired ? 2 : -1;
     for (let j = i + 2; j < lines.length && /^\|/.test(lines[j]); j++) {
-      const cells = lines[j].split('|').map((c) => c.trim());
-      if (cells.length < 4) continue;
-      const names = [...cells[1].matchAll(/`([A-Za-z_][A-Za-z0-9_]{1,40})`/g)].map((m) => m[1]);
-      if (!names.length) continue;
-      const req = cells[2].startsWith('是');
-      for (const n of names) rows.push([n, req]);
+      const c = cells(lines[j]);
+      if (c.length < 3) continue;
+      const names = [...c[1].matchAll(/`([A-Za-z_][A-Za-z0-9_]{1,40})`/g)].map((m) => m[1]);
+      for (const n of names) rows.push({ name: n, required: reqCol > 0 ? c[reqCol]?.startsWith('是') : null });
     }
     break;
   }
-  return rows.length ? rows : null;
+  return rows;
 }
 
 /* ---------------------------------------------------------------- 3. 对账 */
@@ -325,58 +452,99 @@ let judgedFields = 0;
 const gapHits = new Set();
 
 const code = endpointsFromCode();
+/** 分页两参数由 `pageParams` 统一取，几乎每个列表端点都收，不算"这个端点特有的筛选" */
+const ALWAYS_ACCEPTED = new Set(['page', 'pageSize']);
+
 let noSection = 0;
 for (const ep of code) {
   // 文档路径带 `:id` 这种占位符，代码里同一个写法；挂载前缀（/api）在文档里省掉
   const key = `${ep.method} ${ep.path}`;
   const sec = sections.get(key);
-  const used = schemasUsed(ep.body);
-  if (!used.length) continue;
-  const block = docBlockFor(ep.method, ep.path);
-  if (!block) {
-    noSection++;
-    notes.push(`  · 无证据（文档里找不到讲 ${key} 的那一段）`);
-    continue;
+  /**
+   * 注册行可能把 handler 交给**具名函数**（`app.get('/serials', {...}, serialsHandler)`，
+   * 函数住在 `routes/stock/query.ts`）。这时切片里一个字段都看不见 —— 第一版就是这样把
+   * `/stock/serials`、`/ledger` 这些主力端点**静默漏掉**的（它没进判定，也没报无证据）。
+   * 所以先把具名 handler 的正文接上来。
+   */
+  let handlerBody = ep.body;
+  const firstStmt = ep.body.slice(0, ep.body.indexOf(';') + 1 || ep.body.length);
+  const named = /\(\s*'[^']+'(?:\s*,\s*\{[^{}]*\})?\s*,\s*(\w+)\s*\)\s*;?\s*$/.exec(firstStmt.trim());
+  if (named) {
+    const fn = fnBodies.get(named[1]);
+    if (fn) handlerBody = `${ep.body}\n${fn.body}`;
+    else notes.push(`  · 无证据（${key} 的 handler \`${named[1]}\` 找不到定义）`);
   }
 
+  const used = schemasUsed(handlerBody);
+  const q = queryFieldsFor(handlerBody);
+
+  const bodyMaps = [];
   for (const u of used) {
     const fields = expandFields(u.expr);
     if (!fields || !fields.size) {
       notes.push(`  · 无证据（schema 展不开）：${key} 的 ${u.where} 表达式 \`${firstLine(u.expr)}\``);
       continue;
     }
-    checked++;
-    const table = sec ? docRequiredTable(sec) : null;
-    let judgedHere = 0;
-
-    for (const [f, req] of fields) {
-      judgedHere++;
-      judgedFields++;
-      const gapKey = `${key} · ${f}`;
-      if (!mentionsField(block, f)) {
-        if (PARAM_DOC_GAPS[gapKey]) {
-          gapHits.add(gapKey);
-          continue;
-        }
-        fails.push(`${key}：schema 收了 \`${f}\`（${req ? '必填' : '可省'}），文档里从没点过这个名字`);
-      }
-    }
-    if (table) {
-      for (const [f, docReq] of table) {
-        if (!fields.has(f)) {
-          fails.push(`${key}：文档「参数 / 必填」表写了 \`${f}\`，schema 里没有这个字段（照文档传了也会被丢掉）`);
-          continue;
-        }
-        judgedFields++;
-        if (fields.get(f) !== docReq) {
-          fails.push(
-            `${key}：\`${f}\` 文档说${docReq ? '必填' : '可省'}，schema 是${fields.get(f) ? '必填' : '可省'}`,
-          );
-        }
-      }
-    }
-    if (judgedHere === 0) fails.push(`${key}：这一节一个字段都没判定成功，等于没测`);
+    // `parse(SCHEMA, req.body)` 是请求体；`parse(SCHEMA, q)`（q = listQuery(req)）是查询参数，
+    // 这类端点其实也有 zod 契约（/history 就是），不分开判就会把查询字段当成"文档没写的 body 字段"
+    if (u.where === 'body') bodyMaps.push(fields);
+    else if (u.where === 'query' || q.bags.has(u.where)) for (const f of fields.keys()) q.fields.add(f);
+    else notes.push(`  · 无证据（${key} 的 parse 目标 \`${u.where}\` 既不是请求体也不是查询袋子）`);
   }
+  if (!bodyMaps.length && !q.fields.size) {
+    // 有袋子却一个字段都没抽出来 = 抽取器没看见，不是"这个端点没有入参"。
+    // 让它静默退出判定就等于把漏测藏进通过里 —— 必须报出来。
+    if (q.bags.size) notes.push(`  · 无证据（${key} 取了 listQuery 的袋子，但一个筛选字段都没抽出来）`);
+    continue;
+  }
+
+  const block = docBlockFor(ep.method, ep.path);
+  if (!block) {
+    noSection++;
+    notes.push(`  · 无证据（文档里找不到讲 ${key} 的那一段）`);
+    continue;
+  }
+  checked++;
+  if (q.unresolved) notes.push(`  · ${key} 的查询参数传进了追不进去的函数：${[...new Set(q.misses)].join(", ")}`);
+
+  const accepted = new Set([...q.fields]);
+  for (const m of bodyMaps) for (const f of m.keys()) accepted.add(f);
+
+  let judgedHere = 0;
+  const complain = (f, req, from) => {
+    judgedHere++;
+    judgedFields++;
+    const gapKey = `${key} · ${f}`;
+    if (mentionsField(block, f)) return;
+    if (PARAM_DOC_GAPS[gapKey]) {
+      gapHits.add(gapKey);
+      return;
+    }
+    fails.push(`${key}：${from} \`${f}\`（${req === null ? '未知必填性' : req ? '必填' : '可省'}），文档里从没点过这个名字`);
+  };
+  for (const m of bodyMaps) for (const [f, req] of m) complain(f, req, 'schema 收了');
+  for (const f of q.fields) complain(f, null, 'handler 读了查询参数');
+
+  // 反向：文档那张表里写了的参数，代码必须真的读它 —— 否则调用方以为能筛，实际被静默丢掉
+  for (const r of docParamRows(sec)) {
+    if (ALWAYS_ACCEPTED.has(r.name)) continue;
+    if (!accepted.has(r.name)) {
+      fails.push(`${key}：文档的参数表写了 \`${r.name}\`，但代码既没在 schema 里收它、也没读它（照文档传了不会有任何效果）`);
+      continue;
+    }
+    judgedFields++;
+    if (r.required === null) continue;
+    const inBody = bodyMaps.some((m) => m.has(r.name));
+    if (inBody) {
+      const req = bodyMaps.find((m) => m.has(r.name)).get(r.name);
+      if (req !== r.required) {
+        fails.push(`${key}：\`${r.name}\` 文档说${r.required ? '必填' : '可省'}，schema 是${req ? '必填' : '可省'}`);
+      }
+    } else if (r.required) {
+      fails.push(`${key}：\`${r.name}\` 是查询参数，代码里读它但没设默认/校验 —— 文档却写「必填」，请确认哪边对`);
+    }
+  }
+  if (judgedHere === 0) fails.push(`${key}：这一段一个字段都没判定成功，等于没测`);
 }
 
 function firstLine(s) {
@@ -385,12 +553,16 @@ function firstLine(s) {
 }
 
 /**
- * 门禁自己不能是空转的。今天实测：22 个端点能用 `parse(...)` 定位到 schema 并展开、共 145 个字段。
- * 下限取 18（留一点余量，防止某个端点改了写法就整体红），**低于它就直接失败**并说明是扫描器瞎了 ——
- * 这条下限是被真 bug 逼出来的：第一版忘了挂 `/api` 前缀映射，判定数=0，
- * 却照样"✓ 通过"，正是 `test:dto` 当年写下的"比较空气"那一类。
+ * 门禁自己不能是空转的。今天实测：**42 个端点 / 251 个字段**（22 个走 `parse()` 的请求体 +
+ * 20 个走 `listQuery` 的查询参数）。下限取 36，**低于它就直接失败**并说明是扫描器瞎了 ——
+ * 这条下限不是设想出来的，是被三次真 bug 逼出来的：
+ *   1) 第一版忘了挂挂载前缀 → 判定数 0，脚本却照样"✓ 通过"；
+ *   2) 只按文件认前缀，`stock.ts` 两个函数撞在一起 → `/serials`、`/ledger` 这些主力端点**静默漏掉**；
+ *   3) `app.get('/serials', {...}, serialsHandler)` 的 handler 是住在子文件里的具名函数，
+ *      切片看不见任何字段 → 同样静默漏。
+ * 2、3 两次连"无证据"都没报，所以这里除了下限，还把"有袋子却抽不到字段"强制打印出来。
  */
-const MIN_CHECKED = 18;
+const MIN_CHECKED = 36;
 if (checked < MIN_CHECKED) {
   fails.push(`只展开并判定成功 ${checked} 个端点的入参契约（下限 ${MIN_CHECKED}）—— 扫描器大概瞎了，这条门禁正在比较空气`);
 }
