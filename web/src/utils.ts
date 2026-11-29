@@ -63,3 +63,22 @@ export function heatColor(qty: number, range: { min: number; max: number }) {
   if (step === 4) return L4;
   return L5;
 }
+
+/**
+ * `form.validateFields()` 的"校验没过就安静返回 null"版本。
+ *
+ * 直接 await 它，校验失败会变成一条**未处理的 Promise 拒绝**（控制台只报一个 `Object`，
+ * 连一句人话都没有）—— 随机漫游在收货入库页点「确认入库」就是这么撞出来的
+ * （平时人都是填完整了才点提交，这一下从来没人踩过）。
+ *
+ * 只接住 antd 的校验拒绝（带 `errorFields`），其它异常照原样抛 ——
+ * 静默吞掉错误的 catch 比不接更难查。
+ */
+export async function validateOrNone<T>(form: { validateFields: () => Promise<T> }): Promise<T | null> {
+  try {
+    return await form.validateFields();
+  } catch (err) {
+    if (err && typeof err === 'object' && 'errorFields' in err) return null;
+    throw err;
+  }
+}

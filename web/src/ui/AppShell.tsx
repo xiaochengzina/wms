@@ -44,6 +44,7 @@ import { api } from '../api';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { useVersion } from '../version';
 import { BRAND, SIDER_GRADIENT } from '../theme';
+import { validateOrNone } from '../utils';
 import type { Permission } from '@shared/constants';
 
 const { Header, Sider, Content } = Layout;
@@ -157,7 +158,9 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   };
 
   const changePassword = async () => {
-    const values = await pwdForm.validateFields();
+    // 同入库页：裸 await validateFields() 在校验失败时会留下未处理的 Promise 拒绝
+    const values = await validateOrNone(pwdForm);
+    if (values === null) return;
     try {
       await api.post('/auth/change-password', values);
       message.success('密码已修改');

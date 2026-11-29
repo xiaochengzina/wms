@@ -67,11 +67,17 @@ export async function inventory(page) {
     const skip = (el) =>
       el.closest('.ant-menu') ||
       el.closest('.ant-layout-header') ||
-      // 只排掉"根本看不见"的：隐藏的弹窗/抽屉里的控件点不到，算进台账永远补不完。
+      // 下拉**内部**那个 input 是组件的搜索内核，不是给人直接填的控件；
+      // 但只排掉"input 且在 .ant-select 里"——`closest` 会把元素自己也算进去，
+      // 写成无条件的 `el.closest('.ant-select')` 会把下拉本身一起从台账里抹掉，
+      // 症状是"流程找不到「选择客户」"（这一条就是被 test:walk 自己抓出来的）
+      ((el.tagName.toLowerCase() === 'input' || el.tagName.toLowerCase() === 'textarea') && el.closest('.ant-select')) ||
+      // 只排掉"根本看不见"的：隐藏的弹窗 / 抽屉里的控件点不到，算进台账永远补不完。
       // 注意**不要**排掉弹窗底部的确定按钮 —— 那正是最该被记一笔的操作（第一版排掉了它，
       // 于是"建盘点单"这条流程永远扫不到「开始盘点」，症状长得像界面少了按钮）。
       !!el.closest('[style*="display: none"]') ||
-      el.getAttribute('type') === 'hidden';
+      el.getAttribute('type') === 'hidden' ||
+      el.getAttribute('type') === 'file';
     const out = [];
     const seen = new Map();
     for (const el of document.querySelectorAll(SEL)) {
@@ -118,6 +124,12 @@ export async function startWalk({ name = 'walk' } = {}) {
   const inst = await checkTarget({ name, web: true });
   const browser = await launchBrowser();
   const problems = [];
+  /**
+   * 运行期问题按**结构**记，不要一上来就揉成字符串 —— 随机漫游要区分
+   * "5xx = 崩了"、"GET 4xx = 查不到东西是正常业务"、"写请求 4xx = 界面放行了后端拒绝的输入"，
+   * 揉成一句文本就没法分（而把合法 404 也报成红，第一课就是教人忽略红字）。
+   */
+  const issues = [];
   const opened = [];
 
   /** 以某个账号身份开一个页面：走**界面登录**，不走接口塞 Cookie —— "能不能进系统"本身就是要验的一环 */
@@ -127,14 +139,34 @@ export async function startWalk({ name = 'walk' } = {}) {
       window.print = () => undefined;
     });
     const page = await context.newPage();
+    /**
+     * 监听器写的每条都带"当时正在做哪一步"。随机漫游尤其需要：
+     * 跑完才冒出来的 console 错，如果没有步号与种子位置，等于一条无法复现的报告。
+     */
+    const tag = { mark: username };
     page.on('console', (m) => {
-      if (m.type() === 'error') problems.push(`[console:${username}] ${m.text()}`);
+      if (m.type() !== 'error') return;
+      // 一条 4xx 会同时吐一句 "Failed to load resource"（不带 URL，也没新信息）。
+      // 不去重的话，一个真问题会被数成两个，报告里的数量就骗人了。
+      if (/Failed to load resource/.test(m.text())) return;
+      issues.push({ kind: 'console', role: tag.mark, text: m.text() });
+      problems.push(`[console:${tag.mark}] ${m.text()}`);
     });
-    page.on('pageerror', (e) => problems.push(`[pageerror:${username}] ${e.message}`));
+    page.on('pageerror', (e) => {
+      issues.push({ kind: 'pageerror', role: tag.mark, text: e.message });
+      problems.push(`[pageerror:${tag.mark}] ${e.message}`);
+    });
     page.on('response', (res) => {
-      if (res.status() >= 400 && res.url().includes('/api/')) {
-        problems.push(`[http ${res.status()}:${username}] ${res.request().method()} ${res.url()}`);
-      }
+      if (res.status() < 400 || !res.url().includes('/api/')) return;
+      const item = {
+        kind: 'http',
+        role: tag.mark,
+        status: res.status(),
+        method: res.request().method(),
+        url: res.url(),
+      };
+      issues.push(item);
+      problems.push(`[http ${item.status}:${tag.mark}] ${item.method} ${item.url}`);
     });
     await page.goto(inst.base, { waitUntil: 'domcontentloaded' });
     await page.getByPlaceholder('用户名').waitFor({ timeout: WAIT });
@@ -143,7 +175,7 @@ export async function startWalk({ name = 'walk' } = {}) {
     await page.getByRole('button', { name: /登\s*录/ }).click();
     await page.waitForTimeout(1200);
     opened.push({ context, page });
-    return { context, page };
+    return { context, page, tag };
   }
 
   async function stop() {
@@ -152,7 +184,7 @@ export async function startWalk({ name = 'walk' } = {}) {
     await inst.stop().catch(() => undefined);
   }
 
-  return { inst, browser, problems, openAs, stop, WAIT };
+  return { inst, browser, problems, issues, openAs, stop, WAIT };
 }
 
 /**

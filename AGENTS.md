@@ -133,6 +133,9 @@ npm run test:mobile    # 390×844 逐页查横向溢出（覆盖全部 15 页）
 npm run test:walk      # 界面走查：五个角色各从界面登录，验菜单/直达 URL 的权限矩阵，
                        # 并把「页面 × 控件」的覆盖台账打印出来（未覆盖清单只许变短）
                        # 它防的不是"改坏了"（那是 test:ui 的活），是"你以为测全了、其实漏了一整个入口"
+npm run test:roam      # 界面随机漫游：固定种子（可复现）先覆盖后随机，禁点名单外的控件逐个点，
+                       # 每步之后查"空白页 / 横向溢出 / 错误页 / 5xx / 写请求 4xx / 对账冒新问题"
+                       # 探索性跑法：ROAM_SEED=random ROAM_STEPS=400 npm run test:roam
 npm run verify         # 发版前跑这个 = check + test:browser + test:upgrade（三段都自带临时实例；耗时只在 docs/工程门禁.md §一 记一份）
 ```
 

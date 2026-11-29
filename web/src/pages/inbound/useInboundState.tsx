@@ -18,7 +18,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import dayjs from 'dayjs';
 import { api } from '../../api';
 import { parsePastedRow, type PastedRow } from '@shared/pastedRow';
-import { parseSn } from '../../utils';
+import { parseSn, validateOrNone } from '../../utils';
 import type { LabelData } from '../../components/SerialLabel';
 import { useLabelPrint } from '../../labelPrint';
 import { LABEL } from '../../label';
@@ -205,7 +205,10 @@ export function useInboundState() {
   });
 
   const submit = async () => {
-    const values = await form.validateFields();
+    // 用 validateOrNone 而不是裸 await validateFields()：后者在校验失败时会留下
+    // 一条未处理的 Promise 拒绝（随机漫游第 156 步撞出来的，见 utils.ts 的注释）
+    const values = await validateOrNone(form);
+    if (values === null) return;
     if (!activeWarehouseId) return message.warning('请先选择仓库');
     if (!locationId) return message.warning('请选择机器放在哪个库位');
     quick.mutate(values);

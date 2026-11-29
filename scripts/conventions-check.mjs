@@ -516,6 +516,36 @@ const SIZE_BASELINE = {
   } else notes.push('✓ 批量入口的写事务都显式传了超时');
 }
 
+// ---------------------------------------------------------------- 14) 表单取值必须走 validateOrNone
+// 随机漫游抓到过一条真缺陷：`await form.validateFields()` 的拒绝没人接，
+// 校验失败时浏览器留一条**未处理的 Promise 拒绝**（控制台只有一个 `Object`，连消息都没有）。
+// 人平时都是填完整了才点提交，所以这条分支在界面层从来没被走过 —— 而 `test:ui` 全绿。
+// 漫游能撞到它，但"再写一遍裸 await"这种事当场点名比等随机撞更便宜。
+{
+  const hits = [];
+  walk(path.join('web', 'src'), (p) => {
+    if (!/\.(ts|tsx)$/.test(p)) return;
+    const rel = path.relative(ROOT, p).replace(/\\/g, '/');
+    if (rel.endsWith('utils.ts')) return; // 唯一该出现的地方就是 validateOrNone 自己
+    const src = codeOnly(fs.readFileSync(p, 'utf8'));
+    src.split(String.fromCharCode(10)).forEach((line, n) => {
+      if (!/await\s+[A-Za-z0-9_.]*[Ff]orm\.validateFields\s*\(/.test(line)) return;
+      if (line.includes('catch')) return;
+      hits.push(`${rel}:${n + 1}：${line.trim().slice(0, 88)}`);
+    });
+  });
+  if (hits.length) {
+    fails.push({
+      label: '表单取值必须走 validateOrNone（别裸 await validateFields）',
+      hits,
+      hint:
+        '裸 await 在校验失败时会留下未处理的 Promise 拒绝（控制台只有一个 Object）。' +
+        '改成 `const values = await validateOrNone(form); if (values === null) return;`（web/src/utils.ts）。' +
+        '它只接住带 errorFields 的校验拒绝，其它异常照原样抛 —— 别用 .catch(() => null) 一把吞。',
+    });
+  } else notes.push('✓ 表单取值都走 validateOrNone（校验失败不再留未处理的拒绝）');
+}
+
 for (const n of notes) console.log('  ' + n);
 if (fails.length) {
   console.log(`\n✗ 工程约定自检：${fails.length} 条规则不通过`);
