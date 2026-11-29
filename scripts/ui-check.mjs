@@ -1721,6 +1721,142 @@ await step('stocktake', async () => {
     await page.getByRole('button', { name: /登\s*记/ }).click();
     await page.waitForTimeout(1200);
   }
+  // ---- 盘盈那一格 + 「盘点不改库存」这句承诺
+  /**
+   * 扫一台**不在这个应盘范围里**的机器：它必须被记成「多出来」，而它的库位、状态、
+   * 全库流水条数都不许变 —— 盘点只做比对，盘盈盘亏要另行开单（页面顶上那句话就是这么写的）。
+   * 以前这一步只做到"扫一台进去、看到界面说已登记"，也就是说"登记会不会顺手改库存"
+   * 这个最要紧的问题从来没被测过：接口回归测的是引擎，界面这一层的"登记 = 只记明细"没人钉。
+   */
+  const alien = await page.evaluate(async (locId) => {
+    const d = await (await fetch(`/api/stock/serials?status=IN_STOCK&pageSize=50`)).json();
+    return (d.items ?? []).find((s) => s.locationId !== locId) ?? null;
+  }, stLoc.id);
+  const ledgerBefore = alien
+    ? (await apiGet('/stock/ledger?pageSize=1')).total
+    : null;
+
+  const alienErrStart = errors.length;
+  if (alien) {
+    await page.locator('.ant-drawer textarea').first().fill(alien.sn);
+    await page.getByRole('button', { name: /登\s*记/ }).click();
+    await page.waitForTimeout(1400);
+    const toast = await page.evaluate(() =>
+      [...document.querySelectorAll('.ant-message-notice')]
+        .map((n) => (n.innerText || '').replace(/\s+/g, ' '))
+        .join(' | '),
+    );
+    if (!toast.includes('多出来')) {
+      errors.push(`[stocktake] 扫入范围外的机器 ${alien.sn}，界面没说它"多出来"：${toast.slice(0, 120)}`);
+    }
+    // 关键三问：它还在原库位吗、状态变了吗、多出流水了吗
+    const afterSerial = await apiGet(`/stock/serials?sn=${alien.sn}&pageSize=5`);
+    const kept = (afterSerial.items ?? []).find((s) => s.sn === alien.sn);
+    if (!kept) errors.push(`[stocktake] 盘过之后按 SN 查不到 ${alien.sn} 了`);
+    else if (kept.locationId !== alien.locationId || kept.status !== alien.status) {
+      errors.push(
+        `[stocktake] 盘点登记改了机器：${alien.locationId}/${alien.status} → ${kept.locationId}/${kept.status}（盘点不许动库存）`,
+      );
+    }
+    const ledgerAfter = (await apiGet('/stock/ledger?pageSize=1')).total;
+    if (ledgerBefore !== null && ledgerAfter !== ledgerBefore) {
+      errors.push(`[stocktake] 盘点登记写了流水：${ledgerBefore} → ${ledgerAfter} 条（盘点只做比对）`);
+    }
+    if (!errors.some((e) => e.startsWith('[stocktake]') && e.includes('改了机器'))) {
+      console.log(`     盘盈与「不改库存」OK（${alien.sn} 记为多出来，库位/状态/流水都没动）`);
+    }
+  } else {
+    console.log('     （库里没有在别处的在库机器，盘盈这一条没法测）');
+  }
+
+  // ---- 界面上那几个差异数，必须等于按明细行重算出来的数
+  const openList = await apiGet('/stocktakes?status=DRAFT&pageSize=50');
+  const mine = (openList.items ?? []).find((x) => x.locationCode === stLoc.code) ?? (openList.items ?? [])[0];
+  if (!mine) {
+    errors.push('[stocktake] 列表里找不到刚建的那张 OPEN 盘点单，差异口径这条等于没测');
+  } else {
+    const detail = await apiGet(`/stocktakes/${mine.id}`);
+    const items = detail.items ?? [];
+    const exp = items.filter((i) => i.expected);
+    const want = {
+      scanned: items.filter((i) => i.scannedAt).length,
+      scannedExpected: exp.filter((i) => i.scannedAt).length,
+      missing: exp.filter((i) => !i.scannedAt).length,
+      extra: items.filter((i) => !i.expected && i.scannedAt).length,
+    };
+    const bodyText = await page.locator('body').innerText();
+    // 页签文案分别是「已盘到 <含多出来>」「未盘到 <应盘里没扫到的>」「多出来 <范围外的>」
+    const errBefore = errors.length;
+    for (const [label, v] of [['未盘到', want.missing], ['多出来', want.extra], ['已盘到', want.scanned]]) {
+      // 筛选页签的文案是「未盘到 3」这种形式：界面显示的数与按明细重算的数必须是同一个
+      if (!bodyText.includes(`${label} ${v}`)) {
+        errors.push(`[stocktake] 界面没有「${label} ${v}」（按明细重算是这个数），差异口径不是同一份`);
+      }
+    }
+    const apiStat = detail.stat ?? mine.stat ?? null;
+    if (apiStat && (apiStat.missing !== want.missing || apiStat.extra !== want.extra)) {
+      errors.push(
+        `[stocktake] 服务端的 stat 与明细行对不上：接口 ${JSON.stringify({ missing: apiStat.missing, extra: apiStat.extra })} / 明细 ${JSON.stringify(want)}`,
+      );
+    }
+    /**
+     * **绝对口径**，不是上面那种"界面与明细一致"的相对判据。
+     * 相对判据抓不到"把范围外的机器当成应盘"这种错 —— 明细和界面会一起错，照样一致（今天变异就是这么暴露的）。
+     * 这一步的动作是已知的：登记了 1 台范围内的、1 台范围外的，所以这三个数没有第二种可能。
+     */
+    const alienItem = alien ? items.find((i) => i.sn === alien.sn) : null;
+    if (alien && !alienItem) errors.push(`[stocktake] 范围外的机器 ${alien.sn} 根本没记进明细`);
+    else if (alien && alienItem.expected !== false) {
+      errors.push(`[stocktake] 范围外的机器 ${alien.sn} 被记成"应盘"（expected=${alienItem.expected}）—— 它必须是「多出来」`);
+    }
+    if (want.extra !== (alien ? 1 : 0)) {
+      errors.push(`[stocktake] 「多出来」应是 ${alien ? 1 : 0} 台（本步只扫了 ${alien ? '一' : '零'}台范围外的），实际 ${want.extra}`);
+    }
+    if (sn && want.scannedExpected !== 1) {
+      errors.push(`[stocktake] 应盘里被盘到的应是 1 台（本步只登记了一台范围内的），实际 ${want.scannedExpected}`);
+    }
+    if (errors.length === errBefore) {
+      console.log(`     差异口径 OK（已盘到 ${want.scannedExpected} / 未盘到 ${want.missing} / 多出来 ${want.extra}）`);
+    }
+    // ---- 收尾：作废这张自检单（同时也是清理，并钉住作废后不再是进行中）
+    // 「作废」在**列表那一行的操作列**里，而且它是 `Typography.Link`：渲染成**没有 href 的 `<a>`**，
+    // 在无障碍树里既不是 button 也不是 link —— `getByRole('button')` 与 `getByRole('link')` 都找不到它
+    // （2026-11-29 两轮都栽在这里，看起来像"收尾入口没了"，其实是选择器写错）。直接按 `<a>` + 文本找。
+    // 先关掉还开着的抽屉：扫码抽屉的主按钮正好压在列表那一行的「作废」上，直接点会 30 秒超时，
+    // 然后把后面十条步骤一起拖红（2026-11-29 实测就是这样：一条超时 → 11 个问题）。
+    await closeLeftoverOverlays();
+    await page.waitForTimeout(600);
+    const cancelRow = page.locator('.ant-table-tbody .ant-table-row').filter({ hasText: mine.code }).first();
+    // `<a>` 的文本前面有图标留下的空白，整词正则 ^作废$ 匹配不上 —— 按子串找
+    const cancelBtn = cancelRow.locator('a', { hasText: '作废' }).first();
+    const cancelRowFound = await cancelRow.count();
+    if (!(await cancelBtn.count())) {
+      errors.push(
+        `[stocktake] 找不到「作废」入口：列表里含单号 ${mine.code} 的行有 ${cancelRowFound} 个，那一行里没有 <a>作废</a>`,
+      );
+    } else {
+      // 这一点失败只算这一条，别把后面的步骤一起带走
+      try {
+        await cancelBtn.click({ timeout: 8000 });
+        await page.waitForTimeout(500);
+        await page.locator('.ant-modal-confirm .ant-btn-primary').click({ timeout: 8000 });
+        await page.getByText('盘点单已作废').first().waitFor({ timeout: WAIT }).catch(() => {
+          errors.push('[stocktake] 作废之后没有出现「盘点单已作废」提示');
+        });
+        await page.waitForTimeout(1000);
+      } catch (err) {
+        errors.push(`[stocktake] 「作废」点不动：${err.message.split('\n')[0]}`);
+        await closeLeftoverOverlays();
+      }
+    }
+    const stillOpen = (await apiGet('/stocktakes?status=DRAFT&pageSize=50')).items ?? [];
+    if (stillOpen.some((x) => x.id === mine.id)) {
+      errors.push(`[stocktake] 作废之后 ${mine.code} 还在进行中（DRAFT）列表里`);
+    } else {
+      console.log(`     作废收尾 OK（${mine.code} 已不在进行中列表里）`);
+    }
+  }
+
   await shot('18-stocktake-detail');
   await page.keyboard.press('Escape');
   await page.waitForTimeout(400);
