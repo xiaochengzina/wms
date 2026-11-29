@@ -1762,7 +1762,7 @@ await step('stocktake', async () => {
     if (ledgerBefore !== null && ledgerAfter !== ledgerBefore) {
       errors.push(`[stocktake] 盘点登记写了流水：${ledgerBefore} → ${ledgerAfter} 条（盘点只做比对）`);
     }
-    if (!errors.some((e) => e.startsWith('[stocktake]') && e.includes('改了机器'))) {
+    if (errors.length === alienErrStart) {
       console.log(`     盘盈与「不改库存」OK（${alien.sn} 记为多出来，库位/状态/流水都没动）`);
     }
   } else {
@@ -1773,7 +1773,7 @@ await step('stocktake', async () => {
   const openList = await apiGet('/stocktakes?status=DRAFT&pageSize=50');
   const mine = (openList.items ?? []).find((x) => x.locationCode === stLoc.code) ?? (openList.items ?? [])[0];
   if (!mine) {
-    errors.push('[stocktake] 列表里找不到刚建的那张 OPEN 盘点单，差异口径这条等于没测');
+    errors.push('[stocktake] 列表里找不到刚建的那张进行中（DRAFT）盘点单，差异口径这条等于没测');
   } else {
     const detail = await apiGet(`/stocktakes/${mine.id}`);
     const items = detail.items ?? [];
