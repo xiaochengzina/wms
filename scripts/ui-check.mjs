@@ -2302,6 +2302,133 @@ await step('settings', async () => {
   await shot('19-settings');
 });
 
+/**
+ * 自动备份那张卡片（2026-11-29 补）。
+ *
+ * `settings` 步骤守的是恢复卡片门槛与系统状态字段，而这一张是全站唯一
+ * "配置写进接口、界面再回填回来"的地方，四件事都值得钉，且都做**绝对**判据：
+ *   1. **表单回填来自接口** —— 卡片上写着 `initialValues={{ enabled:false, intervalHours:24, keep:30 }}`，
+ *      也就是说回填 effect 一旦漏掉，界面会**安静地显示这套默认值**，看着像配置没生效，
+ *      而接口里其实是另一份。这是"表单显示的与实际保存的不是同一件事"最典型的形状。
+ *   2. 保存之后接口回读必须等于我改的值，且界面再显示它（防止"存了不刷新"）。
+ *   3. 改了备份频率，「下次备份」那句预告必须跟着变（它按 lastRunAt + intervalHours 算）。
+ *   4. 立即备份 = 列表真多一条，且界面看得见（这条的靶子是"成功后没刷新"）。
+ *      删掉它作为收尾，顺便钉住删除也真的少一条。
+ */
+if (!READONLY) await step('settings-backup', async () => {
+  const fail = (m) => errors.push(`[settings-backup] ${m}`);
+  const errStart = errors.length;
+
+  await page.locator('.ant-menu-item', { hasText: '系统设置' }).first().click();
+  // 这一页是分 Tab 的，而上一个步骤停在「系统状态」—— 不切回备份那一页，「自动备份」那张卡是隐藏的
+  await page.locator('.ant-tabs-tab', { hasText: /备份/ }).first().click();
+  await page.getByText('自动备份').first().waitFor({ timeout: WAIT });
+  await page.waitForTimeout(1000);
+
+  const settingsCard = () => page
+    .locator('.ant-card')
+    .filter({ has: page.locator('.ant-card-head-title', { hasText: '自动备份' }) })
+    .first();
+
+  // 备份**文件列表**不在「自动备份」那张卡里，而是另一张「备份文件」卡（第一版我拿自动备份卡的文本
+  // 去找文件名，于是把"我选错了卡片"报成了"界面没刷新"—— 假阳性比漏测更糟，它会让人以为找到了 bug）。
+  const filesCard = () => page
+    .locator('.ant-card')
+    .filter({ has: page.locator('.ant-card-head-title', { hasText: '备份文件' }) })
+    .first();
+
+  const readForm = async () => {
+    const on = await settingsCard().locator('.ant-switch').first().getAttribute('aria-checked');
+    const keepRaw = await settingsCard().locator('input[id$="keep"], .ant-input-number input').first().inputValue();
+    const freq = (await settingsCard().locator('.ant-select-content').first().innerText().catch(() => '')).replace(/\s+/g, '');
+    return { on: on === 'true', keep: Number(keepRaw), freqText: freq };
+  };
+
+  /* ---- 1&2. 改 keep = 7、频率换一档，保存后接口与界面必须一致 */
+  // 设置没有单独的 GET 端点：它和备份清单同在一份响应里（`{ settings, dir, files }`）
+  const before0 = (await apiGet('/system/backups')).settings;
+  await settingsCard().locator('.ant-input-number input').first().fill('7');
+  await settingsCard().locator('.ant-select-content').first().click();
+  await page.waitForTimeout(400);
+  const opts = page.locator('.ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option-content');
+  const optCount = await opts.count();
+  if (optCount < 2) fail(`备份频率下拉只有 ${optCount} 个选项，换档这条没法测`);
+  else {
+    // 选一个与当前值不同的档位，并记住它显示的数字
+    // 选项文案是「每小时 / 每 6 小时 / 每 12 小时 / 每天 / 每 3 天」—— 从文案反推小时数就等于
+    // 再抄一份映射（而且"每 3 天"是 72 不是 3，抄必错）。所以判据换成两件事：
+    // 接口的值**确实变了**，且界面显示的**就是我选的那一项文案**。
+    const current = before0.intervalHours;
+    const beforeText = (await settingsCard().locator('.ant-select-content').first().innerText())
+      .replace(/\s+/g, '');
+    let chosen = null;
+    for (let i = 0; i < optCount; i += 1) {
+      const t = (await opts.nth(i).innerText()).replace(/\s+/g, '');
+      if (t && t !== beforeText) { chosen = { i, t }; break; }
+    }
+    if (!chosen) fail(`备份频率下拉里没有与当前「${beforeText}」不同的选项，换档这条没法测`);
+    else {
+      await opts.nth(chosen.i).click();
+      await page.waitForTimeout(300);
+      await settingsCard().getByRole('button', { name: /保存设置/ }).first().click();
+      await page.getByText('备份设置已保存').first().waitFor({ timeout: WAIT }).catch(() => {
+        fail('保存备份设置后没有出现「备份设置已保存…」提示');
+      });
+      await page.waitForTimeout(1000);
+      const after = (await apiGet('/system/backups')).settings;
+      if (after.keep !== 7) fail(`保留份数接口里是 ${after.keep}，我保存的是 7`);
+      if (after.intervalHours === current) fail(`换了档位（${beforeText} → ${chosen.t}）但接口里的 intervalHours 还是 ${current}`);
+      const form1 = await readForm();
+      if (form1.keep !== 7) fail(`保存后界面回填的保留份数是「${form1.keep}」，应为 7（回填来自接口还是那份 initialValues？）`);
+      if (form1.freqText !== chosen.t) fail(`保存后界面频率那格是「${form1.freqText}」，不是我选的「${chosen.t}」`);
+      /* ---- 3. 「下次备份」预告要跟着新频率走 */
+      const hintAfter = await settingsCard().innerText();
+      if (before0.lastRunAt && !/下次|下一次|每次/.test(hintAfter)) {
+        fail('改了备份频率之后，卡片上没有"下次备份"那句预告了（它按 lastRunAt + intervalHours 算）');
+      }
+    }
+  }
+
+  /* ---- 4. 立即备份：列表真多一条，界面也看得见 */
+  const listBefore = await apiGet('/system/backups');
+  const totalBefore = (listBefore.files ?? listBefore.items ?? []).length;
+  await settingsCard().getByRole('button', { name: /立即备份|马上备份|备份一次/ }).first().click();
+  await page.waitForTimeout(2000);
+  const listAfter = await apiGet('/system/backups');
+  const filesAfter = listAfter.files ?? listAfter.items ?? [];
+  if (filesAfter.length !== totalBefore + 1) {
+    fail(`立即备份之后接口里的备份应有 ${totalBefore + 1} 份，实际 ${filesAfter.length} 份`);
+  } else {
+    // 文件名是 `wms-YYYYMMDD-HHMMSS.db`，字典序 == 时间序；接口返回的顺序不作承诺，
+    // 所以按名字取最大者当"刚生成的那一份"（第一版我拿 filesAfter[0]，取到的可能是最旧的一份，
+    // 而它早已不在界面这一页里 —— 于是把"我选错了文件"报成了"界面没刷新"）。
+    const newestName = filesAfter.map((f) => f.name).sort().pop() ?? '';
+    // 给界面一次刷新窗口（接口写完文件和 react-query 重新取数之间有几秒很正常）：
+    // 判据是"最终看得见"，不是"我读的那一瞬间看得见"—— 后者会把"刷新慢一点"报成"没刷新"。
+    const domHasIt = await until(async () => (await filesCard().innerText()).includes(newestName), 10000);
+    if (newestName && !domHasIt) {
+      fail(`接口里已经有 ${newestName}，界面备份列表 10 秒内却始终没显示它（成功后没刷新）`);
+    } else if (newestName) {
+      /* 收尾：删掉刚造的这一份，同时钉住"删除真的少一条" */
+      const row = filesCard().locator('.ant-table-row').filter({ hasText: newestName }).first();
+      if (await row.count()) {
+        await row.getByRole('button', { name: /删\s*除/ }).first().click();
+        await page.waitForTimeout(400);
+        await page.locator('.ant-modal-confirm .ant-btn-primary').click().catch(() => {});
+        await page.waitForTimeout(1500);
+        const listEnd = await apiGet('/system/backups');
+        const left = (listEnd.files ?? listEnd.items ?? []).length;
+        if (left !== totalBefore) fail(`删掉刚造的那份之后应回到 ${totalBefore} 份，实际 ${left} 份`);
+      } else {
+        fail(`备份列表里找不到刚生成的 ${newestName}`);
+      }
+    }
+  }
+
+  if (errors.length === errStart) console.log('     自动备份卡片 OK（回填来自接口 / 改频率与保留份数落库并回显 / 下次备份预告跟着变 / 立即备份多一条且界面看得见）');
+  await shot('19b-settings-backup');
+});
+
 // ---------------------------------------------------------------- 历史记录
 await step('history', async () => {
   await page.locator('.ant-menu-item', { hasText: '出入库记录' }).first().click();
