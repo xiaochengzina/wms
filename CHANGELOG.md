@@ -392,6 +392,42 @@ import 清单。换到的是根文件从 683 降到 157、三块渲染各自能�
 **棘轮之后还剩什么**：`SIZE_BASELINE` 现在是空表，400 行软限对全仓库生效 ——
 以后任何新文件超线都要当场拆开，不能再登记。这条从"只许降"变成"零豁免"。
 
+## 未发布 —— 第 5 条：入参契约门禁 `test:param-contract`，上线当场抓到 4 条文档在骗人（2026-11-29）
+
+`test:docs` 只到"端点存在"、`test:dto` 只管返回字段，**入参这一侧一直没有断言**。
+新加 `scripts/param-contract-check.mjs`（已并入 `npm run check`）：从 `src/server/routes/**` 里
+每个 `parse(SCHEMA, req.body|query)` 展开 zod 的字段集（含 `.partial()` / `.omit()` / `.extend()` /
+`.pick()` 链式），和 `docs/接口清单.md` 讲这个端点的那一段对账。
+
+**它跑第一遍就红了 12 项，其中 4 项是真的文档骗人**（都已改文档，代码没动）：
+
+- `POST /inbound/quick` 的参数表写 `locationId` **否**（"不传则机器未归位"），而 schema 是
+  `z.string().min(1, '请选择库位')` —— 照文档调用直接 400。"未归位"是 `/inbound/return` 那条路，不是这里。
+- 同一张表写 `raw` **是**，schema 其实是 `.optional().nullable()`：不传 `raw` 只给 `model` + `sn` 就能入库。
+- 同一张表写了 `inboundAt`（"ISO 时间，覆盖入库时间"），而 `quickSchema` **从来没有这个字段** ——
+  传了不会报错也不会生效 —— zod 的 `z.object` 默认丢弃未知键，覆盖入库时间实际用 `date`。
+- `POST /products` / `PUT /products/:id` 收 `category` / `color` / `minStock`，整份文档从没提过这三个名字
+  （补了一节 `### \`POST /products\`` 带参数表，于是这两个端点从弱匹配升级成"必填性也校验"）。
+
+**四条判据各自见过红**（这是本仓库认 A 档的唯一标准）：
+
+- 给 `productSchema` 加一个没文档的 `mutationProbe` → 两条红，而且 `POST` 与 `PUT`（`.partial()` 之后）
+  **两侧都红** —— 顺带证明链式展开不是摆设。
+- 在参数表里加一行幽灵参数 → `文档「参数 / 必填」表写了 \`phantomField\`，schema 里没有这个字段（照文档传了也会被丢掉）`。
+- 把"否"改成"是" → `\`costCents\` 文档说必填，schema 是可省`。
+- 第四条没做假的：**它已经自己被真 bug 抓过一次**。我第一版忘了挂 `/api` 前缀映射（端点路径在代码里是
+  `/quick`，文档里是 `/inbound/quick`），扫描器一个端点都找不到，脚本却照样打印"✓ 通过"——
+  于是加了 `MIN_CHECKED` 下限，那一版报的就是 `判定 0 个端点…这条门禁正在比较空气`。
+  **`test:dto` 当年那句"比较空气就等于没测"在这里第二次成立。**
+
+作用域写清楚，别让它看起来比实际强：只有 22 个端点用 `parse()` 校入参；**GET 的查询参数多数是手工取的**
+（`listQuery` / `pageParams` 那类助手），本门禁看不见 —— 已作为下一条欠账记进
+`docs/工程门禁.md` §六。没有独立小节的端点退到"全文点过名"的弱匹配，只保证"提到过"，
+要升级成必填性校验就得给那个端点建 `### 小节 + 参数表`。
+
+实测：`node scripts/param-contract-check.mjs` 真退出码 0（`判定 22 个端点 / 160 个字段，失败 0 项`），
+三次变异分别真退出码 1；`npm run check` 整链 0。
+
 
 
 
