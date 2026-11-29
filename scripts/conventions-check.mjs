@@ -266,10 +266,13 @@ const SIZE_SOFT = 400;
 // TopCards 192 / StatCards 94 / SidePanels 159 / ScreenModals 161，根文件只剩装配与 PANEL_H。
 // 代价比前两刀大（同一家族 1083 → 1327 行，多 244）：分成五个文件就有五份文件头和 import 清单。
 // 换到的是"改一张卡的间距不再要在四段 useQuery 之间跳"，以及这页的三块渲染各自能单独读懂。
+// 2026-11-29 第八刀：Loans.tsx 692 → 106，状态层 useLoansState.tsx（231）+ 三片渲染
+// （LoansHeader 汇总与筛选 128 / LoanTable 表格与 DueTag 226 / LoanModals 归还与续借 174）+ types.ts 68。
+// 这一刀的失误值得记：删登记时手快把**没拆过的 Stocktake 775** 那一行也删了，
+// 补回后才跑门禁 —— 删名单行要一次只删那一刀对应的那一行，别整段重写。
 const SIZE_BASELINE = {
-  'web/src/pages/Settings.tsx': 632,
   'web/src/pages/Stocktake.tsx': 775,
-  'web/src/pages/Loans.tsx': 692,
+  'web/src/pages/Settings.tsx': 632,
   'web/src/pages/Outbound.tsx': 592,
 };
 {
