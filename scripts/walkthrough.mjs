@@ -364,7 +364,8 @@ function report() {
   console.log(
     `\n台账：${seenTotal} 个控件被登记，${touchedTotal} 个被实际操作过（${((touchedTotal / Math.max(1, seenTotal)) * 100).toFixed(0)}%）` +
       `；未覆盖 ${untouched.length} 个，其中 ${refTotal} 个（${refPct}%）在别的界面自检里被引用过` +
-      `（出处：${ext.files.join(' / ')}；"引用过"= 那支自检的选择器里出现这个名字，不等于点成功）` +
+      `（出处：${ext.files.join(' / ')}；"引用过"= 那支自检的选择器里出现这个名字，不等于点成功；`
+      + `这是**下界** —— 按主按钮类名点的 \`visibleOk()\` 这类助手没有文字，抓不到）` +
       `；清单 → .artifacts/walkthrough/untouched.txt`,
   );
   console.log(`角色权限档位对得上：${Object.keys(ROLE_PERMISSIONS).join('/')}（依据 shared/constants.ts）`);
