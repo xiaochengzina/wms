@@ -61,6 +61,26 @@ export const conflict = (msg: string) => new AppError(msg, 409, 'CONFLICT');
 /** 413：必须能在**读 body 之前**用它拒掉 —— 边收边断流会让浏览器只拿到 Failed to fetch */
 export const payloadTooLarge = (msg: string) => new AppError(msg, 413, 'BODY_TOO_LARGE');
 
+/**
+ * 把"不知道是什么"的错误翻成人话。
+ *
+ * 加这一个函数的代价是两个 `no-explicit-any`（原来 18 处 `catch (err)` 全靠 any 才编得过），
+ * 收益是把 `errMessage(err)` 从 13 处副本收成 1 处 —— 而且 `any` 那种写法下，
+ * 把 err 打成 e、把 message 打成 massage 都不会报错，静默变成"错误信息丢了"。
+ */
+export function errMessage(err: unknown): string {
+  if (err instanceof Error && err.message) return err.message;
+  const m = (err as { message?: unknown })?.message;
+  if (typeof m === 'string' && m) return m;
+  return String(err);
+}
+
+/** 错误码（Prisma 的 P2002、Node 的 EADDRINUSE…），取不到就空串 */
+export function errCode(err: unknown): string {
+  const c = (err as { code?: unknown })?.code;
+  return typeof c === 'string' ? c : '';
+}
+
 /** 用 zod 校验入参，失败时抛出带中文字段提示的业务异常 */
 export function parse<S extends ZodTypeAny>(schema: S, data: unknown): z.infer<S> {
   const result = schema.safeParse(data);

@@ -1,11 +1,19 @@
 import { Prisma } from '@prisma/client';
+import type { Product } from '@prisma/client';
 import { prisma, writeTx } from '../db.ts';
+
+/**
+ * 数据层执行句柄：要么在外层事务里（`writeTx` 给的 tx），要么直接用全局 prisma。
+ * 取 `Prisma.TransactionClient` 作类型 —— 它是两者的公共子集，
+ * 所以调用方传 `tx` 或 `prisma` 都合法，不需要再 `as any`（以前六处都靠 cast 绕过）。
+ */
+type Db = Prisma.TransactionClient;
 
 /**
  * 生成下一个商品编码，形如 LN0001。
  * 用发号器表自增，避免并发时两个请求拿到同一个编码。
  */
-export async function nextProductSku(executor?: any): Promise<string> {
+export async function nextProductSku(executor?: Db): Promise<string> {
   const upsert = {
     where: { key: 'SKU' },
     create: { key: 'SKU', value: 1 },
@@ -13,7 +21,7 @@ export async function nextProductSku(executor?: any): Promise<string> {
   };
   // 给了 executor 就在调用方的事务里取号：嵌套 $transaction 在 SQLite 单连接上
   // 既拿不到原子性，又可能自己跟自己抢写锁。
-  const seq = executor ? await executor.sequence.upsert(upsert) : await writeTx((tx: any) => tx.sequence.upsert(upsert));
+  const seq = executor ? await executor.sequence.upsert(upsert) : await writeTx((tx) => tx.sequence.upsert(upsert));
   return `LN${String(seq.value).padStart(4, '0')}`;
 }
 
@@ -32,7 +40,7 @@ export async function bumpProductSkuPast(sku?: string | null): Promise<void> {
   if (!m) return;
   const n = Number(m[1]);
   if (!Number.isFinite(n) || n <= 0) return;
-  await writeTx(async (tx: any) => {
+  await writeTx(async (tx) => {
     const cur = await tx.sequence.findUnique({ where: { key: 'SKU' } });
     if (!cur) return tx.sequence.create({ data: { key: 'SKU', value: n } });
     if (cur.value < n) return tx.sequence.update({ where: { key: 'SKU' }, data: { value: n } });
@@ -82,7 +90,7 @@ export interface ProductKeyInput {
  * 并发安全：匹配走 specKey 唯一约束 + upsert，两个请求同时建同一配置
  * 只会有一个成功，另一个撞 P2002 后重查拿到同一行 —— 配置不会裂成两个 SKU。
  */
-export async function findOrCreateProduct(input: ProductKeyInput, executor?: any) {
+export async function findOrCreateProduct(input: ProductKeyInput, executor?: Db) {
   // db = 调用方的事务句柄（有就跟着它走），这样"建型号"和"建单+确认"是原子的：
   // 原来型号在事务外创建，事务后面失败就会留下一个没有任何机器挂着的半成品型号，
   // 而接口文档一直写着"不会留下半成品型号"。
@@ -126,10 +134,10 @@ export async function findOrCreateProduct(input: ProductKeyInput, executor?: any
 
 /** 同一型号再次进货，用最新价格刷新成本价 */
 async function refreshCost(
-  product: any,
+  product: Product,
   costCents?: number | null,
-  db: any = prisma,
-): Promise<{ product: any; created: boolean }> {
+  db: Db = prisma,
+): Promise<{ product: Product; created: boolean }> {
   if (costCents != null && costCents > 0 && costCents !== product.costCents) {
     const updated = await db.product.update({
       where: { id: product.id },
@@ -150,7 +158,7 @@ async function refreshCost(
  * 必须接收调用方的事务句柄：SQLite 上嵌套 $transaction 既拿不到原子性，又会自己跟自己抢写锁。
  */
 export async function nextOrderNo(
-  tx: { sequence: { upsert: (args: any) => Promise<{ value: number }> } },
+  tx: Db,
   prefix: string,
   date = new Date(),
 ): Promise<string> {

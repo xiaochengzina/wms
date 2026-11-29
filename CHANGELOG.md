@@ -432,6 +432,30 @@ import 清单。换到的是根文件从 683 降到 157、三块渲染各自能�
 
 
 
+## 未发布 —— 第 6 条第一批：`no-explicit-any` 从 131 降到 85（改的全是类型，行为一字未动）
+
+不是一个一个"消警告"，而是**先按根因分堆**，三堆就吃掉 46 条：
+
+1. **发号与执行句柄（14 条）**：`nextOrderNo(tx as any, …)` 六处、`nextProductSku(executor?: any)`、
+   `findOrCreateProduct(…, executor?: any)` 等 —— 根因是 `db.ts` 没把"事务句柄"这件事说出来。
+   加了 `export type Tx = Prisma.TransactionClient`（`prisma` 与 `tx` 的公共子集），
+   六处 `as any` 与四处形参标注一起消失。
+2. **`catch (err: any)`（18 处）**：每处都在重写 `err?.message ?? err`。现在只有 `lib/http.ts` 的
+   `errMessage(err)` / `errCode(err)` 两个出口。`any` 在这里的代价不是"少提示"：把 `message`
+   打成 `massage`、把 `err` 打成 `e`，原写法一律编译通过，表现是"错误信息变成 undefined"。
+3. **services 层的 `tx: any` / `executor?: any`（15 条）**：同 1，换成 `Tx`。
+
+**去掉 any 顺手揭出一个真问题**：`orderSerials.claimDraft` 原来写
+`const model = kind === 'inbound' ? tx.inboundOrder : … : tx.stocktake` 再 `model.updateMany(...)`。
+三个 delegate 的参数类型不同，取成联合后 TS 直接报"不可调用"—— **这行以前根本没法被检查**
+（`tx: any` 把它盖住了）。改成分支调用，行为不变。
+
+实测：`npm run check` 0（41 项解析 + **完整性模糊测试 A–H 八条不变量全过** + 接口回归 391 项 0 失败 +
+并发 6 会话 + 崩溃自愈 + DTO 契约）。这批动到了 `services/stock/*` 与 `lib/sku.ts`，
+也就是确认/撤销入库出库的执行路径，所以判据是那八条账目不变量，不只是 tsc。
+
+---
+
 ## 未发布 —— 退货入库弹窗：取消后重开还留着上一台机器的序列号（2026-11-29，切 Stocktake 那刀时看到的）
 
 **症状**：客户退货入库弹窗里填了 SN → 点「取消」→ 再点开，**框里还是上一台机器**。

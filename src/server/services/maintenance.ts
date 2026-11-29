@@ -5,6 +5,7 @@ import { ROOT_DIR } from '../env.ts';
 import { verifyBalances } from './stock.ts';
 import { sweepUploads } from './restore.ts';
 import { withWriteQueue } from './writeQueue.ts';
+import { errMessage } from '../lib/http.ts';
 
 /**
  * 例行维护 —— 正式系统的"体检"，全部是自动的：
@@ -79,8 +80,8 @@ export async function runMaintenance(reason: 'startup' | 'daily'): Promise<Healt
       (ids) => prisma.session.deleteMany({ where: { id: { in: ids } } }).then((r) => r.count),
       now,
     );
-  } catch (err: any) {
-    console.warn('[maintenance] 会话清理失败：', err?.message ?? err);
+  } catch (err) {
+    console.warn('[maintenance] 会话清理失败：', errMessage(err));
   }
 
   // 2. WAL 检查点。
@@ -91,8 +92,8 @@ export async function runMaintenance(reason: 'startup' | 'daily'): Promise<Healt
   //    真正需要把 -wal 归零的是关闭路径（shutdown 里那句 TRUNCATE 保留，那时没有别的写者）。
   try {
     await prisma.$queryRawUnsafe('PRAGMA wal_checkpoint(PASSIVE);');
-  } catch (err: any) {
-    report.walCheckpoint = String(err?.message ?? err).slice(0, 120);
+  } catch (err) {
+    report.walCheckpoint = String(errMessage(err)).slice(0, 120);
   }
 
   // 3. 自动对账
@@ -104,9 +105,9 @@ export async function runMaintenance(reason: 'startup' | 'daily'): Promise<Healt
         `[maintenance] ⚠️ 对账发现 ${v.issues.length} 处差异（${report.reason}）—— 请到「系统设置」查看，并运行 npm run db:backup 保护现场`,
       );
     }
-  } catch (err: any) {
+  } catch (err) {
     report.verify = { ok: false, checked: 0, issues: -1 };
-    console.warn('[maintenance] 对账执行失败：', err?.message ?? err);
+    console.warn('[maintenance] 对账执行失败：', errMessage(err));
   }
 
   // 4. 审计日志保留期
@@ -130,8 +131,8 @@ export async function runMaintenance(reason: 'startup' | 'daily'): Promise<Healt
       );
       if (removed > 0) console.log(`[maintenance] 清理 ${days} 天前的审计日志 ${removed} 条`);
     }
-  } catch (err: any) {
-    console.warn('[maintenance] 审计日志清理失败：', err?.message ?? err);
+  } catch (err) {
+    console.warn('[maintenance] 审计日志清理失败：', errMessage(err));
   }
 
   // 5. 运行日志体积提醒
@@ -157,8 +158,8 @@ export async function runMaintenance(reason: 'startup' | 'daily'): Promise<Healt
   try {
     const removed = sweepUploads();
     if (removed > 0) console.log(`[maintenance] 清理没人取的上传临时文件 ${removed} 个（${report.reason}）`);
-  } catch (err: any) {
-    console.warn('[maintenance] 上传临时文件清理失败：', err?.message ?? err);
+  } catch (err) {
+    console.warn('[maintenance] 上传临时文件清理失败：', errMessage(err));
   }
 
   report.ms = Date.now() - t0;
@@ -183,7 +184,7 @@ let timer: NodeJS.Timeout | null = null;
 export function startMaintenance(): void {
   if (timer) return;
   const safe = (reason: 'startup' | 'daily') =>
-    runMaintenance(reason).catch((err) => console.warn('[maintenance] 失败：', err?.message ?? err));
+    runMaintenance(reason).catch((err) => console.warn('[maintenance] 失败：', errMessage(err)));
 
   setTimeout(() => safe('startup'), 60_000).unref?.();
   timer = setInterval(() => safe('daily'), 24 * 3600_000);

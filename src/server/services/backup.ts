@@ -4,7 +4,7 @@ import { PrismaClient } from '@prisma/client';
 import { prisma } from '../db.ts';
 import { ROOT_DIR } from '../env.ts';
 import { withWriteQueue } from './writeQueue.ts';
-import { AppError } from '../lib/http.ts';
+import { AppError, errMessage } from '../lib/http.ts';
 
 /**
  * 数据库自动备份。
@@ -215,8 +215,8 @@ export function startBackupScheduler(): void {
 
       const r = await createBackup('auto');
       console.log(`[backup] 自动备份完成：${r.name}（${Math.round(r.size / 1024)} KB）`);
-    } catch (err: any) {
-      console.error('[backup] 自动备份失败：', err?.message ?? err);
+    } catch (err) {
+      console.error('[backup] 自动备份失败：', errMessage(err));
     }
   };
 

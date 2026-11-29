@@ -6,6 +6,7 @@ import { isIP } from 'node:net';
 import selfsigned from 'selfsigned';
 import { DATA_DIR } from '../env.ts';
 import { lanAddresses } from '../lan-url.ts';
+import { errMessage } from '../lib/http.ts';
 
 /**
  * 自签名证书。
@@ -64,9 +65,9 @@ export async function ensureCertificate(): Promise<CertBundle> {
       } else {
         return bundle;
       }
-    } catch (err: any) {
+    } catch (err) {
       // 读不出证书内容就用原来的，别因为这一步把 HTTPS 整个搞挂
-      console.warn('[https] 校验证书 SAN 失败，沿用现有证书：', err?.message ?? err);
+      console.warn('[https] 校验证书 SAN 失败，沿用现有证书：', errMessage(err));
       return bundle;
     }
   }

@@ -18,7 +18,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { ROOT_DIR } from '../env.ts';
-import { badRequest } from '../lib/http.ts';
+import { badRequest, errMessage } from '../lib/http.ts';
 import type { AutostartDecision, AutostartMechanism, AutostartObserved } from '../../shared/autostart.ts';
 import {
   LEGACY_BAT_NAME,
@@ -351,8 +351,8 @@ function removeBatFiles(names: string[], why: string): void {
         fs.unlinkSync(file);
         console.log(`[autostart] 已删除启动脚本 ${name}（${why}）`);
       }
-    } catch (err: any) {
-      console.warn(`[autostart] 想删启动脚本 ${name} 但没删掉：`, err?.message ?? err);
+    } catch (err) {
+      console.warn(`[autostart] 想删启动脚本 ${name} 但没删掉：`, errMessage(err));
     }
   }
 }
@@ -391,8 +391,8 @@ export async function syncAutostart(): Promise<void> {
     if (d.stale || d.mechanism === 'startup-bat' || d.note) {
       console.log(`[autostart] ${d.why}${d.note ? `；${d.note}` : ''}`);
     }
-  } catch (err: any) {
+  } catch (err) {
     // 自启出任何问题都不该影响服务起来
-    console.warn('[autostart] 同步开机启动项失败：', err?.message ?? err);
+    console.warn('[autostart] 同步开机启动项失败：', errMessage(err));
   }
 }

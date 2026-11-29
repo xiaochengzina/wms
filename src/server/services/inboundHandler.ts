@@ -14,6 +14,7 @@
  *      流水是唯一真相，单据可能被改被撤，所以不靠 `SerialItem` 上的快照字段。
  */
 import { orderHandler } from '../../shared/remark.ts';
+import type {Tx} from '../db.ts';
 
 interface SerialLike {
   id: string;
@@ -21,7 +22,7 @@ interface SerialLike {
   inboundOrderNo: string | null;
 }
 
-export async function originalInboundHandler(tx: any, serial: SerialLike): Promise<string | null> {
+export async function originalInboundHandler(tx: Tx, serial: SerialLike): Promise<string | null> {
   if (serial.inboundOrderNo) {
     const prev = await tx.inboundOrder.findUnique({
       where: { orderNo: serial.inboundOrderNo },

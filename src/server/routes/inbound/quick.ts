@@ -88,7 +88,7 @@ export async function createQuickInbound(
   // 一个没有任何机器挂着的半成品型号 —— 而接口文档一直写着"不会留下半成品型号"。
   const { order, product, created } = await writeTx(async (tx) => {
     const found = await findOrCreateProduct({ model, cpu, gpu, ram, disk, costCents }, tx);
-    const orderNo = await nextOrderNo(tx as any, 'RK');
+    const orderNo = await nextOrderNo(tx, 'RK');
     const draft = await tx.inboundOrder.create({
       data: {
         orderNo,

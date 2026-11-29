@@ -3,7 +3,7 @@
  * 调拨是这里唯一的特例：同一件写一出一进两条腿，两腿必须记同一个 occurredAt。
  */
 
-import { writeTx } from '../../db.ts';
+import {writeTx, type Tx} from '../../db.ts';
 import { badRequest, conflict, notFound } from '../../lib/http.ts';
 import { readExtra } from '../../lib/extra.ts';
 import { lineSns, releaseHolds } from '../orderSerials.ts';
@@ -11,11 +11,11 @@ import { OUTBOUND_TYPES, OUTBOUND_BIZ_TYPE } from '../../../shared/constants.ts'
 import { TX_OPTIONS, statusLabel, orderStatusLabel, bookingTimeOf, bumpBalance } from './shared.ts';
 import type { OpCtx } from './shared.ts';
 
-export async function confirmOutboundOrder(orderId: string, ctx: OpCtx, executor?: any) {
+export async function confirmOutboundOrder(orderId: string, ctx: OpCtx, executor?: Tx) {
   // executor 传入既有事务时，"建草稿 + 确认"原子完成 —— 与 confirmInboundOrder 同一条路子。
   // 出库页原来是两次 HTTP 调用（POST /outbound 再 POST /:id/confirm），
   // 后一步失败就留下一张孤儿草稿：机器没动、单据却挂着，界面上还看不见。
-  const body = async (tx: any): Promise<any> => {
+  const body = async (tx: Tx): Promise<any> => {
     const order = await tx.outboundOrder.findUnique({
       where: { id: orderId },
       include: { lines: { include: { product: true, serials: true } } },

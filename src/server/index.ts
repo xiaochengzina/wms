@@ -16,7 +16,7 @@ import cookie from '@fastify/cookie';
 import fastifyStatic from '@fastify/static';
 import fs from 'node:fs';
 import { config } from './env.ts';
-import { localEndpointAllowed } from './lib/http.ts';
+import { errCode, errMessage, localEndpointAllowed } from './lib/http.ts';
 import { initDatabase, prisma } from './db.ts';
 import { applyRequestHandlers } from './request-handlers.ts';
 import { bestLanHttpsUrl, bestLanUrl } from './lan-url.ts';
@@ -167,7 +167,7 @@ async function main() {
   await initDatabase();
 
   const warnings = await selfCheck().catch((err) => {
-    console.error(err?.message ?? err);
+    console.error(errMessage(err));
     process.exit(1);
   });
 
@@ -175,11 +175,12 @@ async function main() {
 
   try {
     await app.listen({ port: config.port, host: config.host });
-  } catch (err: any) {
+  } catch (err) {
     // 启动失败要按原因说人话。最常见的是端口被占（80 被 IIS / 另一个 node 实例占着），
     // 而 Prisma/Fastify 那句原文对"双击启动"的使用者毫无意义。
     // 这一条在 Windows 上尤其重要：绿色包是双击启动的，控制台一闪就没了。
-    const code = err?.code ?? '';
+    const code = errCode(err);
+    const name = err instanceof Error ? err.name : '';
     if (code === 'EACCES' && (config.port < 1024 || config.httpsPort < 1024)) {
       console.error(
         `  启动失败：端口 ${config.port} 需要管理员权限（1024 以下是特权端口）。\n` +
@@ -192,7 +193,7 @@ async function main() {
           `  也可能是 IIS / 别的程序占着 80。要换端口在 .env 里写 PORT=8080。`,
       );
     } else {
-      console.error(`  启动失败（${code || err?.name || 'Error'}）：${err?.message ?? err}`);
+      console.error(`  启动失败（${code || name || 'Error'}）：${errMessage(err)}`);
     }
     app.log.error(err, '启动失败');
     process.exit(1);
@@ -217,8 +218,8 @@ async function main() {
       await httpsApp.listen({ port: config.httpsPort, host: config.host });
       httpsPort = config.httpsPort;
       if (bundle.generated) console.log(`  已生成自签名证书：${bundle.file}`);
-    } catch (err: any) {
-      console.warn(`  HTTPS 启动失败（${err?.message ?? err}），仅使用 HTTP，手机相机扫码将不可用。`);
+    } catch (err) {
+      console.warn(`  HTTPS 启动失败（${errMessage(err)}），仅使用 HTTP，手机相机扫码将不可用。`);
     }
   }
 

@@ -3,7 +3,7 @@
  * 校验必须整批跑在落库之前，否则半单落库后才发现冲突，机器已经"进来"了。
  */
 
-import { writeTx } from '../../db.ts';
+import {writeTx, type Tx} from '../../db.ts';
 import { badRequest, conflict, notFound } from '../../lib/http.ts';
 import { assertLocationCapacity } from '../capacity.ts';
 import { lineSns, releaseHolds } from '../orderSerials.ts';
@@ -16,12 +16,12 @@ import type { OpCtx } from './shared.ts';
  * executor 传入既有事务时可以"建草稿 + 确认"原子完成（粘贴入库走这条路）；
  * 不传则自己开一个独立事务。
  */
-export async function confirmInboundOrder(orderId: string, ctx: OpCtx, executor?: any) {
+export async function confirmInboundOrder(orderId: string, ctx: OpCtx, executor?: Tx) {
   if (executor) return confirmInboundTx(executor, orderId, ctx);
   return writeTx((tx) => confirmInboundTx(tx, orderId, ctx), TX_OPTIONS);
 }
 
-async function confirmInboundTx(tx: any, orderId: string, ctx: OpCtx) {
+async function confirmInboundTx(tx: Tx, orderId: string, ctx: OpCtx) {
   const order = await tx.inboundOrder.findUnique({
     where: { id: orderId },
     include: { lines: { include: { product: true, serials: true } } },

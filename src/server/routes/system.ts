@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import fs from 'node:fs';
 import { z } from 'zod';
-import { badRequest, forbidden, localEndpointAllowed, notFound, parse, unauthorized } from '../lib/http.ts';
+import { badRequest, forbidden, localEndpointAllowed, notFound, parse, unauthorized, errMessage } from '../lib/http.ts';
 import { currentUser, requirePermission, verifyPassword } from '../lib/auth.ts';
 import { prisma } from '../db.ts';
 import { writeAudit } from '../lib/audit.ts';
@@ -190,8 +190,8 @@ export default async function systemRoutes(app: FastifyInstance) {
         detail: { size: result.size, removed: result.removed, via: 'tray' },
       });
       return result;
-    } catch (err: any) {
-      return reply.code(500).send({ message: `备份失败：${err?.message ?? err}` });
+    } catch (err) {
+      return reply.code(500).send({ message: `备份失败：${errMessage(err)}` });
     }
   });
 
@@ -200,8 +200,8 @@ export default async function systemRoutes(app: FastifyInstance) {
     let full: string;
     try {
       full = resolveBackupFile(name);
-    } catch (err: any) {
-      throw notFound(err.message);
+    } catch (err) {
+      throw notFound(errMessage(err));
     }
     await writeAudit(req, { action: 'BACKUP_DOWNLOAD', targetType: 'Backup', targetId: name });
     reply.header('Content-Type', 'application/octet-stream');
@@ -216,8 +216,8 @@ export default async function systemRoutes(app: FastifyInstance) {
     const { name } = req.params as { name: string };
     try {
       deleteBackup(name);
-    } catch (err: any) {
-      throw notFound(err.message);
+    } catch (err) {
+      throw notFound(errMessage(err));
     }
     await writeAudit(req, { action: 'BACKUP_DELETE', targetType: 'Backup', targetId: name });
     return { ok: true };

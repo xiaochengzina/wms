@@ -13,6 +13,17 @@ export const prisma = new PrismaClient({
  * 队列把等待挪到 JS 里，连接只在真正干活时被占用。新增写事务请走这里，理由见
  * [./services/writeQueue.ts](./services/writeQueue.ts) 文件头。
  */
+/**
+ * 数据层执行句柄：**外层事务里的 tx，或全局 prisma**。
+ *
+ * 以前这些位置一律写 `any`（15 处），后果不是"少个提示"这么简单：
+ * `tx.procuct.update` 这种拼错在 any 下编译通过、运行时才炸，
+ * 而它炸的位置是"确认出库"这种已经改了库存一半的调用栈中间。
+ * `Prisma.TransactionClient` 是 prisma 与事务客户端的公共子集，两种传法都合法，
+ * 所以调用方也不再需要 `tx as any`。
+ */
+export type Tx = Prisma.TransactionClient;
+
 export function writeTx<T>(
   cb: (tx: Prisma.TransactionClient) => Promise<T>,
   options?: { timeout?: number; maxWait?: number },

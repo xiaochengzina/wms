@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { prisma, writeTx } from '../db.ts';
+import {prisma, writeTx, type Tx} from '../db.ts';
 import { queuedWrite } from '../services/writeQueue.ts';
 import { conflict, listQuery, notFound, pageParams, paged, parse } from '../lib/http.ts';
 import { requirePermission } from '../lib/auth.ts';
@@ -24,7 +24,7 @@ function codePrefix(type: 'SUPPLIER' | 'CUSTOMER' | 'BOTH') {
 }
 
 /** 同前缀里当前最大序号（手工建的号也算进来，所以号段永远不会往回踩） */
-async function maxPartnerCode(executor: any, prefix: string) {
+async function maxPartnerCode(executor: Tx, prefix: string) {
   const rows = await executor.partner.findMany({ where: { code: { startsWith: prefix } }, select: { code: true } });
   return rows.reduce((m: number, r: { code: string }) => Math.max(m, Number(r.code.slice(prefix.length)) || 0), 0);
 }
@@ -48,7 +48,7 @@ async function peekPartnerCode(type: 'SUPPLIER' | 'CUSTOMER' | 'BOTH') {
   return `${prefix}${String((await maxPartnerCode(prisma, prefix)) + 1).padStart(4, '0')}`;
 }
 
-async function nextPartnerCode(tx: any, type: 'SUPPLIER' | 'CUSTOMER' | 'BOTH') {
+async function nextPartnerCode(tx: Tx, type: 'SUPPLIER' | 'CUSTOMER' | 'BOTH') {
   const prefix = codePrefix(type);
   return `${prefix}${String((await maxPartnerCode(tx, prefix)) + 1).padStart(4, '0')}`;
 }

@@ -143,7 +143,7 @@ export default async function stocktakeRoutes(app: FastifyInstance) {
     }
 
     const created = await writeTx(async (tx) => {
-      const code = await nextOrderNo(tx as any, 'PD');
+      const code = await nextOrderNo(tx, 'PD');
       return tx.stocktake.create({
         data: {
           code,

@@ -15,6 +15,7 @@ import { prisma } from './db.ts';
 import { checkSchemaDrift, driftMessage } from './services/schema-check.ts';
 import { APP_VERSION } from './version.ts';
 import { lanAddresses } from './lan-url.ts';
+import { errMessage } from './lib/http.ts';
 
 const BOX_WIDTH = 54;
 
@@ -52,10 +53,10 @@ export async function selfCheck(): Promise<string[]> {
     // （并发写要排队的前提是"有并发"，这里没有。）
     await prisma.appSetting.upsert({ where: { key: probe }, create: { key: probe, value: '1' }, update: { value: '1' } });
     await prisma.appSetting.delete({ where: { key: probe } });
-  } catch (err: any) {
+  } catch (err) {
     // 带上 cause：原始错误里有 SQLite 给的具体原因（权限、磁盘满、文件被占），
     // 只留我们这句中文就等于把最有用的那一层丢掉了
-    throw new Error(`数据库不可写（${config.dbFile}）：${err?.message ?? err}。请检查文件权限，或是否被其它程序占用。`, { cause: err });
+    throw new Error(`数据库不可写（${config.dbFile}）：${errMessage(err)}。请检查文件权限，或是否被其它程序占用。`, { cause: err });
   }
 
   // 2. 结构是否落后于代码：发版只覆盖程序、不动数据库，字段变更会让第一次写入直接
@@ -64,8 +65,8 @@ export async function selfCheck(): Promise<string[]> {
   try {
     const drift = await checkSchemaDrift();
     if (!drift.ok) warnings.push(driftMessage(drift));
-  } catch (err: any) {
-    warnings.push(`结构自检未能完成（${err?.message ?? err}）—— 不影响启动，但请手工确认库结构`);
+  } catch (err) {
+    warnings.push(`结构自检未能完成（${errMessage(err)}）—— 不影响启动，但请手工确认库结构`);
   }
 
   // 3. 磁盘剩余空间（Node 20.12+ 提供 statfs）

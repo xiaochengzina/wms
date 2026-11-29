@@ -53,7 +53,7 @@ export async function createReturnInbound(
 
   const order = await writeTx(
     async (tx) => {
-      const orderNo = await nextOrderNo(tx as any, 'RK');
+      const orderNo = await nextOrderNo(tx, 'RK');
       const draft = await tx.inboundOrder.create({
         data: {
           orderNo,

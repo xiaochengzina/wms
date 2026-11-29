@@ -6,6 +6,7 @@
  */
 
 import { SERIAL_STATUS } from '../../../shared/constants.ts';
+import type {Tx} from '../../db.ts';
 
 /** 交互式事务配置：序列号逐件处理可能较慢，放宽超时 */
 export const TX_OPTIONS = { timeout: 30_000, maxWait: 15_000 };
@@ -82,7 +83,7 @@ export function parseSnList(input: unknown): string[] {
 
 /** 调整库存余额（在事务内调用；数量为有符号增量） */
 export async function bumpBalance(
-  tx: any,
+  tx: Tx,
   productId: string,
   warehouseId: string,
   delta: number,
@@ -96,7 +97,7 @@ export async function bumpBalance(
 }
 
 /** 查一批单据号各自的当前状态（流水 bizNo → 单据 status） */
-export async function docStatusMap(tx: any, orderNos: unknown[]): Promise<Map<string, string>> {
+export async function docStatusMap(tx: Tx, orderNos: unknown[]): Promise<Map<string, string>> {
   const nos = [...new Set(orderNos.filter(Boolean) as string[])];
   const map = new Map<string, string>();
   if (!nos.length) return map;
@@ -109,7 +110,7 @@ export async function docStatusMap(tx: any, orderNos: unknown[]): Promise<Map<st
 }
 
 /** 流水行去噪：去掉挂在本单和已作废单据上的行，剩下的才是"真实续接的历史" */
-export async function validLedgerRows(tx: any, rows: any[], excludeOrderNo: string) {
+export async function validLedgerRows(tx: Tx, rows: any[], excludeOrderNo: string) {
   const statuses = await docStatusMap(tx, rows.map((r) => r.bizNo));
   return rows.filter((r) => r.bizNo !== excludeOrderNo && statuses.get(r.bizNo) !== 'CANCELLED');
 }

@@ -13,6 +13,7 @@
  * 界面上仍会显示剩余容量，所以正常操作不会撞上去。
  */
 import { conflict } from '../lib/http.ts';
+import type {Tx} from '../db.ts';
 
 export interface CapacityCheck {
   /** 目标库位；null（未归位）永远不受限 */
@@ -25,7 +26,7 @@ export interface CapacityCheck {
   orderNo?: string;
 }
 
-export async function assertLocationCapacity(tx: any, c: CapacityCheck): Promise<void> {
+export async function assertLocationCapacity(tx: Tx, c: CapacityCheck): Promise<void> {
   if (!c.locationId || c.need <= 0) return;
 
   const loc = await tx.location.findUnique({

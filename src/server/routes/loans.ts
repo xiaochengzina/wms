@@ -247,7 +247,7 @@ export default async function loanRoutes(app: FastifyInstance) {
     // 原来分两个事务、靠 catch 里的补偿作废兜底，进程挂在中间就留下一张孤儿 DRAFT 单，
     // 而这张单会一直占着"待还清单已经少了这台"的状态。
     const draft = await writeTx(async (tx) => {
-      const orderNo = await nextOrderNo(tx as any, 'RK');
+      const orderNo = await nextOrderNo(tx, 'RK');
       const created = await tx.inboundOrder.create({
         data: {
           orderNo,

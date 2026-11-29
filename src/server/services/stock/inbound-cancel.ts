@@ -3,19 +3,19 @@
  * 采购撤销转 VOIDED（不删档）；归还/退货类撤销回放流水，回到"归还前"的状态。
  */
 
-import { writeTx } from '../../db.ts';
+import {writeTx, type Tx} from '../../db.ts';
 import { conflict, notFound } from '../../lib/http.ts';
 import { releaseHolds } from '../orderSerials.ts';
 import { INBOUND_TYPES, OUTBOUND_TYPES } from '../../../shared/constants.ts';
 import { TX_OPTIONS, statusLabel, bookingTimeOf, bumpBalance, docStatusMap, validLedgerRows } from './shared.ts';
 import type { OpCtx } from './shared.ts';
 
-export async function cancelInboundOrder(orderId: string, ctx: OpCtx, executor?: any) {
+export async function cancelInboundOrder(orderId: string, ctx: OpCtx, executor?: Tx) {
   if (executor) return cancelInboundTx(executor, orderId, ctx);
   return writeTx((tx) => cancelInboundTx(tx, orderId, ctx), TX_OPTIONS);
 }
 
-async function cancelInboundTx(tx: any, orderId: string, ctx: OpCtx) {
+async function cancelInboundTx(tx: Tx, orderId: string, ctx: OpCtx) {
   const order = await tx.inboundOrder.findUnique({
     where: { id: orderId },
     include: { lines: { include: { product: true, serials: true } } },

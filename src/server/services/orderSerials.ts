@@ -9,7 +9,7 @@
  *
  * 占位只在 DRAFT 期间生效：确认或作废后 `heldSn` 置 null（SQLite 唯一索引不约束 NULL）。
  */
-import { prisma } from '../db.ts';
+import {prisma, type Tx} from '../db.ts';
 
 /**
  * 把一行已经解析好的序列号数组转成子表的 create 数据。
@@ -82,14 +82,23 @@ export async function findDraftHold(
  * `data: { status: from }` 赋同值不是笔误 —— SQLite 的 UPDATE 按**匹配行数**计 changes，
  * 不需要真改到数据；这样也不留下"顺手刷一个 updatedAt"的假副作用。
  */
-export async function claimDraft(tx: any, kind: 'inbound' | 'outbound' | 'stocktake', id: string, from = 'DRAFT'): Promise<boolean> {
-  const model = kind === 'inbound' ? tx.inboundOrder : kind === 'outbound' ? tx.outboundOrder : tx.stocktake;
-  const res = await model.updateMany({ where: { id, status: from }, data: { status: from } });
+export async function claimDraft(tx: Tx, kind: 'inbound' | 'outbound' | 'stocktake', id: string, from = 'DRAFT'): Promise<boolean> {
+  // 分支写死，不写成 `const model = kind === … ? tx.inboundOrder : …`：
+  // 三个 delegate 的 `updateMany` 参数类型不同，取成联合之后 TS 直接不让调用 ——
+  // 这正是原来那个 `tx: any` 盖住的东西（去掉 any 才会露出来，不是去掉 any 才做不了）。
+  const where = { id, status: from };
+  const data = { status: from };
+  const res =
+    kind === 'inbound'
+      ? await tx.inboundOrder.updateMany({ where, data })
+      : kind === 'outbound'
+        ? await tx.outboundOrder.updateMany({ where, data })
+        : await tx.stocktake.updateMany({ where, data });
   return res.count === 1;
 }
 
 /** 确认或作废之后释放占位（账已落到流水上，或者单子已经不作数了） */
-export async function releaseHolds(tx: any, direction: 'IN' | 'OUT', orderId: string) {
+export async function releaseHolds(tx: Tx, direction: 'IN' | 'OUT', orderId: string) {
   if (direction === 'IN') {
     await tx.inboundSerial.updateMany({ where: { line: { orderId }, heldSn: { not: null } }, data: { heldSn: null } });
   } else {

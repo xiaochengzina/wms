@@ -193,7 +193,7 @@ export default async function outboundRoutes(app: FastifyInstance) {
     const { rows, totalQty, totalAmount } = normalizeLines(body.lines, body.type);
 
     const order = await writeTx(async (tx) => {
-      const orderNo = await nextOrderNo(tx as any, 'CK');
+      const orderNo = await nextOrderNo(tx, 'CK');
       const created = await tx.outboundOrder.create({
         data: {
           orderNo,
