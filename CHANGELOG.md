@@ -366,6 +366,33 @@ import 清单。换到的是根文件从 683 降到 157、三块渲染各自能�
 
 棘轮 2 → 1（只剩 `Stocktake.tsx` 775）。
 
+### 第 10 条收口：`Stocktake.tsx` 775 → 52，**`SIZE_BASELINE` 清空，11 个历史巨页全部拆完**
+
+- `stocktake/types.ts`（95 行）：`StocktakeRow` / `StocktakeItem` 等六个类型 + `TAKE_STATUS`
+  / `takeStatusMeta` / `STATUS_OPTIONS` + `errText` + `SCAN_LIMIT`。
+- `stocktake/useStocktakeState.tsx`（349 行）：三个取数（列表 / 选项 / 详情）、四个变更
+  （建单 / 扫码登记 / 结束 / 作废）、"按盘亏开单"那一支、扫码超限拦截与焦点回归。
+- `stocktake/StocktakeList.tsx`（147）/ `CreateStocktakeModal.tsx`（56）/ `StocktakeDrawer.tsx`（190）。
+
+**这一刀换了个传参形状，理由要说清**：三块渲染共用状态层的 20 多个名字，所以传的是整份 `s`
+（`StocktakeState = ReturnType<typeof useStocktakeState>`），不是逐个 props。
+逐个抄会抄三份、**每份都是会漂移的地方** —— 这一页出过"界面 20 行、断言按 10 行比"那类错，
+而 props 清单正是同一类"改一处忘另一处"。代价是这三块不再能脱离状态层单独复用，这里接受。
+
+`resultTag`（结果列三种标签）是渲染，跟着抽屉走而不是留在状态层；
+抽屉的 `open={!!detailId}` 我一度改成按数据到没到来判断，**又退回了** —— 那是行为变化，
+不属于搬家（改完的表现会是"点了行但详情还在加载时抽屉不开"）。
+
+成本照实记：775 → 892 行（+117）。
+
+实测：`check` 0（391 接口 / 约定 12 条 / 文档漂移 92:92）、`test:ui` 0
+（`stocktake` 那条 A 档网在新代码上照过：盘盈记为「多出来」且库位/状态/流水都没动、
+差异口径 已盘到 1 / 未盘到 4 / 多出来 1、作废后不在进行中列表）、`test:mobile` 0。
+
+**棘轮之后还剩什么**：`SIZE_BASELINE` 现在是空表，400 行软限对全仓库生效 ——
+以后任何新文件超线都要当场拆开，不能再登记。这条从"只许降"变成"零豁免"。
+
+
 
 
 

@@ -1,0 +1,349 @@
+/**
+ * 库存盘点页的**状态层**（从 `Stocktake.tsx` 切出来，逻辑与文案一字未改）。
+ *
+ * 分界线同前几刀：列表取数、建单、扫码登记、结束/作废、"按盘亏开单"那一支都在这里，
+ * 页面与三块渲染只读返回值。两个 `modal.confirm` 的文案留在原处 —— 它本身就是确认框的内容。
+ *
+ * 有一处例外没搬：`resultTag`（明细表"结果"那一列的三种标签）是渲染，搬进了 `StocktakeDrawer.tsx`。
+ */
+import { useMemo, useRef, useState, type ComponentRef } from 'react';
+
+/** 三块渲染共用这份状态（20 多个名字）：逐个 props 抄三份就是三处会漂移的地方，见各文件头注释 */
+export type StocktakeState = ReturnType<typeof useStocktakeState>;
+import { App as AntApp, Form, Input } from 'antd';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { api } from '../../api';
+import { useAuth } from '../../auth';
+import { refreshStockViews } from '../../refresh';
+import { parseSn } from '../../utils';
+import { useIsMobile } from '../../hooks/useIsMobile';
+import { PAGINATION } from '@shared/constants';
+import { stockKey } from '../../queryKeys';
+import type { Options, Paged } from '../../types';
+import {
+  errText,
+  SCAN_LIMIT,
+  type CreateValues,
+  type ItemFilter,
+  type ScanResult,
+  type StocktakeDetail,
+  type StocktakeRow,
+} from './types';
+
+export function useStocktakeState() {
+  const { can } = useAuth();
+  const { message, modal } = AntApp.useApp();
+  const qc = useQueryClient();
+  const isMobile = useIsMobile();
+
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(PAGINATION.defaultPageSize);
+  const [statusFilter, setStatusFilter] = useState('ALL');
+
+  const [createOpen, setCreateOpen] = useState(false);
+  const [createForm] = Form.useForm<CreateValues>();
+
+  const [detailId, setDetailId] = useState<string | null>(null);
+  const [snText, setSnText] = useState('');
+  const [itemFilter, setItemFilter] = useState<ItemFilter>('all');
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const scanRef = useRef<ComponentRef<typeof Input.TextArea>>(null);
+
+  const canAdjust = can('stock:adjust');
+
+  /* ------------------------------------------------ 数据查询 */
+
+  const listQuery = useQuery({
+    queryKey: stockKey('stocktakes', { page, pageSize, status: statusFilter }),
+    queryFn: () =>
+      api
+        .get<Paged<StocktakeRow>>('/stocktakes', {
+          page,
+          pageSize,
+          status: statusFilter === 'ALL' ? undefined : statusFilter,
+        })
+        .catch((err) => {
+          message.error(errText(err));
+          throw err;
+        }),
+  });
+
+  const optionsQuery = useQuery({
+    queryKey: stockKey('options'),
+    queryFn: () =>
+      api
+        .get<Options>('/options')
+        .catch((err) => {
+          message.error(errText(err));
+          throw err;
+        }),
+  });
+
+  const detailQuery = useQuery({
+    queryKey: stockKey('stocktake', detailId),
+    queryFn: () =>
+      api
+        .get<StocktakeDetail>(`/stocktakes/${detailId}`)
+        .catch((err) => {
+          message.error(errText(err));
+          throw err;
+        }),
+    enabled: !!detailId,
+  });
+
+  const refreshAll = (id?: string | null) => {
+    qc.invalidateQueries({ queryKey: stockKey('stocktakes') });
+    if (id) qc.invalidateQueries({ queryKey: stockKey('stocktake', id) });
+  };
+
+  /**
+   * 按盘亏一键开单。
+   *
+   * 以前这条差异只有一段文字告诉人"去发货出库选其它出库"，可差异动辄几十台，
+   * 逐台到出库页重扫一遍既不现实也容易漏 —— 明细和商品 id 都在这一页上了，就该在这里落地。
+   * 走的是 /outbound 的 confirm=true（建单+确认同一个事务），与其它出库入口同一条后端路径。
+   */
+  const diffOut = useMutation({
+    mutationFn: (v: { type: 'OTHER' | 'SCRAP'; warehouseId: string; lines: { productId: string; qty: number; snList: string[]; unitPriceCents: number }[] }) =>
+      api.post<{ orderNo: string }>('/outbound', { ...v, confirm: true }),
+    onSuccess: (res) => {
+      message.success(`已开出库单 ${res.orderNo} 并确认，库存已扣减`);
+      // 只调 refreshStockViews：它按 ['stock'] 前缀整体失效，已经把
+      // stocktakes（列表）和 stocktake/<id>（详情）都包进去了。
+      // 原来这里紧接着又 refreshAll(detailId) 一次，同一次开单把详情拉两遍。
+      refreshStockViews(qc);
+    },
+    onError: (err) => message.error(errText(err)),
+  });
+
+  const openDiffOut = (type: 'OTHER' | 'SCRAP') => {
+    const d = detailQuery.data;
+    if (!d) return;
+    const missing = (d.items ?? []).filter((i) => i.expected && !i.scannedAt);
+    if (!missing.length) return message.info('没有未盘到的机器');
+    if (!d.warehouseId) return message.error('盘点单缺少仓库信息，无法开单');
+    const byProduct = new Map<string, string[]>();
+    for (const m of missing) {
+      if (!m.productId) continue;
+      byProduct.set(m.productId, [...(byProduct.get(m.productId) ?? []), m.sn]);
+    }
+    if (!byProduct.size) return message.error('盘亏明细里缺少商品信息，请刷新后重试');
+    modal.confirm({
+      title: `把 ${missing.length} 台未盘到的机器开成「${type === 'SCRAP' ? '报废' : '其它出库'}」？`,
+      content:
+        '这会立刻确认出库并扣减库存。机器实物如果只是放错了库位，请改用「库位管理」移动，不要开单。',
+      okText: '确认开单',
+      okButtonProps: { danger: true },
+      cancelText: '再想想',
+      onOk: () =>
+        diffOut.mutateAsync({
+          type,
+          warehouseId: d.warehouseId!,
+          lines: [...byProduct.entries()].map(([productId, sns]) => ({
+            productId,
+            qty: sns.length,
+            snList: sns,
+            unitPriceCents: 0,
+          })),
+        }),
+    });
+  };
+
+  /* ------------------------------------------------ 写操作 */
+
+  const createMut = useMutation({
+    mutationFn: (values: CreateValues) =>
+      api.post<{ id: string; code: string }>('/stocktakes', values),
+    onSuccess: (st) => {
+      message.success(`盘点单 ${st.code} 已创建`);
+      setCreateOpen(false);
+      createForm.resetFields();
+      refreshAll();
+      openDetail(st.id);
+    },
+    onError: (err) => message.error(errText(err)),
+  });
+
+  const scanMut = useMutation({
+    mutationFn: (sns: string[]) =>
+      api.post<ScanResult>(`/stocktakes/${detailId}/scan`, { sns }),
+    onSuccess: (res, sns) => {
+      if (res.added > 0) {
+        message.warning(`扫到 ${sns.length} 个，其中 ${res.added} 个不在应盘清单里（已记为「多出来」）`);
+      } else if (res.updated > 0) {
+        message.success(`已登记 ${res.updated} 台`);
+      } else {
+        message.info('没有新增：这些序列号之前都已登记过');
+      }
+      setSnText('');
+      focusScan();
+      refreshAll(detailId);
+    },
+    onError: (err) => message.error(errText(err)),
+  });
+
+  const finishMut = useMutation({
+    mutationFn: () => api.post<{ status: string }>(`/stocktakes/${detailId}/finish`),
+    onSuccess: () => {
+      message.success('盘点已结束');
+      refreshAll(detailId);
+    },
+    onError: (err) => message.error(errText(err)),
+  });
+
+  const cancelMut = useMutation({
+    mutationFn: (id: string) => api.post<{ status: string }>(`/stocktakes/${id}/cancel`),
+    onSuccess: () => {
+      message.success('盘点单已作废');
+      refreshAll(detailId);
+    },
+    onError: (err) => message.error(errText(err)),
+  });
+
+  /* ------------------------------------------------ 交互 */
+
+  function openDetail(id: string) {
+    setDetailId(id);
+    setItemFilter('all');
+    setSnText('');
+  }
+
+  function closeDetail() {
+    setDetailId(null);
+    setSnText('');
+    setItemFilter('all');
+  }
+
+  /** 扫码枪场景：操作后焦点始终回到扫码输入框 */
+  function focusScan() {
+    setTimeout(() => scanRef.current?.focus(), 120);
+  }
+
+  function submitScan() {
+    if (!detailId || scanMut.isPending) return;
+    const sns = parseSn(snText);
+    if (sns.length === 0) {
+      message.warning('请先扫码或粘贴序列号');
+      return;
+    }
+    // 后端一次最多收 LIMITS.stocktakeScan 条（routes/stocktakes.ts），超了整批 400。
+    // 先在这里拦下来：和出库/库位页同一个道理 —— 界面放行、后端报错，
+    // 操作员看到的是"点了没反应"，而不是"这一批太多了，请分批"。
+    if (sns.length > SCAN_LIMIT) {
+      message.warning(`一次最多登记 ${SCAN_LIMIT} 条，当前 ${sns.length} 条，请分批扫码`, 6);
+      return;
+    }
+    scanMut.mutate(sns);
+  }
+
+  function askFinish() {
+    if (!detailId) return;
+    const s = detailQuery.data?.stat;
+    modal.confirm({
+      title: '结束盘点？',
+      content: s
+        ? `应盘 ${s.expected} 台，已盘到 ${s.scannedExpected} 台，未盘到 ${s.missing} 台，多出来 ${s.extra} 台。` +
+          '结束后不能再扫码。差异只作记录，不改动库存，盘盈盘亏请另行开单处理。'
+        : '结束后不能再扫码。',
+      okText: '确认结束',
+      cancelText: '再盘一会儿',
+      onOk: () => finishMut.mutateAsync().catch(() => undefined),
+    });
+  }
+
+  function askCancel(row: StocktakeRow) {
+    modal.confirm({
+      title: `作废盘点单 ${row.code}？`,
+      content: '作废只影响这张盘点单本身，不会改动任何库存数据。',
+      okText: '确定作废',
+      okButtonProps: { danger: true },
+      onOk: () => cancelMut.mutateAsync(row.id).catch(() => undefined),
+    });
+  }
+
+  /* ------------------------------------------------ 派生数据 */
+
+  const pickedWarehouseId = Form.useWatch('warehouseId', createForm);
+  const locationOptions = useMemo(() => {
+    const wh = (optionsQuery.data?.warehouses ?? []).find((w) => w.id === pickedWarehouseId);
+    return (wh?.locations ?? []).map((l) => ({ value: l.id, label: `${l.code} ${l.name}` }));
+  }, [optionsQuery.data, pickedWarehouseId]);
+
+  const st = detailQuery.data;
+  const stat = st?.stat;
+  const items = st?.items ?? [];
+  const filteredItems = useMemo(
+    () =>
+      items.filter((i) => {
+        if (itemFilter === 'missing') return i.expected && !i.scannedAt;
+        if (itemFilter === 'extra') return !i.expected;
+        if (itemFilter === 'scanned') return !!i.scannedAt;
+        return true;
+      }),
+    [items, itemFilter],
+  );
+
+  const rows = listQuery.data?.items ?? [];
+
+  return {
+    /* 权限与布局 */
+    canAdjust,
+    canOutboundWrite: can('outbound:write'),
+    isMobile,
+    /* 列表 */
+    rows,
+    total: listQuery.data?.total ?? 0,
+    listLoading: listQuery.isLoading,
+    listFetching: listQuery.isFetching,
+    refetchList: () => listQuery.refetch(),
+    page,
+    pageSize,
+    setPage,
+    setPageSize,
+    statusFilter,
+    onStatusFilter: (v: string) => {
+      setStatusFilter(v);
+      setPage(1);
+    },
+    openDetail,
+    askCancel,
+    /* 新建 */
+    createOpen,
+    openCreate: () => setCreateOpen(true),
+    closeCreate: () => setCreateOpen(false),
+    createForm,
+    createPending: createMut.isPending,
+    submitCreate: (values: CreateValues) => createMut.mutate(values),
+    okCreate: () => createForm.submit(),
+    warehouseOptions: (optionsQuery.data?.warehouses ?? []).map((w) => ({ value: w.id, label: w.name })),
+    pickedWarehouseId,
+    locationOptions,
+    /* 详情抽屉 */
+    detailId,
+    st,
+    stat,
+    items,
+    filteredItems,
+    itemFilter,
+    setItemFilter,
+    detailLoading: detailQuery.isLoading,
+    closeDetail,
+    askFinish,
+    openDiffOut,
+    diffOutPending: diffOut.isPending,
+    /* 扫码 */
+    snText,
+    setSnText,
+    scanRef,
+    submitScan,
+    scanPending: scanMut.isPending,
+    scanCount: parseSn(snText).length,
+    cameraOpen,
+    openCamera: () => setCameraOpen(true),
+    closeCamera: () => {
+      setCameraOpen(false);
+      if (st?.status === 'DRAFT') focusScan();
+    },
+    onScanDetect: (code: string) => setSnText((prev) => (prev ? `${prev}\n${code}` : code)),
+  };
+}
