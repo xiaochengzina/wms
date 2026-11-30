@@ -205,7 +205,7 @@ export const FLOWS = [
   },
   {
     page: '/screen',
-    role: 'ADMIN',
+    role: 'WAREHOUSE',
     label: '顶栏「修改密码」：原密码填错必须当场被拒、弹窗不许自己关、登录态不能被改掉',
     async run(t) {
       // 这条是 2026-11-29 弹窗对账（`test:conventions` 第 16 条）补上的：
@@ -228,7 +228,9 @@ export const FLOWS = [
         t.fail('改密码被拒之后弹窗自己关了 —— 用户得从头再填一遍');
       }
       const me = await t.api('/auth/me');
-      if (me?.user?.username !== 'admin') {
+      // 按**角色**比而不按用户名比：这条流程现在由走查的仓管账号跑（用户名带随机后缀），
+      // 而"改密失败不该把人的登录态改掉"这件事与是谁无关
+      if (me?.user?.role !== t.role) {
         t.fail(`改密码失败之后登录态出了问题：/auth/me 的 user = ${JSON.stringify(me?.user ?? null).slice(0, 60)}`);
       }
       await t.tapModal('@header', '取 消');
@@ -868,7 +870,7 @@ export const FLOWS = [
   },
   {
     page: '/locations',
-    role: 'ADMIN',
+    role: 'WAREHOUSE',
     label: '库位全周期：新建库位 → 从有货的库里挑两台移进去 → 移回去 → 删掉这个库位',
     async run(t) {
       // 这一条一次收完四个"界面看得见、没人点过"的入口：新建库位表单的**提交**、
@@ -1237,7 +1239,16 @@ export const FLOWS = [
       if (lines.length - 1 !== total) {
         t.fail(`CSV 有 ${lines.length - 1} 行数据（不含表头），接口 /loans 的 total 是 ${total} —— 导出与列表口径不一致`);
       }
-      return `xlsx ${xls.bytes} 字节 / csv ${csv.bytes} 字节 ${lines.length - 1} 行（= 接口 total ${total}）`;
+      // 同一颗按钮在出入库记录页还有一份（`ExportButton` 是全站唯一实现，但每页各自接线）：
+      // 那里只验"下得来、不是空文件、提示报了条数"，内容口径由上面那两问负责
+      await t.goto('/history');
+      const h = await take(() => t.tap('/history', '导出 Excel'));
+      if (!/\.xlsx$/.test(h.name)) t.fail(`出入库记录导出的文件名是「${h.name}」（扩展名不对）`);
+      if (h.bytes <= 0) t.fail(`出入库记录的导出文件是 ${h.bytes} 字节（空文件？）`);
+      await t.page.waitForTimeout(900);
+      const toast2 = norm(await t.toastText());
+      if (!toast2.includes('已导出')) t.fail(`出入库记录导出之后没报条数：${toast2.slice(0, 60) || '一条提示都没有'}`);
+      return `xlsx ${xls.bytes} 字节 / csv ${csv.bytes} 字节 ${lines.length - 1} 行（= 接口 total ${total}）/ 记录页 xlsx ${h.bytes} 字节`;
     },
   },
   {
@@ -1320,7 +1331,26 @@ export const FLOWS = [
       if (afterQty !== beforeQty) t.fail(`一还一撤之后 ${target.code} 是 ${afterQty} 台，开局 ${beforeQty}（没对冲干净）`);
       const v2 = await t.api('/stock/verify');
       if (!v2?.ok) t.fail(`撤销归还之后账实对不上：${JSON.stringify(v2?.issues ?? []).slice(0, 170)}`);
-      return `${loan.sn} 借出 → 入回 ${target.code}（单 ${order.orderNo}）→ 撤销 → 回借出；台数 ${beforeQty} → ${beforeQty + 1} → ${afterQty}`;
+      // 续借（这台机器刚被撤销回待还清单，正好接着用）：界面上这一颗以前也只"取消"过。
+      // **没有"取消续借"的接口**，所以这条会留下一句被推迟的应还日期 —— 在临时实例上无所谓，
+      // 在真实例上也就是一次正常的续借操作。
+      const dueBefore = (await t.api('/loans?pageSize=20'))?.items?.find((x) => x.sn === loan.sn)?.dueDate ?? null;
+      await t.tap('/loans', '刷新');
+      await t.tapInRow('/loans', loan.sn, '续借');
+      const extModal = t.page.locator('.ant-modal-wrap').filter({ hasText: '续借 ' }).last();
+      await extModal.waitFor({ timeout: 20_000 });
+      await t.tapModal('/loans', '确认续借');
+      if (!(await until(async () => {
+        const r = ((await t.api('/loans?pageSize=20'))?.items ?? []).find((x) => x.sn === loan.sn);
+        return !!r && !!r.dueDate && r.dueDate !== dueBefore;
+      }, { timeout: 20_000 }))) {
+        t.fail(`点「确认续借」之后应还日期没变（还是 ${dueBefore}）—— 弹窗那句"已把 … 改到 …"是空的`);
+      }
+      const after = (await t.api('/loans?pageSize=20'))?.items?.find((x) => x.sn === loan.sn);
+      if (after?.dueDate && dueBefore && new Date(after.dueDate) <= new Date(dueBefore)) {
+        t.fail(`续借之后的应还日期 ${after.dueDate} 不比原来 ${dueBefore} 晚（推后才是续借）`);
+      }
+      return `${loan.sn} 借出 → 入回 ${target.code}（单 ${order.orderNo}）→ 撤销 → 回借出 → 续借到 ${after?.dueDate?.slice(0, 10) ?? '?'}；台数 ${beforeQty} → ${beforeQty + 1} → ${afterQty}`;
     },
   },
   {
@@ -1378,6 +1408,68 @@ export const FLOWS = [
     },
   },
 
+  {
+    page: '/inbound',
+    role: 'WAREHOUSE',
+    label: '仓管确认一张草稿入库单再撤销：草稿不许动库存、确认后 +1、撤销后 SN 转作废档案而不是删掉',
+    async run(t) {
+      // 「确认入库」是底线 3（**只有 CONFIRMED 才动库存**）那一道闸，界面上以前没人真点过：
+      // `ui-check` 的 `inbound-drafts` 只验了按钮在不在、以及作废点**取消**之后的状态。
+      const sc = await t.api('/stock/screen');
+      const wh = (sc?.warehouses ?? [])[0];
+      const loc = (sc?.locations ?? []).find((l) => l.warehouseId === wh?.id
+        && (l.capacity == null || (l.qty ?? 0) < l.capacity));
+      const prod = (await t.api('/products?pageSize=1'))?.items?.[0];
+      if (!wh || !loc || !prod) throw new Error('演示数据不够（仓库 / 有余位的库位 / 型号），这条没法测');
+      const stamp = Date.now().toString(36).toUpperCase().slice(-5);
+      const sn = `WALKC${stamp}`;
+      const qtyBefore = loc.qty ?? 0;
+      const made = await t.apiPost('/inbound', {
+        type: 'PURCHASE',
+        warehouseId: wh.id,
+        locationId: loc.id,
+        lines: [{ productId: prod.id, qty: 1, unitCostCents: 880000, snList: [sn] }],
+      });
+      if (made?.status !== 'DRAFT') throw new Error(`建草稿失败：${JSON.stringify(made).slice(0, 120)}`);
+
+      // 草稿阶段那一问是这条流程最值钱的部分：**没确认就不许进库存**
+      const atDraft = (await t.api(`/stock/serials?sn=${sn}`))?.items?.[0];
+      if (atDraft?.status === 'IN_STOCK') {
+        t.fail(`草稿还没确认，${sn} 已经是在库了（违反"只有已确认才动库存"这条底线）`);
+      }
+      const qtyAtDraft = ((await t.api('/stock/screen'))?.locations ?? []).find((l) => l.id === loc.id)?.qty ?? -1;
+      if (qtyAtDraft !== qtyBefore) t.fail(`草稿阶段 ${loc.code} 的台数就从 ${qtyBefore} 变成 ${qtyAtDraft} 了`);
+
+      await t.goto('/inbound');
+      await t.tapInRow('/inbound', made.orderNo, '确认入库', '链接');
+      if (!(await until(async () => ((await t.api(`/inbound/${made.id}`))?.status === 'CONFIRMED'), { timeout: 20_000 }))) {
+        t.fail(`点「确认入库」之后接口里单据一直是 ${JSON.stringify((await t.api(`/inbound/${made.id}`))?.status)}`);
+      }
+      const order = await t.api(`/inbound/${made.id}`);
+      if (!(order?.lines ?? []).length) t.fail(`已确认的入库单 ${made.orderNo} 没有明细行（确认之后反而丢了行？）`);
+      await until(async () => (((await t.api(`/stock/serials?sn=${sn}`))?.items?.[0])?.status === 'IN_STOCK'));
+      const inStock = (await t.api(`/stock/serials?sn=${sn}`))?.items?.[0];
+      if (inStock?.status !== 'IN_STOCK') t.fail(`确认入库之后 ${sn} 是 ${inStock?.status}（应在库）`);
+      if (inStock?.location?.code !== loc.code) t.fail(`确认入库后 ${sn} 没落在 ${loc.code}，而在 ${inStock?.location?.code ?? '未归位'}`);
+      const qtyAfter = ((await t.api('/stock/screen'))?.locations ?? []).find((l) => l.id === loc.id)?.qty ?? -1;
+      if (qtyAfter !== qtyBefore + 1) t.fail(`确认入库之后 ${loc.code} 是 ${qtyAfter} 台，应为 ${qtyBefore + 1}`);
+      const v1 = await t.api('/stock/verify');
+      if (!v1?.ok) t.fail(`确认入库之后账实对不上：${JSON.stringify(v1?.issues ?? []).slice(0, 170)}`);
+
+      // 撤销采购入库：底线 4 —— **不删 SN 档案，转 VOIDED**，库存退回原样
+      await t.apiPost(`/inbound/${made.id}/cancel`, {});
+      await until(async () => (((await t.api(`/stock/serials?sn=${sn}`))?.items?.[0])?.status === 'VOIDED'), { timeout: 20_000 });
+      const voided = (await t.api(`/stock/serials?sn=${sn}&status=VOIDED`))?.items?.[0];
+      if (voided?.status !== 'VOIDED') {
+        t.fail(`撤销之后 ${sn} 是 ${voided?.status ?? '查不到'}（应为 VOIDED：档案要留着，不能删也不能留在库）`);
+      }
+      const qtyBack = ((await t.api('/stock/screen'))?.locations ?? []).find((l) => l.id === loc.id)?.qty ?? -1;
+      if (qtyBack !== qtyBefore) t.fail(`撤销之后 ${loc.code} 是 ${qtyBack} 台，应为 ${qtyBefore}`);
+      const v2 = await t.api('/stock/verify');
+      if (!v2?.ok) t.fail(`撤销入库之后账实对不上：${JSON.stringify(v2?.issues ?? []).slice(0, 170)}`);
+      return `${made.orderNo} 草稿不动库存 → 确认 +1 → 撤销 → VOIDED（档案留着），台数 ${qtyBefore}→${qtyAfter}→${qtyBack}`;
+    },
+  },
 ];
 async function pickInStock(t) {
   const d = await t.api('/stock/serials?status=IN_STOCK&pageSize=1');
