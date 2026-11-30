@@ -2047,7 +2047,17 @@ await step('machine-edit', async () => {
     errors.push(`[machine-edit] 退回那一批在履历里没被叫成「退回这次修改」：${undoItem.slice(0, 90)}`);
   }
 
-  // ② 换绑到系统里**已有**的另一个型号 → 提示必须是"已挂到型号"，不能再新建一份
+  // ② 换绑到系统里**已有**的另一个型号 → 提示必须是"已挂到型号"，不能再新建一份。
+  // 断言"看得见旧值"时取的是
+  // **真的会变的那一项** —— 上一版在这里红过一次，红的是判据自己：
+  // 挑到的目标型号恰好内存也是 8G，内存根本没进变更表，而判据在找"改之前的 8G"
+  const SPEC2 = ['name', 'cpu', 'gpu', 'ram', 'disk'];
+  const e2before = await apiGet(`/stock/serial/${sn}`);
+  const changed2 = SPEC2.filter((k) => String(e2before.product?.[k] ?? '') !== String(other[k] ?? ''));
+  if (!changed2.length) {
+    errors.push('[machine-edit] 第二个型号与当前档案五项配置一模一样，"挂到既有型号"这条分支等于没测');
+    return;
+  }
   const e2 = await runEdit(
     { 型号名: other.name, CPU: other.cpu ?? '', 显卡: other.gpu ?? '', 内存: other.ram ?? '', 硬盘: other.disk ?? '' },
     `已挂到型号 ${other.sku}`,
@@ -2056,7 +2066,8 @@ await step('machine-edit', async () => {
   if (mid2.product?.id !== other.id) {
     errors.push(`[machine-edit] 换绑到既有型号 ${other.sku} 之后，这台机器挂的却是 ${mid2.product?.name}（组合键没匹配上，等于又建了一份）`);
   }
-  await undoBatch((mid2.edits ?? []).slice(-1)[0]?.batch, other.ram ?? '（空）');
+  const probe2 = changed2[0] === 'name' ? e2before.product?.name : e2before.product?.[changed2[0]] || '（空）';
+  await undoBatch((mid2.edits ?? []).slice(-1)[0]?.batch, probe2);
   const back2 = await apiGet(`/stock/serial/${encodeURIComponent(sn)}`);
   if (back2.product?.id !== e2.before.product?.id) {
     errors.push('[machine-edit] 第二次退回之后没回到原来的型号档案');
