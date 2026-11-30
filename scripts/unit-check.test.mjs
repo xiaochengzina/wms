@@ -745,6 +745,11 @@ test('交叉引用提取：只认静态标识，两字泛称不许把整片格�
   assert.ok(names.size >= 40, `只提取到 ${names.size} 个名字（少于 40）—— 提取写法该修了`);
   assert.ok(names.has('刷新'), `ui-check 里明明点了「刷新」，名字库里却没有：${[...names].slice(0, 5)}`);
   assert.ok(referencedElsewhere('导出 Excel', names), '「导出 Excel」应算被别处引用');
+  // 两种取法缺一不可（2026-11-30 各漏过一次）：
+  // `locator('a', { hasText: '查看全部' })` 里单字符 `'a'` 会让引号配对错位，只有"取中文片段"能拿到它；
+  // `getByRole('button', { name: /查\s*询/ })` 反过来只有"取字面量"能归一出 `查询`。
+  assert.ok(names.has('查看全部'), '「查看全部」必须进名字库（按引号配对的旧写法就是漏了它）');
+  assert.ok(referencedElsewhere('查询', names), '「查询」应算被别处引用（正则字面量那条取法）');
   assert.ok(
     !referencedElsewhere('库位 A-01-02 A区 1号架 2层，2 台', new Set(['库位'])),
     '两字泛称不能把某一块具体的格子算成"测过了"（方向性错误）',

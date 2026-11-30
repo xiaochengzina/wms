@@ -744,6 +744,23 @@ const SIZE_BASELINE = {
       hits.push(`CHANGELOG.md:${i + 1} —— 分隔线后面不是标题（${next.slice(0, 40)}），大概率是上一节被吃掉的那行标题`);
     }
   });
+  // 反向也要查：每节标题前面得有分隔线。少了它，"插到某一节末尾"这类操作会静默插错节
+  // （本轮就因此把一段补记插到了别的节里）—— 而只看"分隔线后面有没有标题"抓不到这种缺失。
+  const heads = [];
+  let fence2 = false;
+  src.forEach((line, i) => {
+    if (line.startsWith('```')) { fence2 = !fence2; return; }
+    if (fence2 || !/^## /.test(line)) return;
+    heads.push(i);
+  });
+  for (const h of heads.slice(1)) {
+    let k = h - 1;
+    while (k >= 0 && src[k].trim() === '') k -= 1;
+    if (k < 0 || src[k].trim() !== '---') {
+      hits.push(`CHANGELOG.md:${h + 1} —— 这一节前面没有 \`---\` 分隔线（${src[h].slice(0, 40)}）`);
+    }
+  }
+
   // 非空断言：一条规则如果什么都扫不到，得能看出是"文件变了"还是"判据空转"
   const seps = src.filter((l) => l.trim() === '---').length;
   if (seps < 5) {
@@ -756,7 +773,9 @@ const SIZE_BASELINE = {
     fails.push({
       label: 'CHANGELOG 里有分隔线后面没有标题（标题被编辑吃掉了）',
       hits,
-      hint: '把那一节的标题补回去（`## 未发布 —— …`）。这种缺失正文里看不出来，只在目录里少一节。',
+      hint:
+        '两种缺失分开补：分隔线后面没有标题 → 把那一节的 `## 未发布 —— …` 标题补回去（正文里看不出来，只在目录少一节）；'
+        + '标题前面没有分隔线 → 在该行上面补一行 `---`（否则"往某一节末尾插一段"会静默插到下一节里去）。',
     });
   } else {
     notes.push(`✓ CHANGELOG 的 ${seps} 条分隔线后面都有标题（没有整节标题被编辑吃掉）`);

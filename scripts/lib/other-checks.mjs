@@ -41,7 +41,16 @@ function norm(s) {
 }
 
 const REF_RE = /getByRole|getByText|getByPlaceholder|getByLabel|hasText|name:|title:|aria-label=/;
+/**
+ * 一行里**写给人看的那半句**（日志、断言文案、报错）里的中文不是控件名。
+ * 只截掉这半句，而不是丢掉整行 —— `if (!(await page.getByText('库位分布').count())) bad.push('…')`
+ * 这种写法很常见，整行跳过会把真引用一起扔了（第一版就是这么干的，71 → 54）。
+ */
+const PROSE_SPLIT = /(?:errors|bad|notes)\.push|console\.(log|error|warn)|warn\(|throw new Error/;
+/** 单引号字面量或正则字面量 */
 const LIT_RE = /'([^'\n]{2,})'|\/([^/\n]{2,})\/[gimsuy]*/g;
+/** 中文开头的片段（不依赖引号怎么配对） */
+const CN_RE = /[一-鿿][^'"`\n]{0,24}/g;
 
 /**
  * @param {string} self 本次走查自己的文件（`walkthrough.mjs` 的绝对路径），它不算"别处"
@@ -59,12 +68,20 @@ export function namesReferencedElsewhere(self) {
     files.push(e);
     for (const line of src.split('\n')) {
       if (!REF_RE.test(line)) continue;
-      let m;
-      LIT_RE.lastIndex = 0;
-      while ((m = LIT_RE.exec(line))) {
+      // 只截掉"写给人看的那半句"（日志 / 断言文案），中文**从剩下的部分**取：
+      // 整行跳过会把 `if (!(await page.getByText('库位分布').count())) bad.push('…')` 里的真引用扔掉
+      // （第一版就是这么干的，71 → 54）；不截的话又会把断言文案里的「确认入库」当成有人点过（更糟）。
+      const head = line.split(PROSE_SPLIT)[0];
+      // 两种取法并用：**引号 / 正则字面量**（覆盖 `getByText('库位分布')`、`/查\s*询/`），
+      // 以及**中文片段**（覆盖 `locator('a', { hasText: '查看全部' })` —— 那行里单字符 `'a'`
+      // 会让引号配对整体错位，只靠字面量就会漏）。两者取并集，漏报最少。
+      for (const m of head.matchAll(LIT_RE)) {
         const v = norm(m[1] ?? m[2] ?? '');
-        // 只要像"给人看的控件名"的那一段：含中日韩文字，或长度够长的英文标签
-        if (v.length >= 2 && /[㐀-鿿]/.test(v)) names.add(v);
+        if (v.length >= 2 && /[一-鿿]/.test(v)) names.add(v);
+      }
+      for (const m of head.matchAll(CN_RE)) {
+        const v = norm(m[0]);
+        if (v.length >= 2) names.add(v);
       }
     }
   }
