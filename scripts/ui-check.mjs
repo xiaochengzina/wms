@@ -239,6 +239,28 @@ await step('screen-locate', async () => {
   await page.waitForTimeout(400);
 });
 
+// 大屏右侧那块「查看全部」是**界面上唯一通向机型页的入口之一**（台账里它一直算"谁都没点过"）。
+// 断言点下去真的换页、并且到了的是那页该有的样子 —— 链接写错路由不会报错，只会把人带错地方。
+await step('screen-links', async () => {
+  const bad = [];
+  await page.locator('.ant-layout-content').getByText('在库机型 TOP').first().waitFor({ timeout: WAIT }).catch(() => {
+    bad.push('大屏右侧没有「在库机型 TOP」那块');
+  });
+  await page.locator('a', { hasText: '查看全部' }).first().click({ timeout: WAIT });
+  await page.waitForTimeout(1200);
+  const url = page.url();
+  if (!/\/models/.test(url)) bad.push(`点「查看全部」之后 URL 是 ${url}，应当到 /models`);
+  await page
+    .getByText(/按「型号 \+ CPU \+ 显卡」统计/)
+    .first()
+    .waitFor({ timeout: WAIT })
+    .catch(() => bad.push('到了 /models 却没有渲染出机型统计表'));
+  await page.goBack({ waitUntil: 'domcontentloaded' });
+  await page.waitForTimeout(900);
+  if (bad.length) errors.push(`[screen-links] ${bad.join(' ; ')}`);
+  else console.log('     大屏「查看全部」→ 机型页 OK');
+});
+
 await step('screen-location', async () => {
   await page.getByText('库位分布').waitFor({ timeout: WAIT });
   await page.getByText('A-01-01', { exact: true }).first().click({ timeout: 8000 });
@@ -1146,8 +1168,23 @@ if (READONLY) await step('location-delete', async () => {
 const LOC_CODE = `T${stamp.slice(-4)}`;
 if (!READONLY) await step('location-crud', async () => {
   const bad = [];
+  // 自己导航过去：以前这一步依赖"上一步恰好停在库位管理"，`UI_ONLY=location-crud` 单跑会
+  // 卡在找不到「新增库位」（和 `inbound-drafts` 那个 reload 是同一件事）
+  await page.goto(`${BASE}/locations`, { waitUntil: 'networkidle' });
+  await page.getByText('库位分布').first().waitFor({ timeout: WAIT });
   await page.getByRole('button', { name: '新增库位' }).click();
   await page.waitForTimeout(500);
+  // 「库位容量」那两个分段按钮以前谁都没点过（台账：`分段|无限制` / `分段|指定数量`）。
+  // 它决定"最多可放（台）"这一格出不出现，而限容是这一页最容易改错的地方（满位拦截、撤销归位都读它）。
+  const capField = page.locator('.ant-modal-container').getByText('最多可放（台）');
+  if (await capField.count()) bad.push('新增库位默认是「无限制」，却已经把"最多可放（台）"渲染出来了');
+  await page.locator('.ant-modal-container .ant-radio-button-wrapper', { hasText: '指定数量' }).first().click();
+  await page.waitForTimeout(400);
+  if (!(await capField.count())) bad.push('点「指定数量」之后没有出现"最多可放（台）"这一格');
+  await page.locator('.ant-modal-container .ant-radio-button-wrapper', { hasText: '无限制' }).first().click();
+  await page.waitForTimeout(400);
+  if (await capField.count()) bad.push('切回「无限制」之后"最多可放（台）"还在 —— 那会带着一个没人看见的容量提交');
+
   const inputs = page.locator('.ant-modal-container input');
   await inputs.nth(0).fill(LOC_CODE);
   await inputs.nth(1).fill('自检临时库位');

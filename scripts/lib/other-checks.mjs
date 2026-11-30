@@ -33,10 +33,14 @@ function norm(s) {
     .replace(/\\s\+/g, ' ')
     .replace(/\\[.*+?^${}()|[\]\\]/g, '')
     .replace(/\s+/g, '')
+    // 与 `lib/walk.mjs` 的 `normKey()` 同一口径：**"数字 + 量词"归一成 N**。
+    // 不归一的话 `getByRole('button', { name: /移动 1 台/ })` 对不上台账里的 `按钮|移动 N 台`，
+    // 于是"其实点过的按钮"被算成"谁都没碰过"（本轮实测就是这么漏的）。
+    .replace(/\d+(?=\s*[台张条个页份次])/g, 'N')
     .trim();
 }
 
-const REF_RE = /getByRole|getByText|getByPlaceholder|getByLabel|hasText|name:|title:/;
+const REF_RE = /getByRole|getByText|getByPlaceholder|getByLabel|hasText|name:|title:|aria-label=/;
 const LIT_RE = /'([^'\n]{2,})'|\/([^/\n]{2,})\/[gimsuy]*/g;
 
 /**

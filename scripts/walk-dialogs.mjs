@@ -55,6 +55,8 @@ export const DIALOGS = [
   // 恢复 / 升级那两块**不碰**，见下面的禁点名单）
   { page: '/settings', opener: '系统状态', tab: true, contains: '系统' },
   { page: '/settings', opener: '审计日志', tab: true, contains: '操作' },
+  // 备份那一页是系统设置的**默认标签**，走查停在别的标签上时它从没被切回来点过一次
+  { page: '/settings', opener: '数据备份', tab: true, contains: '自动备份' },
   // 库存大屏：点一个有货的库位格 → 库位明细弹窗
   { page: '/screen', openerCell: '库位 A-01-01', contains: '序列号' },
   // 单据中心顶栏的批量补打标签（纯图标按钮）。入口从顶栏搬过来之后，
