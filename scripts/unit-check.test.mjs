@@ -19,7 +19,7 @@ import { specLine } from '../src/shared/spec.ts';
 import { specKeyOf } from '../src/server/lib/sku.ts';
 import { handlerFromRemark, orderHandler } from '../src/shared/remark.ts';
 import { yuanToCents, hasPermission, LIMITS, PAGINATION, BIZ_TYPE_LABELS } from '../src/shared/constants.ts';
-import { SERIAL_EDIT_FIELDS, SERIAL_EDIT_LABELS, SERIAL_SPEC_FIELDS, serialEditFieldKind } from '../src/shared/serial-edit.ts';
+import { RESPEC_LEG_BIZ_TYPES, SERIAL_EDIT_FIELDS, SERIAL_EDIT_LABELS, SERIAL_SPEC_FIELDS, serialEditFieldKind } from '../src/shared/serial-edit.ts';
 import { heatColor, heatRange, HEAT_LEGEND } from '../web/src/utils.ts';
 
 // ---------------------------------------------------------------- 配置一行
@@ -895,4 +895,16 @@ test('改机器档案：可改字段清单与 specKey 口径必须是同一套',
   // 新流水类型必须两个方向都在（只有一腿就是凭空多/少一台，A 条对账立刻红）
   assert.equal(BIZ_TYPE_LABELS.RESPEC_IN, '换绑型号（转入）');
   assert.equal(BIZ_TYPE_LABELS.RESPEC_OUT, '换绑型号（转出）');
+});
+
+test('改机器档案：履历里"折哪几种流水腿"必须与流水类型清单同源', () => {
+  // 折叠口径有两个消费者（界面的时间线、走查那条"界面条数不得少于接口条数"的判据），
+  // 各抄一份的话，将来加第三种腿就会一边折、一边不折 —— 表现是走查报"界面少画了一条"，
+  // 而界面是对的（本仓库写过两次"两侧口径不一致"，这次是提前买保险）
+  const fromLabels = Object.keys(BIZ_TYPE_LABELS).filter((k) => k.startsWith('RESPEC_')).sort();
+  assert.deepEqual([...RESPEC_LEG_BIZ_TYPES].sort(), fromLabels,
+    'BIZ_TYPE_LABELS 里 RESPEC_ 开头的流水类型，必须与"折进修改档案那条"的清单完全一致');
+  for (const k of RESPEC_LEG_BIZ_TYPES) {
+    assert.ok(String(BIZ_TYPE_LABELS[k] ?? '').includes('换绑'), `${k} 要有中文名，否则履历会显示一串英文`);
+  }
 });

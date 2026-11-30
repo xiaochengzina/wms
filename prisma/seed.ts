@@ -3,6 +3,7 @@ import { prisma } from '../src/server/db.ts';
 import { hashPassword } from '../src/server/lib/auth.ts';
 import { specKeyOf } from '../src/server/lib/sku.ts';
 import { confirmInboundOrder, confirmOutboundOrder } from '../src/server/services/stock.ts';
+import { editSerial } from '../src/server/services/stock/respec.ts';
 
 const withDemo = process.argv.includes('--demo');
 
@@ -278,6 +279,44 @@ async function seedDemo(adminId: string, warehouseId: string) {
     });
     await confirmOutboundOrder(loan.id, { userId: adminId, username: 'admin' });
     console.log(`  ✓ 出库单 ${loan.orderNo}（借出 1 台，已逾期）`);
+  }
+
+  // ---------- 档案变更（"这台机器入库时录错了"）----------
+  /**
+   * 演示库里必须留几条**真做过**的档案变更，理由不是"让界面好看一点"：
+   *
+   * - `/stock/serial/:sn` 的 `edits` 字段、履历里「修改档案」那一条、以及"看得见改之前的值"
+   *   这件事，在没有数据时全都探不到 —— DTO 契约自检会把它们记成"无证据"就跳过，
+   *   于是那条判据等于没比（本仓库写过两次"形状不对的演示库让验证变成假绿"）。
+   * - 走查与界面自检需要一个"已经有变更史"的入口，否则每个自检都得自己造一遍再撤销。
+   *
+   * 这里走的是**真服务**（`editSerial`），不是手写三张表：两腿流水与余额的口径归服务层，
+   * 在 seed 里另拼一份就是第四处真相，而且拼错了演示库自己就对不上账。
+   * 换绑的目标档案**必须是已有的**（`products[1]`），否则演示库会长出一台 0 的型号，
+   * 看着像真数据却没人能解释它为什么存在。
+   */
+  const inStockForEdit = await prisma.serialItem.findMany({
+    where: { status: 'IN_STOCK' },
+    orderBy: { sn: 'asc' },
+  });
+  const toRespec = inStockForEdit.find((s) => s.productId === need(products, 3, '型号').id);
+  if (toRespec) {
+    const dst = need(products, 1, '型号');
+    const r = await editSerial(
+      toRespec.sn,
+      { name: dst.name, cpu: dst.cpu, gpu: dst.gpu, ram: dst.ram, disk: dst.disk, reason: '演示数据：这台实物是另一配置，入库时录错了型号' },
+      { userId: adminId, username: 'admin' },
+    );
+    console.log(`  ✓ 档案变更 ${r.batch}：${toRespec.sn} 从「${need(products, 3, '型号').name}」换绑到「${dst.name}」（履历看得见旧值）`);
+  }
+  const toReprice = inStockForEdit.find((s) => s.productId === need(products, 4, '型号').id);
+  if (toReprice) {
+    const r = await editSerial(
+      toReprice.sn,
+      { costCents: Math.max(0, toReprice.costCents - 20000), remark: '演示数据：按发票更正了入库成本', reason: '演示数据：入库成本录高了 200 元' },
+      { userId: adminId, username: 'admin' },
+    );
+    console.log(`  ✓ 档案变更 ${r.batch}：${toReprice.sn} 只改本机成本与备注（不动型号，所以不补流水腿）`);
   }
 
   console.log('  · 演示数据生成完毕');

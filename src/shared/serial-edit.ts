@@ -65,3 +65,14 @@ export const serialEditFieldKind = (k: SerialEditFieldKey): SerialEditFieldKind 
  * 拿 `Product.model` 列去填是这一版真犯过的错：命中不到任何已有档案，只会长出空型号名的重复档案。
  */
 export const SERIAL_SPEC_FIELDS = ['name', 'cpu', 'gpu', 'ram', 'disk'] as const;
+
+/**
+ * 换绑带出来的那两条流水的 `bizType`。**界面上它们折进「修改档案」那一条**，
+ * 不在履历时间线上各占一格（一次改动出现三遍，读的人不知道信哪条）。
+ *
+ * 为什么要点名成一份清单：这个"折叠口径"有两个消费者（`pages/machine/MachineTimeline.tsx`
+ * 与走查那条"界面条数不得少于接口条数"的流程判据），各抄一份的话，将来加第三种腿
+ * （比如换绑同时改仓库）就会一边折、一边不折 —— 表现是走查报"界面少画了一条"，
+ * 而界面是对的。这条由单元测试钉住"与 `BIZ_TYPE_LABELS` 里 RESPEC_ 开头的那几个一致"。
+ */
+export const RESPEC_LEG_BIZ_TYPES = ['RESPEC_IN', 'RESPEC_OUT'] as const;

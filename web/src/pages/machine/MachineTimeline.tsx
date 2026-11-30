@@ -14,6 +14,7 @@
 import { Button, Flex, Space, Timeline, Typography } from 'antd';
 import { fmtDateTime } from '../../api';
 import { BIZ_TYPE_LABELS, SERIAL_STATUS } from '@shared/constants';
+import { RESPEC_LEG_BIZ_TYPES } from '@shared/serial-edit';
 import type { MachineRecord } from '../../types';
 
 interface EventBase {
@@ -47,8 +48,9 @@ export type MachineEvent =
       serialStatus: string | null;
     });
 
-/** 换绑带出来的两条腿（折进「修改档案」那条事件里，不在时间线上重复占两格） */
-const RESPEC_LEGS = ['RESPEC_IN', 'RESPEC_OUT'];
+// 换绑带出来的两条腿：折进「修改档案」那条事件里，不在时间线上重复占两格。
+// 清单与走查判据共用 `shared/serial-edit.ts` 那一份（两边各抄一份就会一边折一边不折）
+const RESPEC_LEGS: string[] = [...RESPEC_LEG_BIZ_TYPES];
 
 export function buildEvents(r: MachineRecord | null | undefined): MachineEvent[] {
   if (!r) return [];

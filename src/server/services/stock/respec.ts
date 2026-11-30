@@ -22,6 +22,7 @@ import { writeTx, type Tx } from '../../db.ts';
 import { conflict, notFound } from '../../lib/http.ts';
 import { findOrCreateProduct, nextOrderNo, specKeyOf } from '../../lib/sku.ts';
 import { centsToYuan } from '../../../shared/constants.ts';
+import { specLine } from '../../../shared/spec.ts';
 import { SERIAL_EDIT_LABELS, SERIAL_SPEC_FIELDS, type SerialEditFieldKey } from '../../../shared/serial-edit.ts';
 import { TX_OPTIONS, bumpBalance, statusLabel, type OpCtx } from './shared.ts';
 
@@ -269,7 +270,9 @@ async function runEdit(
       );
     }
     if (serial.status === 'IN_STOCK' && serial.warehouseId) {
-      const legRemark = `${old.name} → ${newProduct.name}`;
+      // 备注要写的是**配置**，不是型号名：只改内存时新旧档案的型号名相同，
+      // 光写名字会打出「甲 → 甲」这种在「出入库记录」里等于没说的行
+      const legRemark = `${old.name}（${specLine(old)}） → ${newProduct.name}（${specLine(newProduct)}）`;
       await tx.stockLedger.createMany({
         data: [
           {

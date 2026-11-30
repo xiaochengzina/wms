@@ -11,6 +11,7 @@
  */
 import fs from 'node:fs';
 import { readNav } from './lib/nav.mjs';
+import { RESPEC_LEG_BIZ_TYPES, SERIAL_EDIT_LABELS } from '../src/shared/serial-edit.ts';
 import { pagesForRole } from './lib/walk.mjs';
 
 /**
@@ -126,7 +127,7 @@ export const FLOWS = [
       // 在时间线上出现三遍只会让人不知道信哪条），所以两侧都要"去掉两腿、加上变更批次"。
       // 少写这一层，任何一台改过配置的机器都会把这条报成"界面少画了几条"——
       // 而判据两侧口径不一致正是本仓库写过两次的那类坑（断言自己错，报的是产品）。
-      const legs = new Set(['RESPEC_IN', 'RESPEC_OUT']);
+      const legs = new Set(RESPEC_LEG_BIZ_TYPES);
       const n = (rec?.timeline ?? []).filter((l) => !legs.has(l.bizType)).length;
       const nEdit = new Set((rec?.edits ?? []).map((e) => e.batch)).size;
       if (items.length === 0) t.fail(`[WAREHOUSE] 单据中心里 ${row.sn} 的履历一条都没画`);
@@ -136,6 +137,155 @@ export const FLOWS = [
         t.fail(`履历界面画了 ${items.length} 条，接口按同一口径该有 ${n + nEdit} 条（流水 ${n} + 变更 ${nEdit}）`);
       }
       return `${row.sn}：${items.length} 条 / 接口同口径 ${n + nEdit} 条（流水 ${n} + 档案变更 ${nEdit}）`;
+    },
+  },
+  {
+    page: '/machine',
+    role: 'WAREHOUSE',
+    label: '仓管改一台机器的配置：抽屉当场给出改前改后 → 保存 → 履历看得见旧值 → 退回，账还是平的',
+    async run(t) {
+      // 这一条补三层覆盖面，缺一层都是漏：
+      // ① 入口要 `stock:adjust`，而 `ui-check` 全程以 admin 操作 —— 仓管**能不能看见**这颗按钮，
+      //    以前只有权限矩阵那张表说过，没人从界面点过；
+      // ② 抽屉里那一批控件（型号名 / 四项配置 / 成本 / 备注 / 原因 + 保存与取消）不点一遍，
+      //    就会作为"新冒出来没人碰过"卡在台账上（那是工装欠的账，不是产品的）；
+      // ③ 换绑的账要当场核对：改完对账平、退回之后还平 —— 少核对一次就是"界面说改好了，账其实歪了"。
+      const row = await pickInStock(t);
+      const before = await t.api(`/stock/serial/${row.sn}`);
+      if (!(before?.product?.name ?? '').trim()) {
+        throw new Error(`${row.sn} 的型号名是空的：换绑会被后端按"组合键第一槽"拒掉，这条流程等于没测`);
+      }
+      // 目标必须是**已有**的另一份档案：新建一份会在库里留一条 0 台的型号，
+      // 而"换绑命中不到已有档案、一路新建重复档案"正是第①笔在真机上犯过的错 ——
+      // 这条流程盯的就是"命中得到"，所以断言落在目标那一行的身份（sku/名字）上，不是"值变了"
+      const SPEC_FIELDS = ['name', 'cpu', 'gpu', 'ram', 'disk'];
+      const others = ((await t.api('/stock/serials?status=IN_STOCK&pageSize=60'))?.items ?? [])
+        .filter((s) => s.productId !== row.productId && (s.product?.name ?? '').trim());
+      // 必须挑到一个**真的会变**的目标：两份档案只差在没提交的那几列上，等于换绑了个寂寞
+      // （第一次跑就撞上这个：MacBook Air 16G/512G → 惠普 16G/512G，内存与硬盘一模一样，
+      //  于是"履历里看得见改之前的内存"那条判据报的是判据自己的错）
+      const differs = (p) => SPEC_FIELDS.filter((k) => String(p?.[k] ?? '') !== String(before.product?.[k] ?? ''));
+      const dstRow = others.find((s) => differs(s.product).length > 0);
+      const dst = dstRow?.product;
+      const changed = dst ? differs(dst) : [];
+      if (!dst) throw new Error('临时实例里找不到第二份"配置确实不同"的在库档案，"换绑到既有型号"这条分支等于没测');
+
+      await t.goto('/machine');
+      await t.fill('/machine', '扫码枪扫一下', row.sn);
+      await t.tap('/machine', '查履历');
+      await t.page.getByText(`机器档案 · ${row.sn}`).waitFor({ timeout: 20_000 });
+      await t.tap('/machine', '修改这台机器');
+      const drawer = t.page.locator('.ant-drawer-open');
+      await drawer.waitFor({ timeout: 20_000 });
+
+      const dtext = (await drawer.innerText()).replace(/\s+/g, ' ');
+      // 这句说明是这一屏最要紧的文案：最怕的误解是"我把整个型号都改了"
+      if (!dtext.includes('这里改的是这一台')) t.fail('抽屉没说明"改的是这一台、不是整个型号"');
+      if (!dtext.includes('基础资料')) t.fail('抽屉没写明品牌/机型这类字段去哪儿改（后端对它们是**拒收**的，界面不说就是让人白试）');
+      // 预填：仓管扫码进来是要改一个值，不是重新录一遍档案；空表单会被读成"这台机器没配置"
+      for (const [label, want] of [['内存', before.product?.ram ?? ''], ['型号名', before.product?.name ?? '']]) {
+        const got = await drawer.locator('.ant-form-item').filter({ hasText: label }).locator('input').first().inputValue();
+        if (got !== want) t.fail(`抽屉里「${label}」预填成「${got}」，接口给的是「${want}」`);
+      }
+      if ((await drawer.locator('.ant-form-item').filter({ hasText: '序列号' }).locator('input').count()) > 0) {
+        t.fail('序列号成了可编辑字段 —— 它是实物身份，全局唯一，改了等于换成另一台机器');
+      }
+
+      for (const k of SPEC_FIELDS) await t.fillField('/machine', SERIAL_EDIT_LABELS[k], dst[k] ?? '');
+      // 成本与备注一起改：这两格是本功能新加的控件，不点就正好卡在"没人碰过"那笔账上，
+      // 而它们是**真写进本机档案**的（成本不进组合键，所以不该带出流水腿）
+      await t.fillField('/machine', '入库成本', '6543.21');
+      await t.fillField('/machine', '备注', '走查改过的备注');
+      await t.fillField('/machine', '改动原因', '走查：把录错的配置改回来');
+      const preview = (await drawer.innerText()).replace(/\s+/g, ' ');
+      if (!preview.includes('换绑后的配置')) {
+        t.fail(`填完之后抽屉没给出换绑后的整行配置（改动预览没了，等于点下去之前不知道会改成什么）：${preview.slice(0, 110)}`);
+      }
+      await t.tap('/machine', '保存');
+      // 注意 `until` 返回的是"成立与否"，不是那句提示 —— 提示要另外读一次
+      const saved = await until(async () => (await t.toastText()).includes('已修改'), { timeout: 15_000 });
+      const toast1 = await t.toastText();
+      if (!saved) t.fail(`保存之后没有"已修改"提示（当前提示：${toast1.slice(0, 90) || '一条都没有'}）`);
+      else if (!toast1.includes('已挂到型号')) {
+        t.fail(`换绑的目标 ${dst.name} 是已有档案，提示却没说"已挂到型号"（说了"新建"就是在长重复档案）：${toast1.slice(0, 150)}`);
+      }
+      await t.waitForOverlayGone();
+
+      const mid = await t.api(`/stock/serial/${row.sn}`);
+      if (mid?.product?.name !== dst.name) t.fail(`保存后接口读回来的型号是 ${mid?.product?.name}，应为 ${dst.name}`);
+      if (mid?.costCents !== 654321) {
+        t.fail(`抽屉里填 6543.21 元，接口记成 ${mid?.costCents} 分（元与分之间又差一次换算）`);
+      }
+      if (mid?.remark !== '走查改过的备注') t.fail(`备注没落库，读回来是「${mid?.remark}」`);
+      if (mid?.location?.code !== before.location?.code) {
+        t.fail(`改配置把库位也动了（${before.location?.code ?? '未归位'} → ${mid?.location?.code ?? '未归位'}）—— 这个入口只管属性，位置归移位`);
+      }
+      if (mid?.status !== before.status) t.fail(`改配置把状态也改了（${before.status} → ${mid.status}）`);
+      const v1 = await t.api('/stock/verify');
+      if (!v1?.ok) t.fail(`换绑之后账实对不上：${JSON.stringify(v1?.issues ?? []).slice(0, 170)}`);
+
+      const batch = (mid?.edits ?? []).slice(-1)[0]?.batch;
+      if (!batch) throw new Error('接口没带出这次的变更批次，履历里那条「修改档案」无从对照');
+      await until(async () => (await t.page.locator('.ant-timeline-item').filter({ hasText: batch }).count()) > 0, { timeout: 15_000 });
+      const line = ((await t.page.locator('.ant-timeline-item').filter({ hasText: batch }).first().innerText().catch(() => ''))).replace(/\s+/g, ' ');
+      if (!line.includes('修改档案')) t.fail(`履历里那一条没被叫成「修改档案」：${line.slice(0, 100)}`);
+      // 用户提这个需求的原话是"我也要在履历中能查到之前的配置" ——
+      // 断言取**真的变了的那一项**的旧值，不是碰巧挑内存（内存没变时旧值压根不该出现）
+      const probe = changed[0];
+      const oldValue = String(before.product?.[probe] ?? '');
+      if (!oldValue || !line.includes(oldValue)) {
+        t.fail(`履历里看不到改之前的${SERIAL_EDIT_LABELS[probe]}「${oldValue}」：${line.slice(0, 130)}`);
+      }
+      if (line.includes('换绑型号')) {
+        t.fail('换绑的两腿流水在履历里各画了一条（一次改动出现三遍，读的人不知道信哪条）');
+      }
+
+      await t.tap('/machine', '退回这次之前');
+      const ask = await t.confirm();
+      await ask.waitFor({ timeout: 20_000 });
+      const askText = (await ask.innerText()).replace(/\s+/g, ' ');
+      if (!askText.includes('拒绝而不是直接覆盖')) {
+        t.fail(`「退回这次之前」的确认框没说清"之后又有人改过会拒绝"（这是防悄悄盖掉别人的修改）：${askText.slice(0, 110)}`);
+      }
+      await ask.getByRole('button', { name: /确\s*认\s*退\s*回/ }).click({ timeout: 20_000 });
+      const undone = await until(async () => (await t.toastText()).includes('已退回'), { timeout: 15_000 });
+      if (!undone) t.fail(`点「确认退回」之后没有"已退回"提示（当前提示：${(await t.toastText()).slice(0, 90) || '一条都没有'}）`);
+      await until(async () => {
+        const now = await t.api(`/stock/serial/${row.sn}`);
+        return now?.product?.name === before.product.name;
+      }, { timeout: 15_000 });
+      const back = await t.api(`/stock/serial/${row.sn}`);
+      if (back?.product?.name !== before.product.name) {
+        t.fail(`退回之后型号还是 ${back?.product?.name}，应回到 ${before.product.name}`);
+      }
+      if (back?.location?.code !== before.location?.code) t.fail('退回之后库位变了');
+      if (back?.costCents !== before.costCents || back?.remark !== before.remark) {
+        t.fail(`退回之后成本或备注没还原（成本 ${back?.costCents} / 原 ${before.costCents}；备注「${back?.remark}」/ 原「${before.remark}」）`);
+      }
+      const v2 = await t.api('/stock/verify');
+      if (!v2?.ok) t.fail(`退回之后账实对不上：${JSON.stringify(v2?.issues ?? []).slice(0, 170)}`);
+      const undoBatch = (back?.edits ?? []).slice(-1)[0]?.batch;
+      const undoLine = ((await t.page.locator('.ant-timeline-item').filter({ hasText: undoBatch }).first().innerText().catch(() => ''))).replace(/\s+/g, ' ');
+      if (!undoLine.includes('退回这次修改')) {
+        t.fail(`退回那一批在履历里没被叫成「退回这次修改」（它本身也是一次改动，不该伪装成原始记录）：${undoLine.slice(0, 100)}`);
+      }
+      // 「刷新」：改完之后必须还能把这页重新拉起来（履历里那两条变更不许消失）
+      await t.tap('/machine', '刷新');
+      await until(async () => (await t.page.locator('.ant-timeline-item').filter({ hasText: batch }).count()) > 0, { timeout: 12_000 });
+      if ((await t.page.locator('.ant-timeline-item').filter({ hasText: batch }).count()) === 0) {
+        t.fail(`点「刷新」之后批次 ${batch} 那条变更从履历里消失了`);
+      }
+      // 「打印这张标签」：打印引擎由 `window.print` 替身记账，光看提示证明不了打的是这台机器
+      const pBefore = await t.page.evaluate(() => (window.__prints ?? []).length);
+      await t.tap('/machine', '打印这张标签');
+      await t.page.waitForTimeout(1_600);
+      const snaps = await t.page.evaluate(() => window.__prints ?? []);
+      if (snaps.length <= pBefore) {
+        t.fail(`点「打印这张标签」一次打印都没驱动（提示却可能写着"正在打印"）`);
+      } else if (!String(snaps[snaps.length - 1]).includes(row.sn)) {
+        t.fail(`打印出来的标签里没有这台机器的序列号 ${row.sn}：${String(snaps[snaps.length - 1]).slice(0, 80)}`);
+      }
+      return `${row.sn}：${before.product.name} → ${dst.name}（含成本与备注）→ 退回，两腿流水折进一条变更，全程对账平；顺手真点了刷新与打印`;
     },
   },
   {

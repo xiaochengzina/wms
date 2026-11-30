@@ -200,15 +200,16 @@ export const POPUP_COVER = [
     src: 'web/src/pages/machine/EditMachineDrawer.tsx',
     n: 1,
     what: ['「修改这台机器」抽屉（换绑型号 + 本机成本/备注 + 改动原因）'],
-    // 抽屉的入口在"查到某台机器之后"才出现，弹窗枚举那一段没有 SN 可查，
-    // 所以由 ui-check 的 machine-edit 从头到尾真走一遍（填 → 保存 → 履历 → 退回）
-    by: ['UI:machine-edit'],
+    // 抽屉的入口在"查到某台机器之后"才出现，弹窗枚举那一段没有 SN 可查（它不知道要查哪一台），
+    // 所以由 ui-check 的 machine-edit（admin）与走查那条仓管真动作流程各从头到尾走一遍：
+    // 填 → 预览 → 保存 → 履历看得见旧值 → 退回。两档都要，是因为入口的可见性跟着权限走。
+    by: ['UI:machine-edit', 'FLOW:改一台机器的配置'],
   },
   {
     src: 'web/src/pages/Machine.tsx',
     n: 1,
     what: ['「退回这次之前」的确认框（说清之后又被人改过会拒绝，而不是悄悄盖掉）'],
-    by: ['UI:machine-edit'],
+    by: ['UI:machine-edit', 'FLOW:改一台机器的配置'],
   },
 
   // ---------------------------------------------------------------- 历史 / 客户 / 账号

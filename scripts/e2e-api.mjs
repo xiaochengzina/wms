@@ -2746,6 +2746,229 @@ async function main() {
     await pxr.$disconnect();
   }
 
+  // ---------------------------------------------------------------- 修改单台机器的档案（换绑 / 变更表 / 退回）
+  /**
+   * 这一节的判据是第①笔的真机教训直接决定的。换绑的正确性由三处**一起**成立：
+   * SN 的归属、配对的两腿流水、两侧余额。少任何一处界面都不报错，
+   * 只会让对账在几周后冒出一条 `SERIAL_MISMATCH`。
+   *
+   * 而第一版把 specKey 的第一槽当成了 `Product.model` 那一列（两条历史路径喂给它的其实
+   * 都是**型号名**），于是"换绑"永远命中不到已有档案、一路新建空型号名的重复档案 ——
+   * 沙箱那批断言当时全绿，因为"值变了 + 账平了"在错误的实现下也成立。
+   * 所以这里的靶子必须是**目标那一行的身份**：`target.sku` 是不是那个已有型号、
+   * `created` 是不是假、同配置在库里是不是只有一条档案。
+   */
+  {
+    const { PrismaClient: PCEdit } = await import('@prisma/client');
+    const pxe = new PCEdit();
+    const whE = ((await call('/warehouses')).data ?? [])[0];
+    const locE = ((await call(`/warehouses/${whE?.id}/locations`)).data ?? [])[0];
+    const custE = ((await call('/partners')).data?.items ?? []).find((p) => p.type === 'CUSTOMER');
+    const tag = `E${Date.now().toString(36).toUpperCase()}`;
+    const mkProd = (which, ram, disk) => call('/products', 'POST', {
+      name: `E2E 改档案${which} ${tag}`, brand: 'E2E', cpu: 'i7-1365U', gpu: '核显',
+      ram, disk, costCents: 500000, priceCents: 600000, minStock: 0,
+    });
+    const pA = await mkProd('甲', '32G', '1T SSD');
+    const pB = await mkProd('乙', '16G', '512G SSD');
+    const idA = pA.data?.id;
+    const idB = pB.data?.id;
+    check(
+      '改档案回归：建出两个配置不同的型号',
+      pA.status === 200 && pB.status === 200 && !!idA && !!idB,
+      JSON.stringify([pA.status, pB.status]),
+    );
+
+    const sn1 = `ED1${tag}`;
+    const sn2 = `ED2${tag}`;
+    const sn3 = `ED3${tag}`;
+    const ordE = await call('/inbound', 'POST', {
+      type: 'PURCHASE', warehouseId: whE?.id, locationId: locE?.id,
+      lines: [{ productId: idA, qty: 3, unitCostCents: 500000, snList: [sn1, sn2, sn3] }],
+    });
+    await call(`/inbound/${ordE.data?.id}/confirm`, 'POST');
+    check('改档案回归：三台已入库挂在甲型号下', (await pxe.serialItem.count({ where: { productId: idA, status: 'IN_STOCK' } })) === 3, String(ordE.data?.message ?? ordE.status));
+    // 第三台卖掉：它要用来验"不在库的机器改配置**不补流水腿**"这条分岔
+    const outE = await call('/outbound', 'POST', {
+      type: 'SALE', warehouseId: whE?.id, partnerId: custE?.id,
+      confirm: true,
+      lines: [{ productId: idA, qty: 1, unitPriceCents: 600000, snList: [sn3] }],
+    });
+    check('改档案回归：其中一台已销售出库（不在库，用来验"不补腿"那条分岔）', outE.status === 200 && outE.data?.status === 'CONFIRMED', JSON.stringify(outE.data?.message ?? outE.status));
+
+    const bal = async (productId) => (await pxe.stockBalance.findFirst({ where: { productId, warehouseId: whE?.id } }))?.qty ?? 0;
+    const legsOf = async (batch) => pxe.stockLedger.findMany({ where: { bizNo: batch }, orderBy: { id: 'asc' } });
+
+    // ---------- ① 换绑到**已有**的型号：这一条就是第①笔那个 bug 的靶子 ----------
+    const e1 = await call(`/stock/serial/${sn1.toLowerCase()}/edit`, 'POST', {
+      name: pB.data?.name, cpu: pB.data?.cpu, gpu: pB.data?.gpu, ram: pB.data?.ram, disk: pB.data?.disk,
+      reason: '回归：入库时录错了内存与硬盘',
+    });
+    const b1 = e1.data?.batch;
+    check('小写 SN 也能改（SN 不区分大小写）', e1.status === 200 && !!b1, JSON.stringify(e1.data?.message ?? e1.status));
+    check('批次号是 BG 开头（变更也要有可追溯的单号形状）', /^BG/.test(String(b1 ?? '')), String(b1));
+    check(
+      `换绑到已有配置时 target 指的就是那个型号（${pB.data?.sku}）而不是新建一份`,
+      e1.data?.target?.sku === pB.data?.sku && e1.data?.target?.created === false,
+      JSON.stringify(e1.data?.target),
+    );
+    const serial1 = await pxe.serialItem.findUnique({ where: { sn: sn1 } });
+    check('这台机器的归属真的换到了乙型号', serial1?.productId === idB, String(serial1?.productId));
+    check(
+      '换绑**没有动库位与状态**（这个入口只管属性，位置归移位、状态归单据）',
+      serial1?.locationId === locE?.id && serial1?.status === 'IN_STOCK',
+      JSON.stringify({ loc: serial1?.locationId, st: serial1?.status }),
+    );
+    const legs1 = await legsOf(b1);
+    check('在库机器换绑补了一出一进两条流水', legs1.length === 2 && legs1.some((l) => l.bizType === 'RESPEC_OUT' && l.qty === -1) && legs1.some((l) => l.bizType === 'RESPEC_IN' && l.qty === 1), JSON.stringify(legs1.map((l) => `${l.bizType}/${l.qty}`)));
+    check(
+      '两腿记同一个业务时间（与调拨两腿同形：分开的话流水重放会跨天串）',
+      legs1.length === 2 && String(legs1[0]?.occurredAt) === String(legs1[1]?.occurredAt),
+      JSON.stringify(legs1.map((l) => l.occurredAt)),
+    );
+    check('两腿的 productId 分别是旧型号与新型号', legs1.length === 2 && new Set(legs1.map((l) => l.productId)).size === 2 && legs1.every((l) => l.serialId === serial1?.id), JSON.stringify(legs1.map((l) => l.productId)));
+    check('两侧余额跟着各减各加（余额是缓存，但必须与流水同事务更新）', (await bal(idA)) === 1 && (await bal(idB)) === 1, `甲=${await bal(idA)} 乙=${await bal(idB)}`);
+    const dupKey = await pxe.product.count({ where: { specKey: pB.data?.specKey } });
+    check('同配置在库里仍然只有一条档案（裂号的形状在这里最该被看见）', dupKey === 1, String(dupKey));
+    const v1 = await call('/stock/verify');
+    const v1Issues = (v1.data?.issues ?? []).filter((i) => [pA.data?.sku, pB.data?.sku].includes(i.sku));
+    check('换绑之后对账干净', v1Issues.length === 0, JSON.stringify(v1Issues.slice(0, 2)));
+
+    // ---------- ② 履历要答得出"以前是什么" ----------
+    const rec1 = await call(`/stock/serial/${sn1}`);
+    const ed1 = (rec1.data?.edits ?? []).find((x) => x.batch === b1);
+    // 提交带了五项，但 cpu/gpu 本来就是那个值 —— 没变的不该进变更表
+    check('履历带出这一批档案变更（按批次折叠成一条，只有真变了的三项）', !!ed1 && (ed1.items ?? []).length === 3 && (ed1.items ?? []).map((i) => i.field).sort().join(',') === 'disk,name,ram', JSON.stringify(ed1?.items?.map((i) => i.label)));
+    const ramItem = (ed1?.items ?? []).find((i) => i.field === 'ram');
+    check('变更里看得见**改之前**的值', ramItem?.from === '32G' && ramItem?.to === '16G', JSON.stringify(ramItem));
+    check('变更记下当时这台机器的状态（它决定那批有没有配流水腿）', ed1?.serialStatus === 'IN_STOCK', String(ed1?.serialStatus));
+    check('变更带操作人与原因', !!ed1?.operator && String(ed1?.reason ?? '').includes('录错'), JSON.stringify({ o: ed1?.operator, r: ed1?.reason }));
+
+    // ---------- ③ 新建档案那一分支：型号名必须非空、组合键必须是真键 ----------
+    const e3 = await call(`/stock/serial/${sn2}/edit`, 'POST', { ram: '99G', reason: '回归：一个系统里还没有的配置' });
+    check(
+      '目标配置不存在时新建的档案带着型号名（不是空名）',
+      e3.status === 200 && e3.data?.target?.created === true && String(e3.data?.target?.name ?? '').includes('改档案甲'),
+      JSON.stringify(e3.data?.target ?? e3.data?.message),
+    );
+    const newProd = await pxe.product.findUnique({ where: { sku: e3.data?.target?.sku } });
+    check('新建的档案用真组合键（不是 LEGACY 前缀，否则下次还是命中不到）', !!newProd && !String(newProd.specKey).startsWith('LEGACY:') && !!newProd.specKey, JSON.stringify({ k: newProd?.specKey, n: newProd?.name }));
+    const legs3 = await legsOf(e3.data?.batch);
+    check(
+      '只改内存时流水腿的备注也说得出改前改后的配置（型号名相同，光写名字等于没写）',
+      legs3.length === 2 && String(legs3[0]?.remark ?? '').includes('32G') && String(legs3[0]?.remark ?? '').includes('99G'),
+      JSON.stringify(legs3.map((l) => l.remark)),
+    );
+    check('新型号在库里只有一条（同配置不裂号）', (await pxe.product.count({ where: { specKey: newProd?.specKey } })) === 1);
+    check('新型号的台数与余额对得上（1 台）', (await bal(newProd?.id)) === 1, String(await bal(newProd?.id)));
+    const e4 = await call(`/stock/serial/${sn2}/edit`, 'POST', { name: '   ', ram: '8G', reason: '回归：型号名留空' });
+    check('型号名留空被拒（它是组合键第一槽，空名会互相撞键）', expectFail(e4, '型号名'), JSON.stringify(e4.data?.message ?? e4.status));
+
+    // ---------- ④ 明确拒收的字段与"什么都没改" ----------
+    for (const k of ['model', 'brand', 'screen', 'color']) {
+      const bad = await call(`/stock/serial/${sn1}/edit`, 'POST', { [k]: '不该收的字段', reason: '回归：越界字段' });
+      check(`传 ${k} 被拒（schema 是 .strict()，静默丢掉就是"界面以为改好了"）`, expectFail(bad), JSON.stringify(bad.data?.message ?? bad.status));
+    }
+    const noChange = await call(`/stock/serial/${sn1}/edit`, 'POST', { ram: '16G', reason: '回归：改成一样的值' });
+    check('一项都没变时不写批次也不写流水（履历里不该有"什么都没改的修改"）', noChange.status === 200 && noChange.data?.batch === null && (noChange.data?.changes ?? []).length === 0, JSON.stringify(noChange.data));
+    const sameKey = await call(`/stock/serial/${sn1}/edit`, 'POST', { ram: '16g', reason: '回归：只差大小写' });
+    check('大小写与空白不算新配置，明确报错而不是静默成功', expectFail(sameKey, '同一个型号'), JSON.stringify(sameKey.data?.message ?? sameKey.status));
+
+    // ---------- ⑤ 不在库的机器：只改档案，不补腿 ----------
+    const e5 = await call(`/stock/serial/${sn3}/edit`, 'POST', { ram: '64G', reason: '回归：已售出的机器改配置' });
+    check('已售出的机器也能改配置（售后要能纠正档案）', e5.status === 200 && !!e5.data?.batch, JSON.stringify(e5.data?.message ?? e5.status));
+    const legsSold = await legsOf(e5.data?.batch);
+    check('不在库的机器**不补流水腿**（它对该型号净贡献本来就是 0，硬补会把 A 条对账弄反）', legsSold.length === 0, JSON.stringify(legsSold.map((l) => `${l.bizType}/${l.qty}`)));
+    const soldRow = await pxe.serialItem.findUnique({ where: { sn: sn3 } });
+    check('但它挂的型号确实变了', soldRow?.productId !== idA, String(soldRow?.productId));
+    const v2 = await call('/stock/verify');
+    check('不在库机器改配置之后对账仍然干净', (v2.data?.issues ?? []).filter((i) => [pA.data?.sku, pB.data?.sku].includes(i.sku)).length === 0, JSON.stringify((v2.data?.issues ?? []).slice(0, 2)));
+
+    // ---------- ⑥ 退回：守卫比动作重要 ----------
+    const u404 = await call(`/stock/serial/${sn1}/edit/BGNOPE/undo`, 'POST');
+    check('退回一个不存在的批次是 404', u404.status === 404, JSON.stringify(u404.data?.message ?? u404.status));
+    const e6 = await call(`/stock/serial/${sn1}/edit`, 'POST', { ram: '64G', reason: '回归：第二个人又改了一次' });
+    check('同一个人连着改两次各记一批', e6.status === 200 && e6.data?.batch && e6.data?.batch !== b1, JSON.stringify(e6.data?.batch));
+    const uDrift = await call(`/stock/serial/${sn1}/edit/${b1}/undo`, 'POST');
+    check(
+      '这批之后又有人改过 → 退回被拒，并说清现在是什么值（直接写回旧值等于悄悄盖掉后一个人的修改）',
+      uDrift.status === 409 && String(uDrift.data?.message ?? '').includes('64G'),
+      JSON.stringify(uDrift.data?.message ?? uDrift.status),
+    );
+    const uLatest = await call(`/stock/serial/${sn1}/edit/${e6.data?.batch}/undo`, 'POST');
+    check('退回最近那一批能成，且 undone 就是被退的那批', uLatest.status === 200 && uLatest.data?.undone === e6.data?.batch, JSON.stringify(uLatest.data?.message ?? uLatest.status));
+    const afterUndo = await pxe.serialItem.findUnique({ where: { sn: sn1 } });
+    check('退回之后归属是最近那批改之前的值（64G 那批的旧值 = 16G 的乙型号）', afterUndo?.productId === idB, String(afterUndo?.productId));
+    const recUndo = await call(`/stock/serial/${sn1}`);
+    const undoEdits = (recUndo.data?.edits ?? []).filter((x) => String(x.reason ?? '').startsWith('撤销'));
+    check('退回本身也另记一批（不是抹掉历史），且这一批的方向是"退回去"', undoEdits.length === 1 && undoEdits[0]?.items?.some((i) => i.from === '64G' && i.to === '16G'), JSON.stringify(undoEdits.map((x) => x.batch)));
+    const v3 = await call('/stock/verify');
+    check('退回之后对账仍然干净', (v3.data?.issues ?? []).filter((i) => [pA.data?.sku, pB.data?.sku].includes(i.sku)).length === 0, JSON.stringify((v3.data?.issues ?? []).slice(0, 2)));
+
+    // ---------- ⑦ 两类该拒的机器身份 ----------
+    const snVoid = `EDV${tag}`;
+    const ordV = await call('/inbound', 'POST', {
+      type: 'PURCHASE', warehouseId: whE?.id, locationId: locE?.id,
+      lines: [{ productId: idA, qty: 1, unitCostCents: 500000, snList: [snVoid] }],
+    });
+    await call(`/inbound/${ordV.data?.id}/confirm`, 'POST');
+    await call(`/inbound/${ordV.data?.id}/cancel`, 'POST');
+    const eVoid = await call(`/stock/serial/${snVoid}/edit`, 'POST', { ram: '8G', reason: '回归：作废档案' });
+    check('VOIDED 的机器改配置被拒（要恢复只能重新入库）', expectFail(eVoid, '作废'), JSON.stringify(eVoid.data?.message ?? eVoid.status));
+
+    const prodL = await pxe.product.create({
+      data: { name: `E2E 老键 ${tag}`, sku: `LNLEG${tag}`, cpu: 'i7-1365U', gpu: '核显', ram: '32G', disk: '1T SSD', specKey: `LEGACY:${tag}`, costCents: 500000, priceCents: 600000 },
+    });
+    const snLegacy = `EDL${tag}`;
+    const ordL = await call('/inbound', 'POST', {
+      type: 'PURCHASE', warehouseId: whE?.id, locationId: locE?.id,
+      lines: [{ productId: prodL.id, qty: 1, unitCostCents: 500000, snList: [snLegacy] }],
+    });
+    await call(`/inbound/${ordL.data?.id}/confirm`, 'POST');
+    const eLegacy = await call(`/stock/serial/${snLegacy}/edit`, 'POST', { ram: '16G', reason: '回归：LEGACY 键' });
+    check('回填前的 LEGACY 键被拒并指路 db:backfill-spec（硬换绑等于给同一配置再建一条）', expectFail(eLegacy, 'backfill'), JSON.stringify(eLegacy.data?.message ?? eLegacy.status));
+
+    // ---------- ⑧ 权限：这是"改账"的动作，不是"开单" ----------
+    const vue = await call('/users', 'POST', { username: `e2eview${tag}`, password: 'View#12345', displayName: 'E2E 只读', role: 'VIEWER' });
+    // 先确认这个身份真的存在：否则下面两条 403 测的是"一个不存在的用户被拒绝"，永远绿
+    check('权限这一族的前提交代：只读账号建出来了', vue.status === 200 && !!vue.data?.id, JSON.stringify(vue.data?.message ?? vue.status));
+    const loginVue = await fetch(`${BASE}/auth/login`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: `e2eview${tag}`, password: 'View#12345' }),
+    });
+    const vueCookie = (loginVue.headers.getSetCookie() ?? []).map((c) => c.split(';')[0]).join('; ');
+    const asVue = async (p, method = 'GET', body) => {
+      const r = await fetch(BASE + p, {
+        method, headers: { 'Content-Type': 'application/json', Cookie: vueCookie },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      return { status: r.status, data: await r.json().catch(() => null) };
+    };
+    const vueEdit = await asVue(`/stock/serial/${sn1}/edit`, 'POST', { ram: '8G', reason: '回归：只读用户' });
+    check('只读用户改档案被拒 403 且说得出要 stock:adjust', vueEdit.status === 403 && String(vueEdit.data?.message ?? '').includes('stock:adjust'), JSON.stringify(vueEdit.data?.message ?? vueEdit.status));
+    const vueUndo = await asVue(`/stock/serial/${sn1}/edit/${b1}/undo`, 'POST');
+    check('只读用户连"退回"也做不了（同一个权限档）', vueUndo.status === 403, JSON.stringify(vueUndo.data?.message ?? vueUndo.status));
+
+    // ---------- 清理：这一节造的单据、机器、变更、流水、型号全部收掉 ----------
+    const editSns = [sn1, sn2, sn3, snVoid, snLegacy];
+    const myBatches = (await pxe.serialEdit.findMany({ where: { sn: { in: editSns } }, select: { batch: true } })).map((x) => x.batch);
+    await pxe.stockLedger.deleteMany({ where: { bizNo: { in: myBatches } } });
+    await pxe.serialEdit.deleteMany({ where: { sn: { in: editSns } } });
+    const ids = [idA, idB, prodL?.id, newProd?.id].filter(Boolean);
+    await pxe.inboundSerial.deleteMany({ where: { line: { orderId: { in: [ordE.data?.id, ordV.data?.id, ordL.data?.id].filter(Boolean) } } } });
+    await pxe.outboundSerial.deleteMany({ where: { line: { orderId: outE.data?.id } } });
+    await pxe.outboundLine.deleteMany({ where: { orderId: outE.data?.id } });
+    await pxe.outboundOrder.deleteMany({ where: { id: outE.data?.id } });
+    await pxe.inboundLine.deleteMany({ where: { orderId: { in: [ordE.data?.id, ordV.data?.id, ordL.data?.id].filter(Boolean) } } });
+    await pxe.inboundOrder.deleteMany({ where: { id: { in: [ordE.data?.id, ordV.data?.id, ordL.data?.id].filter(Boolean) } } });
+    await pxe.serialItem.deleteMany({ where: { sn: { in: editSns } } });
+    await pxe.stockBalance.deleteMany({ where: { productId: { in: ids } } });
+    await pxe.stockLedger.deleteMany({ where: { productId: { in: ids } } });
+    await pxe.product.deleteMany({ where: { id: { in: ids } } });
+    await pxe.user.deleteMany({ where: { username: `e2eview${tag}` } });
+    await pxe.$disconnect();
+  }
+
   console.log(`\n通过 ${pass} 项，失败 ${fail} 项`);
   // 把运行期的断言条数落到一个文件里，让 `test:docs` 拿去比对文档正文——
   // "接口回归 332 项"这种话写在 README / AGENTS / 自检脚本注释里，改一条断言就漂一次

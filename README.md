@@ -734,7 +734,8 @@ prisma CLI 等约 200MB —— 要么已经打进 `dist`，要么只在开发期
 
 1. 改 `package.json` 的 `version`，并把 `CHANGELOG.md` 里属于这一轮的段落归到新版本号下
 2. `npm run verify`（= `check` + `test:browser:full` + `test:upgrade`，全绿才往下走；
-   走查在发版这一跑是**全档**，比日常 `test:browser` 里的快档多四条逐页 / 逐格流程）
+   走查在发版这一跑是**全档**，比日常 `test:browser` 里的快档多跑那几条"逐页 / 逐格"横切流程；
+   具体几条不写在这里（`node scripts/browser-suite.mjs --full --list` 现读，抄一份就一定漂））
 3. `npm run release`（一次出五个文件：两个整包 `wms-<版本>-green.zip` / `wms-<版本>-linux.tar.gz`，
    两个薄升级包 `wms-<版本>-upgrade-win.tar` / `wms-<版本>-upgrade-linux.tar`，
    以及 Windows 安装程序 `wms-<版本>-setup.exe`）
@@ -752,8 +753,8 @@ prisma CLI 等约 200MB —— 要么已经打进 `dist`，要么只在开发期
 
 ```bash
 npm run check
-# = 类型检查 + 单元测试64项 + Excel解析41项 + 完整性模糊测试（8 条不变量）
-#   + 接口回归425项 + DTO契约17个interface + queryKey约定6项
+# = 类型检查 + 单元测试65项 + Excel解析41项 + 完整性模糊测试（8 条不变量）
+#   + 接口回归471项 + DTO契约17个interface + queryKey约定6项
 #   + 并发自检 + 崩溃自愈 + 演示数据自检 + 工程约定15条 + ESLint + 文档漂移自检
 #   耗时只在 docs/工程门禁.md §一 记一份（这里以前抄过"84 秒 / 比上一版涨 29 秒"，
 #   连涨的原因都抄了一遍 —— 两处数字迟早对不上，现在只留指针）。
