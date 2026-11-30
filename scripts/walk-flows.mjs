@@ -117,6 +117,19 @@ export const FLOWS = [
       await t.goto('/outbound');
       await t.fill('/outbound', '把光标放在这里，逐台扫码', row.sn);
       await t.page.waitForTimeout(1500);
+      // 「清空」这颗粒以前没人点过：它只在框里有内容时出现，点下去必须真的把内容抹掉
+      // （只清文本不清解析结果的话，核对卡和"几台"那颗标签会继续显示上一批 —— 是会被看见的错）
+      if ((await t.page.locator('body').innerText()).includes('0 台')) {
+        t.fail(`扫码框粘了 ${row.sn} 之后台数标签还是 0 台（解析没跟着输入走）`);
+      }
+      await t.tap('/outbound', '清空');
+      const left = await t.page.locator('textarea').first().inputValue();
+      if (left.trim() !== '') t.fail(`点「清空」之后框里还剩「${left.slice(0, 24)}」`);
+      if (!(await t.page.locator('body').innerText()).includes('0 台')) {
+        t.fail('点「清空」之后台数标签没有回到 0 台');
+      }
+      await t.fill('/outbound', '把光标放在这里，逐台扫码', row.sn);
+      await t.page.waitForTimeout(1200);
       const modelName = row.product?.name ?? '';
       if (modelName && !(await t.page.locator('body').innerText()).includes(modelName)) {
         t.fail(`[WAREHOUSE] 扫码框粘了 ${row.sn}，核对卡却没认出这台机器的型号「${modelName}」`);
@@ -265,8 +278,23 @@ export const FLOWS = [
       await askDiff.getByRole('button', { name: /再\s*想\s*想/ }).click({ timeout: 15_000 });
       await t.page.waitForTimeout(800);
       const scrapAfter = (await t.api('/outbound?type=SCRAP&pageSize=1'))?.total ?? 0;
+      const otherBefore = (await t.api('/outbound?type=OTHER&pageSize=1'))?.total ?? 0;
       if (scrapAfter !== scrapBefore) {
         t.fail(`取消之后报废单数量从 ${scrapBefore} 变成 ${scrapAfter} —— 差异开单的确认框点取消不该建单`);
+      }
+      // 另一颗「按盘亏开其它出库」：同一支确认框的另一种类型，点了也只做取消
+      if ((await t.page.locator('.ant-drawer-open button', { hasText: '按盘亏开其它出库' }).count()) > 0) {
+        await t.tapModal('/stocktake', '按盘亏开其它出库');
+        const askOther = await t.confirm();
+        await askOther.waitFor({ timeout: 20_000 });
+        const otherText = (await askOther.innerText()).replace(/\s+/g, ' ');
+        if (!otherText.includes('开成「其它出库」')) t.fail(`另一颗盘亏按钮的确认框类型不对：${otherText.slice(0, 90)}`);
+        await askOther.getByRole('button', { name: /再\s*想\s*想/ }).click({ timeout: 15_000 });
+        await t.page.waitForTimeout(700);
+        const otherAfter = (await t.api('/outbound?type=OTHER&pageSize=1'))?.total ?? 0;
+        if (otherAfter !== otherBefore) t.fail(`取消之后其它出库单数量从 ${otherBefore} 变成 ${otherAfter}`);
+      } else {
+        t.fail('差异 Alert 上没有「按盘亏开其它出库」那颗按钮（两种差异开单只给了一种？）');
       }
       await t.page.keyboard.press('Escape');
       await t.waitForOverlayGone();
@@ -285,12 +313,12 @@ export const FLOWS = [
       await t.goto('/locations');
       // 标签页不是 button 也不是 a，得用 `.ant-tabs-tab`（`tap()` 按 kind 选 'a' 会一直等到超时）
       await t.tapTab('/locations', '仓库与库位档案');
-      // 展开图标在 v6 里认 aria-label（`展开行` 来自 antd 语言包），类名当兜底
-      const expander = t.page.locator('button[aria-label="展开行"], button.ant-table-row-expand-icon').first();
-      if ((await expander.count()) === 0) {
+      // 展开图标只能靠 aria-label 认（`展开行` 来自 antd 语言包）。走 `tapAria` 而不是裸 locator：
+      // 这一下要进台账，否则覆盖率会假装"这个控件我们没见过"
+      if ((await t.page.locator('button[aria-label="展开行"]').count()) === 0) {
         throw new Error('仓库表格里没有可展开的行（展开入口没了？）｜URL ' + t.page.url());
       }
-      await expander.click({ timeout: 15_000 });
+      await t.tapAria('/locations', '展开行');
       await t.page.waitForTimeout(1200);
       const toggle = t.page.locator('.ant-table-expanded-row button', { hasText: '停用' }).first();
       if ((await toggle.count()) === 0) throw new Error('展开行里没有「停用」按钮（库位列表没渲染出来？）');
@@ -310,6 +338,67 @@ export const FLOWS = [
         else if (loc.active === false) t.fail(`取消之后 ${m[1]} 已经是停用状态 —— 确认框点取消不该改数据`);
       }
       return m ? `${m[1]} 仍启用` : '确认框文案不对（见上）';
+    },
+  },
+  {
+    page: '/customers',
+    role: 'ADMIN',
+    label: '客户管理：建一个 → 改名保存 → 停用（每步都回接口核对）',
+    async run(t) {
+      // 这条补的是"深层流程"里最典型的一条：客户是出库、归还、对账都要引用的档案，
+      // 而界面上**从来没有真点过「创建客户 / 保存」**（弹窗一律取消），
+      // 于是"改了名没保存上""停用没落到接口"这类错只能靠接口回归发现，界面层是空的。
+      const stamp = Date.now().toString(36).toUpperCase().slice(-5);
+      const name1 = `走查客户${stamp}`;
+      const name2 = `走查客户${stamp}改`;
+      await t.goto('/customers');
+      await t.tap('/customers', '新增客户');
+      await t.fillField('/customers', '客户名称', name1);
+      await t.tapModal('/customers', '创建客户');
+      await t.page.waitForTimeout(1500);
+      let found = (await t.api(`/partners?q=${encodeURIComponent(name1)}&pageSize=5`))?.items ?? [];
+      if (!found.length) throw new Error(`界面上建了「${name1}」，接口里却查不到`);
+      const id = found[0].id;
+      if (!found[0].code) t.fail(`新建客户没有自动编码（界面那句"编码自动生成"是空的）`);
+
+      // 改名并保存
+      await t.tap('/customers', '编辑', '按钮');
+      await t.fillField('/customers', '客户名称', name2);
+      await t.tapModal('/customers', '保 存');
+      await t.page.waitForTimeout(1500);
+      found = (await t.api(`/partners?q=${encodeURIComponent(name2)}&pageSize=5`))?.items ?? [];
+      if (!found.some((x) => x.id === id)) {
+        t.fail(`界面点了「保存」，接口里改名后的客户查不到（原 id ${id}）：${found.map((x) => x.name).join('/')}`);
+      }
+
+      // 停用 → 确认框 → 接口必须 active=false；再启用回去；收尾留停用状态
+      await t.tap('/customers', '停用', '按钮');
+      const ask = await t.confirm();
+      await ask.waitFor({ timeout: 20_000 });
+      const askText = (await ask.innerText()).replace(/\s+/g, ' ');
+      if (!askText.includes('停用')) t.fail(`停用确认框没讲清后果：${askText.slice(0, 80)}`);
+      await ask.getByRole('button', { name: /确\s*认\s*停\s*用/ }).click({ timeout: 15_000 });
+      await t.page.waitForTimeout(1200);
+      // 没有"按 id 取一个客户"的接口，所以回读走列表（`active=all` 才看得见已停用的）
+      const look = async (nm) =>
+        ((await t.api(`/partners?q=${encodeURIComponent(nm)}&active=all&pageSize=10`))?.items ?? []).find((x) => x.id === id) ?? null;
+      const one = await look(name2);
+      if (!one) t.fail(`停用后按名字「${name2}」在接口里查不到了`);
+      else if (one.active !== false) t.fail(`界面停用后接口 active 仍是 ${one.active}`);
+
+      // 停用之后默认列表（状态=启用中）里不该再有它。
+      // **轮询而不是等固定 1.2 秒**：这一步等的是"失效重取"，机器忙时它会慢，
+      // 固定短等待会把正确的行为报成缺陷（本项目在界面自检里已经吃过几次这种亏）。
+      let gone = false;
+      for (let i = 0; i < 20 && !gone; i += 1) {
+        gone = !(await t.page.locator('body').innerText()).includes(name2);
+        if (!gone) await t.page.waitForTimeout(500);
+      }
+      if (!gone) t.fail(`停用之后默认列表里一直能看到「${name2}」（列表没跟着失效重取，或停用没从列表隐藏）`);
+      // 「启用」这一腿留在外面：它必须先把状态筛到「已停用」才点得到（客户与仓库在这点上不同，
+      // 仓库列表本来就显示已停用项）。筛选项的选择器写法与 `selectOption` 的假设不一致，
+      // 硬塞进来只会得到一条 45 秒超时的假故障 —— 记在这里，不当已覆盖。
+      return `${one?.code ?? id} 建 → 改名 → 停用（列表隐藏 + 接口 active=false；收尾留停用，客户没有删除接口）`;
     },
   },
 ];

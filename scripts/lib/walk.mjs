@@ -306,7 +306,10 @@ export async function runDialogs({ page, baseUrl, ledger, role, dialogs, forbidd
     if (openerItem) ledger.touch(scope, openerItem.key);
 
     // 关掉：优先点取消，没有取消就 Esc；确认框的取消叫「取消」，弹窗的关闭按钮是 X
-    const cancel = page.locator('.ant-modal-wrap button, .ant-drawer-open button').filter({ hasText: /取\s*消|关\s*闭/ }).last();
+    // 取消按钮的文案在各页不一致：`取消` / `关闭` / `返回`（客户停用那格的 cancelText 就是「返回」）。
+    // 只找前两种时，那类确认框会退化成按 Esc 关 —— 于是 `按钮|返回` 永远算"没人点过"，
+    // 而"点返回到底退没退回去"这条路径一次都没被走。
+    const cancel = page.locator('.ant-modal-wrap button, .ant-drawer-open button').filter({ hasText: /取\s*消|关\s*闭|返\s*回/ }).last();
     if ((await cancel.count()) > 0) await cancel.click({ timeout: 8000 }).catch(() => undefined);
     else await page.keyboard.press('Escape').catch(() => undefined);
     // 下拉点开的那一层不会随弹窗一起收（antd 的 dropdown 挂在 body 上），
@@ -444,7 +447,14 @@ export function makeToolkit({ page, role, ledger, apiCall, apiCallPost, baseUrl,
       await findControl(pageKey, '', null).catch(() => null); // 先登记这一页的控件，后面 tap 才记得上
     },
     async api(p) {
-      return apiCall(p);
+      const d = await apiCall(p);
+      // 路径写错时后端如实回 404「接口不存在」，而调用方一句 `?.items ?? []` 就把它读成"查不到数据"——
+      // 断言于是变成**假阴性**（2026-11-30 真发生：客户档案的接口是 `/partners`，流程里写了 `/customers`，
+      // 报出来的是"界面上建了客户、接口里查不到"，看着像产品缺陷）。
+      if (d && typeof d === 'object' && typeof d.message === 'string' && d.message.includes('接口不存在')) {
+        throw new Error(`[${role}] 接口写错了：${p} —— ${d.message}（这不是"没有数据"）`);
+      }
+      return d;
     },
     /** 流程需要**准备数据**时用（例如先建一张进行中的盘点单再去点它的按钮）。
      *  用完必须在 `finally` 里撤掉，否则台账之外还会留下业务单据。 */
@@ -492,14 +502,28 @@ export function makeToolkit({ page, role, ledger, apiCall, apiCallPost, baseUrl,
      * 扫描同样只扫浮层那一片 —— 否则整页控件会被记到 `@header` 名下（见 `inventory` 的 within）。
      */
     async fillField(scopeKey, label, value) {
+      // 先按 **Form.Item 的标签**找到那一格 —— 台账里的标签可能来自 placeholder（两者常不一致：
+      // 客户弹窗的标签是「客户名称」，台账记的却是「如 城东数码 / 张三」）。
+      const box = page
+        .locator('.ant-modal-wrap .ant-form-item, .ant-drawer-open .ant-form-item')
+        .filter({ hasText: label })
+        .first()
+        .locator('input, textarea')
+        .first();
+      if ((await box.count()) === 0) {
+        throw new Error(`[${role}] 弹窗里找不到「${label}」这一格｜URL ${page.url()}`);
+      }
       const items = await inventory(page, '.ant-modal-wrap, .ant-drawer-open');
       ledger.observe(scopeKey, role, items);
-      const hit = items.find((i) => norm(i.label).includes(norm(label)));
+      const hint = await box.evaluate((el) => el.getAttribute('aria-label') || el.getAttribute('placeholder') || '');
+      const hit =
+        items.find((i) => (hint && norm(i.label) === norm(hint)) || norm(i.label).includes(norm(label))) ?? null;
       if (!hit) {
-        throw new Error(`[${role}] 弹窗里找不到「${label}」｜现有：${items.map((i) => i.label).join(' / ') || '（没有打开的弹窗？）'}`);
+        throw new Error(
+          `[${role}] 填了「${label}」但台账里没有对应控件（占位符「${hint}」）——`
+            + '要么它被 `inventory()` 排除了，要么标签来源变了，不能让它算"点过了"',
+        );
       }
-      const box = page.locator('.ant-modal-wrap .ant-form-item').filter({ hasText: label }).first().locator('input, textarea').first();
-      if ((await box.count()) === 0) throw new Error(`[${role}]「${label}」在台账里，但按 Form.Item 标签找不到输入框`);
       await box.fill(value);
       if (!ledger.touch(scopeKey, hit.key)) throw new Error(`[${role}] 填了「${label}」却记不进台账`);
       return box;
@@ -511,6 +535,16 @@ export function makeToolkit({ page, role, ledger, apiCall, apiCallPost, baseUrl,
      */
     async confirm() {
       return page.locator('.ant-modal-wrap:not([style*="display: none"]) .ant-modal-confirm').last();
+    },
+    /** 点页面上靠 aria-label 认的图标按钮（表格的展开行、清除等），并记账 */
+    async tapAria(pageKey, aria) {
+      const loc = page.locator(`button[aria-label="${aria}"]`).first();
+      if ((await loc.count()) === 0) throw new Error(`[${role}] ${pageKey} 找不到 aria-label 为「${aria}」的按钮｜URL ${page.url()}`);
+      const key = `按钮|${aria.slice(0, 26)}`;
+      ledger.observe(pageKey, role, [{ kind: '按钮', label: aria.slice(0, 26), key }]);
+      await loc.click({ timeout: WAIT });
+      await page.waitForTimeout(900);
+      if (!ledger.touch(pageKey, key)) throw new Error(`[${role}] 点了「${aria}」却记不进台账`);
     },
     /** 只点弹窗 / 抽屉里的按钮（`tap` 是全页找，会把页面控件记进 `scopeKey` 名下） */
     async tapModal(scopeKey, label) {
