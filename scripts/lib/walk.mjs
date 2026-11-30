@@ -416,7 +416,7 @@ export class Ledger {
  * 记不上就抛错 —— 否则场景写错一个标签名，每步都显示 ✓ 而覆盖率一步没动（笔 1 就靠这条
  * 抓出了"kind 记成 button 而场景写 按钮"这类自己骗自己的写法）。
  */
-export function makeToolkit({ page, role, ledger, apiCall, baseUrl, fail, WAIT, planReject }) {
+export function makeToolkit({ page, role, ledger, apiCall, apiCallPost, baseUrl, fail, WAIT, planReject }) {
   const norm = (v) => (v ?? '').replace(/\s+/g, '');
 
   async function findControl(pageKey, label, kind) {
@@ -445,6 +445,23 @@ export function makeToolkit({ page, role, ledger, apiCall, baseUrl, fail, WAIT, 
     },
     async api(p) {
       return apiCall(p);
+    },
+    /** 流程需要**准备数据**时用（例如先建一张进行中的盘点单再去点它的按钮）。
+     *  用完必须在 `finally` 里撤掉，否则台账之外还会留下业务单据。 */
+    async apiPost(p, body) {
+      return apiCallPost(p, body);
+    },
+    /** 点标签页（`.ant-tabs-tab` 不是 button，`tap()` 找不到它 —— 会一直等到超时） */
+    async tapTab(pageKey, label) {
+      const items = await inventory(page);
+      ledger.observe(pageKey, role, items);
+      const hit = items.find((i) => i.kind === '标签页' && norm(i.label).includes(norm(label)));
+      if (!hit) {
+        throw new Error(`[${role}] ${pageKey} 上找不到标签页「${label}」｜现有：${items.filter((i) => i.kind === '标签页').map((i) => i.label).join(' / ')}`);
+      }
+      await page.locator('.ant-tabs-tab', { hasText: hit.label }).first().click({ timeout: WAIT });
+      await page.waitForTimeout(900);
+      if (!ledger.touch(pageKey, hit.key)) throw new Error(`[${role}] 切到「${label}」却记不进台账`);
     },
     /**
      * 点开顶栏那种下拉并点里面的菜单项。

@@ -660,8 +660,8 @@ const SIZE_BASELINE = {
     });
   }
 
-  /** by 里的说法必须查得到实物，写不出引用就只能写 gap */
-  function tokenBad(tok) {
+  /** by 里的说法必须查得到实物，写不出引用就只能写 gap（所以它是 async 的：FLOW 要读流程表） */
+  async function tokenBad(tok) {
     if (/^DIALOGS:/.test(tok)) {
       const [, page, ...rest] = tok.split(':');
       const opener = rest.join(':');
@@ -679,9 +679,14 @@ const SIZE_BASELINE = {
       if (!fs.existsSync(file)) return `scripts/${ck[1]} 不存在`;
       return fs.readFileSync(file, 'utf8').includes(ck[2]) ? null : `scripts/${ck[1]} 里找不到「${ck[2]}」这个控件名`;
     }
+    const fl = /^FLOW:(.+)$/.exec(tok);
+    if (fl) {
+      const { FLOWS } = await import('./walk-flows.mjs');
+      return FLOWS.some((f) => String(f.label).includes(fl[1])) ? null : `walk-flows.mjs 里没有标签含「${fl[1]}」的真动作流程`;
+    }
     const fb = /^FORBID:(.+)$/.exec(tok);
     if (fb) return WALK_ASK.includes(fb[1]) ? null : `「${fb[1]}」不在 WALK_ASK 禁点名单里（那它就该被走查点开并登记）`;
-    return `无法识别的引用写法「${tok}」（可用前缀：DIALOGS: / UI: / MOBILE: / CHECK: / FORBID:）`;
+    return `无法识别的引用写法「${tok}」（可用前缀：DIALOGS: / UI: / MOBILE: / CHECK: / FLOW: / FORBID:）`;
   }
 
   const bad = [];
@@ -697,7 +702,7 @@ const SIZE_BASELINE = {
       bad.push(`${e.src}:what 有 ${(e.what ?? []).length} 条，和 n=${e.n} 对不上（每个弹窗都得单独说清是什么）`);
     }
     for (const tok of e.by ?? []) {
-      const why = tokenBad(tok);
+      const why = await tokenBad(tok);
       if (why) bad.push(`${e.src}：by 里的「${tok}」查不到实物 —— ${why}`);
     }
     if (e.gap) {

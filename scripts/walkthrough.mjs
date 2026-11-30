@@ -42,6 +42,10 @@ import { namesReferencedElsewhere, referencedElsewhere, isDialogPrimary } from '
  * 留下菜单项「库存大屏」+ 改密表单与两个确认框的按钮）。`/screen` 数字没变：
  * 顶栏的弹窗按 `scope:'@header'` 记，不再挂到"当时停在哪个页面"上（见 `lib/walk.mjs`）。
  * **下一次再涨，就必须和这两次一样在这里写明为什么。**
+ *
+ * 2026-11-30 第三次扩容（+7，全在 `/stocktake`）：新流程「盘点抽屉里的结束盘点」第一次把抽屉打开，
+ * 抽屉里的扫码输入框、「登记」「相机扫码」「作废」与翻页按钮**第一次进台账** ——
+ * 它们现在算"看见过但没点过"，其中扫码登记那两支是下一笔的真动作目标。
  */
 const BASE_FILE = path.join('scripts', 'walk-untouched.json');
 
@@ -231,6 +235,7 @@ async function flows() {
           role: acc.role,
           ledger,
           apiCall: async (u) => (await apiAs(acc, 'GET', u)).data,
+          apiCallPost: async (u, body) => (await apiAs(acc, 'POST', u, body)).data,
           baseUrl: inst.base,
           fail,
           WAIT,

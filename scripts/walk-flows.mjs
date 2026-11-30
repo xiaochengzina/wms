@@ -201,6 +201,78 @@ export const FLOWS = [
       return toast.slice(0, 24);
     },
   },
+  {
+    page: '/stocktake',
+    role: 'ADMIN',
+    label: '盘点抽屉里的「结束盘点」：确认框要报出差异数，点「再盘一会儿」之后单据必须还在进行中',
+    async run(t) {
+      // 这一条补的是 `POPUP_COVER` 里的 gap：`结束盘点` 藏在抽屉里，走查的枚举表不做两级展开，
+      // 于是它"界面看得见、没有一条自检点过"（台账与登记台账当时都这么说）。
+      // 演示库里的盘点单都是已完成的，抽屉里那一颗「结束盘点」根本不会出现 ——
+      // 所以这一步先**用接口建一张进行中的**，点完确认再取消掉，不留残留单据。
+      const sc = await t.api('/stock/screen');
+      const wh = (sc?.warehouses ?? [])[0];
+      if (!wh) throw new Error('临时实例里没有仓库，这一条等于没测');
+      const made = await t.apiPost('/stocktakes', { warehouseId: wh.id, remark: '走查自检：结束盘点确认框' });
+      if (!made?.id) throw new Error(`建盘点单失败：${JSON.stringify(made).slice(0, 100)}`);
+      const row = made;
+      await t.goto('/stocktake');
+      await t.tap('/stocktake', row.status === 'DRAFT' ? '继续盘点' : '查看', '链接');
+      const drawer = t.page.locator('.ant-drawer-open');
+      await drawer.waitFor({ timeout: 20_000 });
+      await t.tapModal('/stocktake', '结束盘点');
+      const ask = t.page.locator('.ant-modal-confirm').last();
+      await ask.waitFor({ timeout: 20_000 });
+      const text = (await ask.innerText()).replace(/\s+/g, ' ');
+      if (!text.includes('结束后不能再扫码')) t.fail(`「结束盘点？」确认框没讲清后果：${text.slice(0, 90)}`);
+      if (!/应盘 \d+ 台/.test(text)) t.fail(`确认框没报出差异数（应盘 / 已盘到 / 未盘到 / 多出来）：${text.slice(0, 90)}`);
+      await ask.getByRole('button', { name: /再\s*盘\s*一\s*会儿/ }).click();
+      await t.page.waitForTimeout(700);
+      const after = await t.api(`/stocktakes/${row.id}`);
+      if (after?.status !== row.status) t.fail(`取消之后盘点单状态从 ${row.status} 变成 ${after?.status} —— 「再盘一会儿」不该把单结束掉`);
+      await t.page.keyboard.press('Escape');
+      await t.waitForOverlayGone();
+      await t.apiPost(`/stocktakes/${row.id}/cancel`, {});
+      return `${row.code} 仍是 ${after?.status}（收尾已作废）`;
+    },
+  },
+  {
+    page: '/locations',
+    role: 'ADMIN',
+    label: '仓库档案展开一行 → 停用某个库位：确认框必须点名那个库位，取消后它还得是启用状态',
+    async run(t) {
+      // 另一半 gap：`停用库位` 这个入口只有展开一行之后才存在（`按钮|展开行` 以前也没人点过）。
+      // 页面上同时有 `停用仓库` 的确认框，**标题里的字样就是区分两者的唯一证据**，所以按它断言。
+      await t.goto('/locations');
+      // 标签页不是 button 也不是 a，得用 `.ant-tabs-tab`（`tap()` 按 kind 选 'a' 会一直等到超时）
+      await t.tapTab('/locations', '仓库与库位档案');
+      // 展开图标在 v6 里认 aria-label（`展开行` 来自 antd 语言包），类名当兜底
+      const expander = t.page.locator('button[aria-label="展开行"], button.ant-table-row-expand-icon').first();
+      if ((await expander.count()) === 0) {
+        throw new Error('仓库表格里没有可展开的行（展开入口没了？）｜URL ' + t.page.url());
+      }
+      await expander.click({ timeout: 15_000 });
+      await t.page.waitForTimeout(1200);
+      const toggle = t.page.locator('.ant-table-expanded-row button', { hasText: '停用' }).first();
+      if ((await toggle.count()) === 0) throw new Error('展开行里没有「停用」按钮（库位列表没渲染出来？）');
+      await toggle.click({ timeout: 15_000 });
+      const ask = t.page.locator('.ant-modal-confirm').last();
+      await ask.waitFor({ timeout: 20_000 });
+      const text = (await ask.innerText()).replace(/\s+/g, ' ');
+      const m = /停用库位\s*(\S+?)？/.exec(text);
+      if (!m) t.fail(`确认框点的不是库位（标题应是「停用库位 A-01-01？」）：${text.slice(0, 90)}`);
+      if (!text.includes('停用后它会从库位分布和仓库下拉口径里隐藏')) t.fail(`确认框没讲清后果：${text.slice(0, 90)}`);
+      await ask.getByRole('button', { name: /取\s*消/ }).click();
+      await t.page.waitForTimeout(700);
+      if (m) {
+        const sc = await t.api('/stock/screen');
+        const loc = (sc?.locations ?? []).find((l) => l.code === m[1]);
+        if (!loc) t.fail(`确认框里的库位 ${m[1]} 在 /stock/screen 里找不到`);
+        else if (loc.active === false) t.fail(`取消之后 ${m[1]} 已经是停用状态 —— 确认框点取消不该改数据`);
+      }
+      return m ? `${m[1]} 仍启用` : '确认框文案不对（见上）';
+    },
+  },
 ];
 
 async function pickInStock(t) {
