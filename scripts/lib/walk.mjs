@@ -504,6 +504,14 @@ export function makeToolkit({ page, role, ledger, apiCall, apiCallPost, baseUrl,
       if (!ledger.touch(scopeKey, hit.key)) throw new Error(`[${role}] 填了「${label}」却记不进台账`);
       return box;
     },
+    /**
+     * 当前**打开着**的那个确认框。同一页先后弹过两次确认时，antd 会把前一个留在 DOM 里
+     * （`display: none`），只写 `.ant-modal-confirm` 就会点到那个已经关掉的 —— 症状是 30 秒超时，
+     * 看起来像"确认框没弹出来"。（`ui-check` 的 `VISIBLE` 是同一件事，见 §3.4 那批坑。）
+     */
+    async confirm() {
+      return page.locator('.ant-modal-wrap:not([style*="display: none"]) .ant-modal-confirm').last();
+    },
     /** 只点弹窗 / 抽屉里的按钮（`tap` 是全页找，会把页面控件记进 `scopeKey` 名下） */
     async tapModal(scopeKey, label) {
       const items = await inventory(page, '.ant-modal-wrap, .ant-drawer-open');

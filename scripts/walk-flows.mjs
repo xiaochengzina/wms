@@ -204,7 +204,7 @@ export const FLOWS = [
   {
     page: '/stocktake',
     role: 'ADMIN',
-    label: '盘点抽屉里的「结束盘点」：确认框要报出差异数，点「再盘一会儿」之后单据必须还在进行中',
+    label: '盘点抽屉：取消不结束 → 结束报差异 → 按盘亏开单取消不建单 → 收尾作废',
     async run(t) {
       // 这一条补的是 `POPUP_COVER` 里的 gap：`结束盘点` 藏在抽屉里，走查的枚举表不做两级展开，
       // 于是它"界面看得见、没有一条自检点过"（台账与登记台账当时都这么说）。
@@ -221,7 +221,7 @@ export const FLOWS = [
       const drawer = t.page.locator('.ant-drawer-open');
       await drawer.waitFor({ timeout: 20_000 });
       await t.tapModal('/stocktake', '结束盘点');
-      const ask = t.page.locator('.ant-modal-confirm').last();
+      const ask = await t.confirm();
       await ask.waitFor({ timeout: 20_000 });
       const text = (await ask.innerText()).replace(/\s+/g, ' ');
       if (!text.includes('结束后不能再扫码')) t.fail(`「结束盘点？」确认框没讲清后果：${text.slice(0, 90)}`);
@@ -230,10 +230,49 @@ export const FLOWS = [
       await t.page.waitForTimeout(700);
       const after = await t.api(`/stocktakes/${row.id}`);
       if (after?.status !== row.status) t.fail(`取消之后盘点单状态从 ${row.status} 变成 ${after?.status} —— 「再盘一会儿」不该把单结束掉`);
+      // 上一段验的是"取消不该结束"。这一段真的把它结束掉 ——
+      // `按盘亏开单` 那两颗按钮的出现条件是 `status === 'DONE' && missing > 0`，
+      // 也就是**不结束就永远点不到**，这正是它一直挂在 gap 里的原因。
+      const scrapBefore = (await t.api('/outbound?type=SCRAP&pageSize=1'))?.total ?? 0;
+      await t.tapModal('/stocktake', '结束盘点');
+      const askFinish = await t.confirm();
+      await askFinish.waitFor({ timeout: 20_000 });
+      await askFinish.getByRole('button', { name: /确\s*认\s*结\s*束/ }).click();
+      await t.page.waitForTimeout(1600);
+      const done = await t.api(`/stocktakes/${row.id}`);
+      if (done?.status !== 'DONE') throw new Error(`点「确认结束」之后状态是 ${done?.status}，应当是 DONE`);
+      const alertText = (await t.page.locator('.ant-drawer-open .ant-alert').first().innerText().catch(() => '')).replace(/\s+/g, ' ');
+      if (!/盘亏（未盘到）\d+ 台/.test(alertText)) {
+        t.fail(`结束后抽屉顶部没报出差异数（应盘一台都没登记，未盘到就该是 N 台）：${alertText.slice(0, 90)}`);
+      }
+      // 差异开单：确认框必须点名"未盘到的 N 台"与目标类型，**点取消之后不许多出任何单据**
+      if ((await t.page.locator('.ant-drawer-open button', { hasText: '按盘亏开报废' }).count()) === 0) {
+        throw new Error(`结束后没有出现「按盘亏开报废」—— 差异 Alert 的 action 或 canOutboundWrite 不满足｜${alertText.slice(0, 80)}`);
+      }
+      // 用 `tapModal` 而不是裸 locator：这样这一下点击会进台账（覆盖率不能"点了但没人记"）
+      await t.tapModal('/stocktake', '按盘亏开报废');
+      const askDiff = await t.confirm();
+      await askDiff.waitFor({ timeout: 20_000 });
+      const diffText = (await askDiff.innerText()).replace(/\s+/g, ' ');
+      if (!/把 \d+ 台未盘到的机器开成「报废」/.test(diffText)) {
+        t.fail(`盘亏开单的确认框没讲清开的是什么：${diffText.slice(0, 110)}`);
+      }
+      // 这句承诺是这一支最要紧的文案：点下去就是**真出库**，不是"记录一下差异"
+      if (!diffText.includes('这会立刻确认出库并扣减库存')) {
+        t.fail(`盘亏开单的确认框没写明会立刻扣库存：${diffText.slice(0, 110)}`);
+      }
+      // 取消按钮的文案是「再想想」（不是默认的「取消」），写错就会一直等到超时
+      await askDiff.getByRole('button', { name: /再\s*想\s*想/ }).click({ timeout: 15_000 });
+      await t.page.waitForTimeout(800);
+      const scrapAfter = (await t.api('/outbound?type=SCRAP&pageSize=1'))?.total ?? 0;
+      if (scrapAfter !== scrapBefore) {
+        t.fail(`取消之后报废单数量从 ${scrapBefore} 变成 ${scrapAfter} —— 差异开单的确认框点取消不该建单`);
+      }
       await t.page.keyboard.press('Escape');
       await t.waitForOverlayGone();
-      await t.apiPost(`/stocktakes/${row.id}/cancel`, {});
-      return `${row.code} 仍是 ${after?.status}（收尾已作废）`;
+      const cleaned = await t.apiPost(`/stocktakes/${row.id}/cancel`, {});
+      if (cleaned?.status !== 'CANCELLED') t.fail(`收尾没把这张自检单作废：${JSON.stringify(cleaned).slice(0, 80)}`);
+      return `${row.code}：取消不结束 → 结束报差异 → 盘亏开单取消不建单 → 收尾作废`;
     },
   },
   {
@@ -256,7 +295,7 @@ export const FLOWS = [
       const toggle = t.page.locator('.ant-table-expanded-row button', { hasText: '停用' }).first();
       if ((await toggle.count()) === 0) throw new Error('展开行里没有「停用」按钮（库位列表没渲染出来？）');
       await toggle.click({ timeout: 15_000 });
-      const ask = t.page.locator('.ant-modal-confirm').last();
+      const ask = await t.confirm();
       await ask.waitFor({ timeout: 20_000 });
       const text = (await ask.innerText()).replace(/\s+/g, ' ');
       const m = /停用库位\s*(\S+?)？/.exec(text);
