@@ -26,34 +26,25 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, execFileSync } from 'node:child_process';
 
+import { webFreshness } from '../../src/server/lib/web-fresh.ts';
+
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname).replace(/^\/([A-Za-z]:)/, '$1'), '../..');
 const WEB_DIST = path.join(ROOT, 'dist', 'web');
 
-/** 前端源码里是否有人比已构建的 index.html 更新 —— 是则必须重建，否则 UI 自检测的是旧页面 */
+/**
+ * 前端源码是否比已构建的 `dist/web` 新 —— 是则必须重建，否则 UI 自检测的是旧页面。
+ *
+ * 判据本身不在这里：唯一实现在 `src/server/lib/web-fresh.ts`（启动路径、启动横幅、
+ * `/api/health` 用的是同一份）。两份实现早晚会各说各话：这里原来那份把 `vite.config.ts`
+ * 和 `package.json` 算进源码，服务端那份没算，改配置不重建这种事就会一边红一边绿。
+ */
 export function webIsStale() {
-  const marker = path.join(WEB_DIST, 'index.html');
-  if (!fs.existsSync(marker)) return { stale: true, newestFile: '' };
-  const builtAt = fs.statSync(marker).mtimeMs;
-  const roots = ['web', 'src/shared', 'vite.config.ts', 'package.json'];
-  let newest = 0;
-  let newestFile = '';
-  const walk = (p) => {
-    let st;
-    try {
-      st = fs.statSync(p);
-    } catch {
-      return;
-    }
-    if (st.isDirectory()) {
-      if (path.basename(p) === 'node_modules' || path.basename(p) === 'dist') return;
-      for (const e of fs.readdirSync(p)) walk(path.join(p, e));
-    } else if (st.mtimeMs > newest) {
-      newest = st.mtimeMs;
-      newestFile = path.relative(ROOT, p);
-    }
+  const f = webFreshness(ROOT);
+  return {
+    stale: f.stale,
+    newestFile: f.srcFile ? path.relative(ROOT, f.srcFile) : '',
+    builtAt: f.buildMtime,
   };
-  for (const r of roots) walk(path.join(ROOT, r));
-  return { stale: newest > builtAt, newestFile, builtAt };
 }
 
 /** 等 TCP 端口可连（服务起 HTTPS listener 是异步的，且失败不退出） */

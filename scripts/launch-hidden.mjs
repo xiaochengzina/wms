@@ -13,8 +13,9 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { ROOT, readPort, pidFile, logFile } from './lib/paths.mjs';
+import { webFreshness, describeFreshness } from '../src/server/lib/web-fresh.ts';
 
 const LOG_FILE = logFile();
 const LOG_DIR = path.dirname(LOG_FILE);
@@ -62,6 +63,37 @@ if (fs.existsSync(PID_FILE)) {
     process.exit(0);
   }
   fs.rmSync(PID_FILE, { force: true });
+}
+
+// ---------------------------------------------------------------- 构建时效
+/**
+ * 要发出去的网页必须是当前代码构建的：源码比 `dist/web` 新就**先重建再启动**，
+ * 重建失败就不启动（弹一个框说明），而不是默默把旧界面服务出去。
+ *
+ * 2026-11-30 的实际事故：一次界面变异测试还原了源码、没有重新构建，
+ * 于是"源码是干净的、服务着的是带变异的旧构建"持续了约 8 分钟 —— 接口全绿、`git status` 干净、
+ * 自检也全过，没有任何地方会说这件事。这条把那句话变成会响的断言。
+ * 发布包里没有 `web/` 源码，判据自己会返回"无从比较"，不会在客户机器上尝试构建。
+ */
+{
+  const why = describeFreshness(webFreshness(ROOT));
+  if (why) {
+    console.log(`  ${why}`);
+    console.log('  正在重新构建 dist/web …');
+    const r = spawnSync(process.execPath, [path.join(ROOT, 'node_modules', 'vite', 'bin', 'vite.js'), 'build'], {
+      cwd: ROOT,
+      stdio: 'inherit',
+    });
+    if (r.status !== 0) {
+      alertBox(`前端重新构建失败，服务没有启动。
+
+${why}
+
+请手动执行：npm run build`);
+      process.exit(1);
+    }
+    console.log('  构建完成。');
+  }
 }
 
 // ---------------------------------------------------------------- 准备日志

@@ -251,7 +251,8 @@ journalctl -u wms -f                          # 日志走 journald，这里没�
 npm start                        # 前台启动（Ctrl+C 停止），开发时用
 npm run build                    # 前端有改动时重新构建
 npm run setup                    # 全新环境：建库 + 建管理员
-node scripts/launch-hidden.mjs   # 后台启动（不启动托盘）
+node scripts/launch-hidden.mjs   # 后台启动（不启动托盘；启动前先核对 dist/web 是不是当前代码构建的，
+                                 # 过期会先自动重新构建，构建失败就不启动并弹框说明）
 node scripts/stop-server.mjs     # 停止后台服务（优先走优雅关闭端点）
 ```
 
@@ -736,7 +737,7 @@ prisma CLI 等约 200MB —— 要么已经打进 `dist`，要么只在开发期
 
 ```bash
 npm run check
-# = 类型检查 + 单元测试61项 + Excel解析41项 + 完整性模糊测试（8 条不变量）
+# = 类型检查 + 单元测试62项 + Excel解析41项 + 完整性模糊测试（8 条不变量）
 #   + 接口回归425项 + DTO契约17个interface + queryKey约定6项
 #   + 并发自检 + 崩溃自愈 + 演示数据自检 + 工程约定15条 + ESLint + 文档漂移自检
 #   耗时只在 docs/工程门禁.md §一 记一份（这里以前抄过"84 秒 / 比上一版涨 29 秒"，

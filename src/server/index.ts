@@ -21,6 +21,7 @@ import { initDatabase, prisma } from './db.ts';
 import { applyRequestHandlers } from './request-handlers.ts';
 import { bestLanHttpsUrl, bestLanUrl } from './lan-url.ts';
 import { selfCheck, startupBanner } from './startup.ts';
+import { webFreshnessCached } from './lib/web-fresh.ts';
 
 import authRoutes from './routes/auth.ts';
 import productRoutes from './routes/products.ts';
@@ -121,13 +122,18 @@ export function buildApp(opts: { https?: { key: string; cert: string } } = {}) {
   app.register(auditRoutes, { prefix: '/api/audit' });
   app.register(dashboardRoutes, { prefix: '/api/dashboard' });
 
-  app.get('/api/health', async () => ({
-    ok: true,
-    version: APP_VERSION,
-    lanUrl: bestLanUrl(),
-    lanHttpsUrl: bestLanHttpsUrl(),
-    time: new Date().toISOString(),
-  }));
+  app.get('/api/health', async () => {
+    const fresh = webFreshnessCached();
+    return {
+      ok: true,
+      version: APP_VERSION,
+      lanUrl: bestLanUrl(),
+      lanHttpsUrl: bestLanHttpsUrl(),
+      // 服务着的网页是不是当前代码构建的（发布包里没有源码时给 null，而不是"不过期"这个假消息）
+      webStale: fresh.hasSources ? fresh.stale : null,
+      time: new Date().toISOString(),
+    };
+  });
 
   // 优雅关闭端点：只允许本机进程调用（托盘程序走的这条路）。
   // 不要求登录是因为停止脚本没有会话；限定回环地址 + 挡住浏览器跨站请求后，

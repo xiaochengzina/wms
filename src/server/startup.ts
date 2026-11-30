@@ -16,6 +16,7 @@ import { checkSchemaDrift, driftMessage } from './services/schema-check.ts';
 import { APP_VERSION } from './version.ts';
 import { lanAddresses } from './lan-url.ts';
 import { errMessage } from './lib/http.ts';
+import { describeFreshness, webFreshness } from './lib/web-fresh.ts';
 
 const BOX_WIDTH = 54;
 
@@ -81,6 +82,17 @@ export async function selfCheck(): Promise<string[]> {
     }
   } catch {
     // 拿不到就不检查，不阻塞启动
+  }
+
+  // 4. 前端构建产物的时效：正式实例只把磁盘上的 dist/web 发出去，
+  //    源码改过而没重新构建时，**服务的是旧网页而接口与 git 全都是绿的**（2026-11-30 真发生过一次：
+  //    变异测试还原了源码却没重建，带变异的旧构建继续服务了约 8 分钟）。
+  //    这里不阻塞启动 —— 发布包里没有源码，比对不出结果属正常。
+  try {
+    const fresh = describeFreshness(webFreshness());
+    if (fresh) warnings.push(fresh);
+  } catch (err) {
+    warnings.push(`构建时效自检未能完成（${errMessage(err)}）—— 不影响启动`);
   }
 
   return warnings;

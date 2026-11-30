@@ -756,3 +756,58 @@ test('交叉引用提取：只认静态标识，两字泛称不许把整片格�
   );
   assert.ok(referencedElsewhere('刷新', new Set(['刷新'])), '完全相等必须算');
 });
+
+test('构建时效：源码比产物新就是过期，发布包没源码不下结论', async () => {
+  // 这条判据管的是"服务着的网页是不是当前代码构建的"（2026-11-30 曾出现过
+  // 源码已还原、dist/web 还带着变异版本在服务，而所有自检都绿）。
+  const { webFreshness, webFreshnessCached, describeFreshness, resetFreshnessCache } = await import('../src/server/lib/web-fresh.ts');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wms-fresh-'));
+  const t0 = Date.now();
+  const day = 86_400_000;
+  const put = (rel, at) => writeAt(root, rel, at);
+  try {
+    put('web/src/App.tsx', t0 - 2 * day);
+    put('dist/web/index.html', t0 - day);
+    let f = webFreshness(root);
+    assert.equal(f.stale, false, '产物比源码新，不该报过期');
+    assert.equal(describeFreshness(f), null);
+
+    put('web/src/pages/X.tsx', t0);
+    f = webFreshness(root);
+    assert.equal(f.stale, true, '源码后来被改过，必须报过期');
+    assert.match(String(f.srcFile), /X\.tsx$/, '要能指出是哪个文件比构建新');
+    assert.match(String(describeFreshness(f)), /不是当前代码构建的/);
+
+    put('vite.config.ts', t0 + day);
+    f = webFreshness(root);
+    assert.equal(f.stale, true, '改 Vite 配置不重新构建也是过期（这正是两份实现会分歧的地方）');
+
+    // 只有构建产物、没有源码：发布包形态，不下结论
+    const pkgRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'wms-pkg-'));
+    try {
+      writeAt(pkgRoot, 'dist/web/index.html', t0);
+      f = webFreshness(pkgRoot);
+      assert.equal(f.hasSources, false, '发布包里没有 web/ 源码');
+      assert.equal(f.stale, false, '无从比较时不能报过期，否则每台客户机都会红');
+      assert.equal(describeFreshness(f), null);
+
+      // 缓存必须按目录区分，否则换目录会读到上一个结论
+      resetFreshnessCache();
+      assert.equal(webFreshnessCached(60_000, root).hasSources, true);
+      assert.equal(webFreshnessCached(60_000, pkgRoot).hasSources, false, '缓存不能跨目录复用');
+    } finally {
+      fs.rmSync(pkgRoot, { recursive: true, force: true });
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+/** 在指定目录写一个文件并把修改时间设成给定值（时效判据的测试全靠控制 mtime） */
+function writeAt(root, rel, at) {
+  const p = path.join(root, rel);
+  fs.mkdirSync(path.dirname(p), { recursive: true });
+  fs.writeFileSync(p, 'x');
+  fs.utimesSync(p, new Date(at), new Date(at));
+  return p;
+}

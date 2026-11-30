@@ -871,6 +871,39 @@ const SIZE_BASELINE = {
   }
 }
 
+// ---------------------------------------------------------------- 20) 前端构建时效检查只有一份，而且必须被接上
+// 2026-11-30：源码做完变异测试还原了、`dist/web` 却没重建，于是正式实例把带变异版本的界面服务了约 8 分钟，
+// 期间接口全绿、`git status` 干净。判据现在在 `src/server/lib/web-fresh.ts` 一份，三处消费它。
+// 这条规则守的是"别把它拆回两份、也别把某一处接线的代码删掉"。
+{
+  const hits = [];
+  const need = [
+    ['src/server/lib/web-fresh.ts', /export function webFreshness\(/, '判据本体（webFreshness）不见了'],
+    ['scripts/lib/instance.mjs', /web-fresh\.ts/, '自检的按需重建没有复用判据本体（自己另写了一份扫描？）'],
+    ['scripts/launch-hidden.mjs', /webFreshness\(/, '启动路径没接构建时效检查（发旧界面不会有人说）'],
+    ['src/server/startup.ts', /describeFreshness\(/, '启动横幅没接构建时效检查'],
+    ['src/server/index.ts', /webFreshnessCached\(/, '/api/health 没有 webStale 这个来源'],
+  ];
+  for (const [rel, re, why] of need) {
+    const abs = path.join(ROOT, rel);
+    if (!fs.existsSync(abs)) {
+      hits.push(`${rel} 不存在 —— 判据接线无法核对`);
+      continue;
+    }
+    if (!re.test(fs.readFileSync(abs, 'utf8'))) hits.push(`${rel}：${why}`);
+  }
+  if (hits.length) {
+    fails.push({
+      label: '前端构建时效检查的接线不完整',
+      hits,
+      hint: '判据只写一份（src/server/lib/web-fresh.ts），启动脚本 / 自检重建 / 启动横幅 / 健康检查四处都调它。'
+        + '少一处，就会出现"源码是干净的、服务的是旧构建"这种全绿却错着的状态。',
+    });
+  } else {
+    notes.push('✓ 前端构建时效判据只有一份，且自检重建 / 启动 / 横幅 / 健康检查四处都接上了');
+  }
+}
+
 for (const n of notes) console.log('  ' + n);
 if (fails.length) {
   console.log(`\n✗ 工程约定自检：${fails.length} 条规则不通过`);
