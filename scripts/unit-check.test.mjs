@@ -811,3 +811,48 @@ function writeAt(root, rel, at) {
   fs.utimesSync(p, new Date(at), new Date(at));
   return p;
 }
+
+// ---------------------------------------------------------------- 走查台账的角色算术
+// 台账分角色之后，"仓管动线"那条棘轮的判据全靠这几个函数。它们不碰浏览器，
+// 所以能在这一层钉死 —— 而**上一版就是在这里没钉**：判据按"谁扫到了控件"算范围，
+// 于是把一条流程从仓管改回 admin 跑，那批控件整批掉出统计，棘轮反而变小
+// （等于把退化奖成进步）。这是拿 9 分钟的浏览器跑发现不了的错，三条断言就够。
+test('走查台账：角色归属与仓管动线集合的算法', async () => {
+  const { Ledger, normKey } = await import('./lib/walk.mjs');
+  const l = new Ledger();
+  // 「登记」是**抽屉里**的按钮（浮层）；「刷新」是页面级、仓管那一轮自己也扫到过
+  const btn = [{ kind: '按钮', label: '登记', key: '按钮|登记', inOverlay: true }];
+  const other = [{ kind: '按钮', label: '刷新', key: '按钮|刷新' }];
+
+  // 键要归一："移动 2 台" 与 "移动 5 台" 是同一个控件
+  assert.equal(normKey('按钮|移动 2 台'), '按钮|移动 N 台');
+  assert.equal(normKey('可点格子|库位 A-01-02 A区，4 台'), '可点格子|库位 A-01-02 A区，N 台', '库位编码里的数字不能被归一掉');
+
+  l.observe('/stocktake', 'ADMIN', btn);
+  l.observe('/stocktake', 'WAREHOUSE', other);
+  l.touch('/stocktake', '按钮|登记', 'ADMIN');
+
+  const pages = new Set(['/stocktake']);
+  const wh = l.untouchedInPages('WAREHOUSE', pages);
+  assert.equal([...wh.get('/stocktake')].length, 2, '仓管没点过的两个都要算进去（**不管是谁扫到的**）');
+  assert.ok([...wh.get('/stocktake')].includes('按钮|登记'), 'admin 扫到并点过的控件，仓管没点过 → 必须仍 counted');
+  assert.deepEqual(l.statsByRole().get('ADMIN'), 1);
+  assert.equal(l.statsByRole().has('WAREHOUSE'), false, '仓管一次都没点过 → 不该凭空出现');
+
+  // 页面级 vs 浮层：权限收口掉的按钮，仓管**永远**点不到，不能记成他的欠账
+  const l2 = new Ledger();
+  l2.observe('/customers', 'ADMIN', [{ kind: '按钮', label: '新增客户', key: '按钮|新增客户' }]);
+  l2.observe('/customers', 'ADMIN', [{ kind: '按钮', label: '创建客户', key: '按钮|创建客户', inOverlay: true }]);
+  const wh2 = l2.untouchedInPages('WAREHOUSE', new Set(['/customers']));
+  assert.deepEqual([...wh2.get('/customers')], ['按钮|创建客户'],
+    '页面级但仓管那一轮没扫到 = 被权限收口（不计）；浮层里的按钮看不见是因为没打开（要计）');
+  // 可达性也要算：进不去的页面整页不在账上
+  assert.equal(l2.untouchedInPages('WAREHOUSE', new Set(['/users'])).size, 0, '角色进不去的页面不该出现在这条账里');
+
+  // "点过"必须有人认领
+  l.touch('/stocktake', '按钮|刷新');
+  assert.deepEqual(l.unclaimed(), ['/stocktake::按钮|刷新'], '记了已操作却没带角色 → 必须被点名');
+  l.touch('/stocktake', '按钮|刷新', 'WAREHOUSE');
+  assert.equal(l.unclaimed().length, 0);
+  assert.deepEqual([...l.singleRoleTouched('ADMIN')].map((v) => v.key), ['按钮|登记']);
+});

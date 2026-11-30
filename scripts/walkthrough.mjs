@@ -60,21 +60,80 @@ import { namesReferencedElsewhere, referencedElsewhere, isDialogPrimary } from '
 const BASE_FILE = path.join('scripts', 'walk-untouched.json');
 
 /**
+ * 第二个基线：**仓管看得见、却从没被仓管点过**的控件（同一套键名棘轮，只许变短）。
+ * 上一个基线问"有没有人碰过"，这一个问"从仓管那条动线走没走通" ——
+ * 分角色之后光有"ADMIN 88 / WAREHOUSE 11"这种总数还是会被"盖掉一个冒出一个"糊过去，
+ * 所以把它也钉成逐键比对的基线。
+ */
+const WH_FILE = path.join('scripts', 'walk-warehouse-untouched.json');
+
+/**
  * 读基线。**读不到、或空得离谱就直接抛**，不能"没有基线就当没有新增"：
  * 那等于把这条棘轮变成一条永远绿的死检查（本仓库为这类事掉过六次）。
  */
-function loadBase() {
-  if (!fs.existsSync(BASE_FILE)) {
+function loadBase(file, minKeys, what) {
+  if (!fs.existsSync(file)) {
     throw new Error(
-      `找不到台账基线 ${BASE_FILE} —— 跑 node scripts/walkthrough.mjs --bless 生成。`
-      + '没有基线时判据无从比较，本次不算通过（当成"没有新增控件"放行就是假绿）',
+      `找不到台账基线 ${file} —— 跑 node scripts/walkthrough.mjs --bless 生成。`
+      + '没有基线时判据无从比较，本次不算通过（当成"没有新增"放行就是假绿）',
     );
   }
-  const parsed = JSON.parse(fs.readFileSync(BASE_FILE, 'utf8'));
+  const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
   const total = Object.values(parsed).reduce((a, v) => a + (Array.isArray(v) ? v.length : 0), 0);
-  if (total < 60) throw new Error(`台账基线只有 ${total} 条键名（少于 60）—— 空基线会让棘轮永远绿，本次不算通过`);
+  if (total < minKeys) throw new Error(`${what}的基线只有 ${total} 条键名（少于 ${minKeys}）—— 空基线会让棘轮永远绿，本次不算通过`);
   return parsed;
 }
+
+/**
+ * 棘轮的同一套动作跑两遍（键名逐条比对、只许变短、`--bless` 重写）。
+ * 抽成一个函数而不是复制两份：**"同一个概念两份实现"正是本项目反复吃亏的那件事**。
+ */
+function syncBaseline({ file, byPage, what, minKeys }) {
+  const totalNow = [...byPage.values()].reduce((a, v) => a + v.length, 0);
+  if (BLESS) {
+    const dump = Object.fromEntries([...byPage.entries()].sort(([a], [b]) => a.localeCompare(b)));
+    fs.writeFileSync(file, JSON.stringify(dump, null, 1) + '\n');
+    console.log(`\n--bless：已把 ${totalNow} 条${what}键名（${byPage.size} 个页面）写进 ${file}`);
+    return;
+  }
+  if (FLOW_FILTER) {
+    console.log(`\n· 只跑了部分流程（WALK_FLOW），本轮不比${what}棘轮`);
+    return;
+  }
+  const base = loadBase(file, minKeys, what);
+  let addedTotal = 0;
+  let shrankTotal = 0;
+  for (const [k, keys] of byPage) {
+    const bs = base[k];
+    if (!bs) {
+      fail(`页面 ${k} 在 ${file} 的基线里没有条目（新增了页面？跑 --bless 之后在注释里写明为什么涨）`);
+      continue;
+    }
+    const bset = new Set(bs);
+    const nset = new Set(keys);
+    const added = keys.filter((x) => !bset.has(x));
+    const gone = bs.filter((x) => !nset.has(x));
+    addedTotal += added.length;
+    shrankTotal += gone.length;
+    if (added.length) {
+      fail(
+        `${k} 冒出 ${added.length} 个${what}的控件（基线 ${bs.length} 条，本轮 ${keys.length} 条）：`
+        + `${added.slice(0, 8).join(' 、')}${added.length > 8 ? ` …另有 ${added.length - 8} 个` : ''}。`
+        + `补一条真动作 / 弹窗枚举，或确认确实不需要碰再 --bless 并写明理由`,
+      );
+    } else if (gone.length) {
+      console.log(`  · ${k} ${what}少了 ${gone.length} 个（可以 --bless 收掉基线）`);
+    }
+  }
+  // 基线里有、这一轮整页扫不到 → 页面被删了或进不去了，同样是信号
+  for (const k of Object.keys(base)) {
+    if (!byPage.has(k)) {
+      fail(`基线 ${file} 里有页面 ${k}（${base[k].length} 条），这一轮却没登记到任何"${what}"的控件 —— 页面被删了？还是这个角色进不去 / 看不见它了？`);
+    }
+  }
+  if (!addedTotal && !shrankTotal) console.log(`  · ${what}与基线逐键一致（既不涨也不减）`);
+}
+
 
 /** 走查用的测试账号（每次跑现建，跑完随临时库一起消失；名字带随机后缀，外部实例上也不会撞车） */
 const stamp = Date.now().toString(36).toUpperCase().slice(-5);
@@ -380,44 +439,17 @@ function report() {
     fail(`${unclaimed.length} 个控件记了"已操作"却不知道被谁点的：${unclaimed.slice(0, 6).join('、')}`
       + '（`ledger.touch()` 少了第三个参数，按角色分列的口径就废了）');
   }
-  if (BLESS) {
-    const dump = Object.fromEntries([...byPage.entries()].sort(([a], [b]) => a.localeCompare(b)));
-    fs.writeFileSync(BASE_FILE, JSON.stringify(dump, null, 1) + '\n');
-    const n = [...byPage.values()].reduce((a, v) => a + v.length, 0);
-    console.log(`\n--bless：已把 ${n} 条未覆盖键名（${byPage.size} 个页面）写进 ${BASE_FILE}`);
-  } else if (FLOW_FILTER) {
-    console.log('\n· 只跑了部分流程（WALK_FLOW），本轮不比未覆盖棘轮');
+  syncBaseline({ file: BASE_FILE, byPage, what: '从没被操作过', minKeys: 60 });
+  // 第二条棘轮：仓管**进得去的那些页面上、却没被仓管自己点过**的控件。它比总数更能说明问题 ——
+  // "点过 103 个"里如果 72 个只有 admin 点过，那仓管日常那条线其实没验完
+  const whPages = new Set(pagesForRole('WAREHOUSE').map((n) => n.key).concat('@header'));
+  const byWh = ledger.untouchedInPages('WAREHOUSE', whPages);
+  const whTotal = [...byWh.values()].reduce((a, v) => a + v.length, 0);
+  fs.writeFileSync(path.join(OUT, 'warehouse-untouched.txt'), [...byWh.entries()].map(([k, v]) => `${k}::${v.join('\n')}`).join('\n') + '\n');
+  if (!ROLES_TO_WALK.some((a) => a.role === 'WAREHOUSE')) {
+    console.log('\n· 本轮没跑 WAREHOUSE 角色（WALK_ROLES 筛掉了），仓管动线棘轮跳过比对');
   } else {
-    const base = loadBase();
-    let addedTotal = 0;
-    let shrankTotal = 0;
-    for (const [k, keys] of byPage) {
-      const bs = base[k];
-      if (!bs) {
-        fail(`页面 ${k} 在基线里没有条目（新增了页面？跑 --bless 之后在上面注释写明为什么涨）`);
-        continue;
-      }
-      const bset = new Set(bs);
-      const nset = new Set(keys);
-      const added = keys.filter((x) => !bset.has(x));
-      const gone = bs.filter((x) => !nset.has(x));
-      addedTotal += added.length;
-      shrankTotal += gone.length;
-      if (added.length) {
-        fail(
-          `${k} 冒出 ${added.length} 个从没被操作过的控件（基线 ${bs.length} 条，本轮未覆盖 ${keys.length} 条）：`
-            + `${added.slice(0, 8).join(' 、')}${added.length > 8 ? ` …另有 ${added.length - 8} 个` : ''}。`
-            + `补一条真动作 / 弹窗枚举，或确认确实不需要碰再 --bless 并写明理由`,
-        );
-      } else if (gone.length) {
-        console.log(`  · ${k} 未覆盖少了 ${gone.length} 个（可以 --bless 收掉基线）`);
-      }
-    }
-    // 基线里有、这一轮整页扫不到 → 页面被删了或进不去了，同样是信号
-    for (const k of Object.keys(base)) {
-      if (!byPage.has(k)) fail(`基线里有页面 ${k}（${base[k].length} 条），这一轮却没登记到任何未覆盖控件 —— 页面被删了？还是那一页根本进不去？`);
-    }
-    if (!addedTotal && !shrankTotal) console.log('  · 未覆盖控件与基线逐键一致（既不涨也不减）');
+    syncBaseline({ file: WH_FILE, byPage: byWh, what: '仓管看得见却没点过', minKeys: 10 });
   }
   fs.writeFileSync(path.join(OUT, 'untouched.txt'), untouched.join('\n') + '\n');
   fs.writeFileSync(
@@ -463,6 +495,10 @@ function report() {
       '这一列不是缺陷清单，是**下一步该补哪条动线的依据**：仓管天天要用、却只有管理员那条流程点过的入口，',
       '说明从他那条路径从来没验证过（菜单和 403 只证明"进不去"，不证明"进得去的人做得完这件事"）。',
       '',
+      `**仓管动线棘轮**：仓管看得见、却从没被仓管自己点过的控件 **${whTotal} 个**，`
+      + `逐键钉在 ${WH_FILE}（只许变短）。口径是保守的：只算"他能进去的页面 + 直达 URL 时扫得到"的控件，`,
+      '弹窗 / 抽屉那一片是 admin 那一轮推开的（`roles` 里没有仓管），天然不在这个数里 —— 所以它只会低估仓管动线的覆盖，不会高估。',
+      '',
       '## 问题',
       '',
       ...(fails.length ? fails.map((f) => `- ${f}`) : ['- 无']),
@@ -483,6 +519,10 @@ function report() {
   console.log(
     `按角色分列：${roleLine || '一个都没记上'}（同一个控件谁点过都算，之和可以大于"点过"总数）；`
       + `其中 ${adminOnly.length} 个只有 ADMIN 点过 —— 那是"仓管日常要用、我们从他那条动线从没走通过"的候选清单`,
+  );
+  console.log(
+    `仓管动线：他**看得见**却从没被他自己点过的控件 ${whTotal} 个`
+      + `（清单 → .artifacts/walkthrough/warehouse-untouched.txt；棘轮 → ${WH_FILE}，只许变短）`,
   );
   console.log(`角色权限档位对得上：${Object.keys(ROLE_PERMISSIONS).join('/')}（依据 shared/constants.ts）`);
   if (all.length) {

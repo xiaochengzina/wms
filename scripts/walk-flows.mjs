@@ -15,7 +15,7 @@ import { readNav } from './lib/nav.mjs';
 export const FLOWS = [
   {
     page: '/screen',
-    role: 'ADMIN',
+    role: 'WAREHOUSE',
     label: '大屏扫一台机器，定位弹窗必须给出它所在的那一格（回车与「定位库位」两条路径都走）',
     async run(t) {
       const row = await pickInStock(t);
@@ -219,7 +219,7 @@ export const FLOWS = [
   },
   {
     page: '/stocktake',
-    role: 'ADMIN',
+    role: 'WAREHOUSE',
     label: '盘点抽屉：取消不结束 → 结束报差异 → 按盘亏开单取消不建单 → 收尾作废',
     async run(t) {
       // 这一条补的是 `POPUP_COVER` 里的 gap：`结束盘点` 藏在抽屉里，走查的枚举表不做两级展开，
@@ -960,7 +960,7 @@ export const FLOWS = [
   },
   {
     page: '/screen',
-    role: 'ADMIN',
+    role: 'WAREHOUSE',
     label: '大屏侧栏的「查看全部」「全部记录」必须真的把人带到那一页（它们是没有 href 的 a）',
     async run(t) {
       // `Typography.Link` 渲染成**没有 href 的 `<a>`**：`getByRole('button')` 数不到它，
@@ -981,8 +981,133 @@ export const FLOWS = [
       return '查看全部 → /models；全部记录 → /history';
     },
   },
-];
+  {
+    page: '/inbound',
+    role: 'WAREHOUSE',
+    label: '仓管办一台客户退货入库：选一台已售出的机器入回我指定那一格，再撤销这张退货单',
+    async run(t) {
+      // 退货入库是仓管写得最勤的入库形态（销售的「出库」那条已经有了，反过来这一条以前
+      // 只有弹窗枚举点开过、一律取消）。它一次动三处：SN 状态、库位归属、库存余额与流水。
+      const sold = (await t.api('/stock/serials?status=SOLD&pageSize=1'))?.items?.[0];
+      if (!sold) throw new Error('演示库里没有「已售出」的机器，退货入库这条没法测');
+      const sc = await t.api('/stock/screen');
+      const whId = (sc?.locations ?? []).find((l) => l.code === sold.location?.code)?.warehouseId
+        ?? (sc?.warehouses ?? [])[0]?.id;
+      const wh = (sc?.warehouses ?? []).find((w) => w.id === whId) ?? (sc?.warehouses ?? [])[0];
+      if (!wh) throw new Error('临时实例里没有仓库，退货入库这条走不下去');
+      // 挑一格"放得下"的：限容货架满了会被容量守卫拦下（那是另一条流程在验的，不是这里的错）
+      const target = (sc?.locations ?? []).find((l) => l.warehouseId === wh.id
+        && l.code !== sold.location?.code && (l.capacity == null || (l.qty ?? 0) < l.capacity));
+      if (!target) throw new Error(`仓库 ${wh.name} 里没有"还有位置"的库位，退货入库这条没法测`);
 
+      await t.goto('/inbound');
+      await t.tap('/inbound', '客户退货入库');
+      await t.fillField('/inbound', '序列号', sold.sn);
+      await t.selectOption('/inbound', '退回哪个仓库', wh.name);
+      await t.page.waitForTimeout(800);
+      await t.selectOption('/inbound', '放到哪个库位', target.code);
+      await t.tapModal('/inbound', '确认退货入库');
+      await t.page.waitForTimeout(2600);
+
+      const back = (await t.api(`/stock/serials?sn=${sold.sn}`))?.items?.[0];
+      if (back?.status !== 'IN_STOCK') {
+        t.fail(`界面上退货入库成功，接口里 ${sold.sn} 却是 ${back?.status}（应为在库）`);
+      }
+      if (back?.location?.code !== target.code) {
+        t.fail(`退货入库没落在我选的那一格：期望 ${target.code}，接口给的是 ${back?.location?.code ?? '未归位'}`);
+      }
+      // 单据侧：退货入库直接生成已确认单（只有 CONFIRMED 才动库存），且合计就是一台
+      const last = (await t.api('/inbound?pageSize=1'))?.items?.[0];
+      if (!last) throw new Error('退货入库之后 /inbound 列表第一页是空的（单子没建出来？）');
+      if (last.status !== 'CONFIRMED') t.fail(`退货入库单状态是 ${last.status}，应当直接 CONFIRMED（只有已确认才动库存）`);
+      if (last.totalQty !== 1) t.fail(`退货入库一台，单据合计却是 ${last.totalQty} 台`);
+      // 对账：这一入必须让"余额 == 在库 SN 数 / 流水重算"仍然成立（底线 2 与哨兵 G）。
+      // 界面提示与接口状态都对、账却歪了，是这套系统最难被看见的一类错
+      const v1 = await t.api('/stock/verify');
+      if (!v1?.ok) {
+        t.fail(`退货入库之后账实对不上（核了 ${v1?.checked} 条余额）：${JSON.stringify(v1?.issues ?? []).slice(0, 170)}`);
+      }
+
+      // 收尾：撤销这张退货单，机器必须回到「已售出」，不能留在库里占一格
+      const cancelled = await t.apiPost(`/inbound/${last.id}/cancel`, {});
+      if (!(cancelled?.status === 'CANCELLED' || cancelled?.ok)) {
+        t.fail(`撤销退货单没成功：${JSON.stringify(cancelled).slice(0, 90)}`);
+      }
+      await t.page.waitForTimeout(1500);
+      const undone = (await t.api(`/stock/serials?sn=${sold.sn}`))?.items?.[0];
+      if (undone?.status !== 'SOLD') {
+        t.fail(`撤销退货之后 ${sold.sn} 的状态是 ${undone?.status}（应回到已售出）—— 撤销没把库存冲回去`);
+      }
+      const v2 = await t.api('/stock/verify');
+      if (!v2?.ok) {
+        t.fail(`撤销退货之后账实对不上：${JSON.stringify(v2?.issues ?? []).slice(0, 170)}`);
+      }
+      const still = (sc?.locations ?? []).find((l) => l.id === target.id);
+      const afterQty = ((await t.api('/stock/screen'))?.locations ?? []).find((l) => l.id === target.id)?.qty ?? -1;
+      if (still && afterQty !== (still.qty ?? 0)) {
+        t.fail(`撤销之后 ${target.code} 的台数是 ${afterQty}，开局是 ${still.qty}（一入一出没对冲干净）`);
+      }
+      return `${sold.sn} 已售出 → 入回 ${target.code}（单 ${last.orderNo} 已确认）→ 撤销 → 回 ${undone?.status}`;
+    },
+  },
+  {
+    page: '/locations',
+    role: 'WAREHOUSE',
+    label: '仓管「按序列号移位」：扫一台在库的机器移到另一格，台数与落点都要跟着变，再移回原格',
+    async run(t) {
+      // 这个弹窗以前只被"推开看一眼"过（`DIALOGS:/locations:按序列号移位`），
+      // 而它是仓管整理货架最常用的入口：贴一串号 → 选目标格 → 一次移完。
+      // 移位不改库存数量，只改归属，所以断言落点是"台账与在库 SN 对得上"那一类。
+      const row = await pickInStock(t);
+      if (!row.location?.code) throw new Error(`${row.sn} 没有归属库位（未归位），移位这条没法测`);
+      const sc = await t.api('/stock/screen');
+      // `/stock/serials` 的 `location` 里**没有 warehouseId**（只有 id/code/name），
+      // 所以仓库要拿库位 id 回 `/stock/screen` 查 —— 直接读 `row.location.warehouseId`
+      // 会得到 undefined，筛出来的"可用库位"永远是空，症状长得像"这个仓库只有一个库位"
+      const homeLoc = (sc?.locations ?? []).find((l) => l.id === row.location.id)
+        ?? (sc?.locations ?? []).find((l) => l.code === row.location.code);
+      if (!homeLoc) throw new Error(`接口说 ${row.sn} 在 ${row.location.code}，但 /stock/screen 里没有这个库位`);
+      const target = (sc?.locations ?? []).find((l) => l.warehouseId === homeLoc.warehouseId
+        && l.id !== homeLoc.id && (l.capacity == null || (l.qty ?? 0) < l.capacity));
+      if (!target) throw new Error(`${homeLoc.code} 所在仓库没有别的可用库位，移位这条没法测`);
+      const fromQty = homeLoc.qty ?? -1;
+
+      await t.goto('/locations');
+      await t.tap('/locations', '按序列号移位');
+      await t.fill('/locations', '逐台扫码，或粘贴多个序列号', row.sn);
+      await t.page.waitForTimeout(900);
+      const modalText = (await t.page.locator('.ant-modal-wrap').filter({ hasText: '按序列号移位' }).last().innerText()).replace(/\s+/g, ' ');
+      if (!modalText.includes(row.sn)) t.fail(`贴了 ${row.sn}，弹窗里却没回显这台机器：${modalText.slice(0, 100)}`);
+      await t.selectOption('/locations', '选择目标库位', target.code);
+      await t.tapModal('/locations', '移动 1 台');
+      await t.page.waitForTimeout(2200);
+
+      const moved = (await t.api(`/stock/serials?sn=${row.sn}`))?.items?.[0];
+      if (moved?.location?.code !== target.code) {
+        t.fail(`界面上移完了，接口里 ${row.sn} 却在 ${moved?.location?.code ?? '未归位'}（应为 ${target.code}）`);
+      }
+      if (moved?.status !== 'IN_STOCK') t.fail(`移位不该改状态，接口却给 ${moved?.status}`);
+      const sc2 = await t.api('/stock/screen');
+      const tAfter = (sc2?.locations ?? []).find((l) => l.id === target.id)?.qty ?? -1;
+      const fAfter = (sc2?.locations ?? []).find((l) => l.id === homeLoc.id)?.qty ?? -1;
+      if (tAfter !== (target.qty ?? 0) + 1) {
+        t.fail(`移进来一台之后目标库位 ${target.code} 是 ${tAfter} 台（开局 ${target.qty}）—— 台数没跟着归属变`);
+      }
+      if (fAfter !== fromQty - 1) {
+        t.fail(`移走一台之后原库位 ${homeLoc.code} 还是 ${fAfter} 台（开局 ${fromQty}）—— 热力块台数没跟着归属变`);
+      }
+      // 收尾：移回原格（走接口，同一段服务代码，不再开一次弹窗）
+      await t.apiPost('/stock/move-location', { serialIds: [row.id], locationId: homeLoc.id });
+      await t.page.waitForTimeout(1500);
+      const home = (await t.api(`/stock/serials?sn=${row.sn}`))?.items?.[0];
+      if (home?.location?.code !== homeLoc.code) {
+        t.fail(`收尾没把 ${row.sn} 移回 ${homeLoc.code}（现在在 ${home?.location?.code ?? '未归位'}）`);
+      }
+      return `${row.sn}：${homeLoc.code} → ${target.code} → 移回（原格 ${fromQty} → ${fAfter} → 回位）`;
+    },
+  },
+
+];
 async function pickInStock(t) {
   const d = await t.api('/stock/serials?status=IN_STOCK&pageSize=1');
   const row = (d?.items ?? [])[0];

@@ -135,6 +135,13 @@ export async function inventory(page, within) {
         kind, label, nth: n, key: `${kind}|${label}`,
         hasOwnText: !!((el.textContent || '').trim()),
         inPagination: !!el.closest('.ant-pagination'),
+        // 这个控件是住在浮层里（弹窗 / 抽屉 / 下拉 / 气泡），还是页面本身的一部分？
+        // **按 DOM 位置判，不按"这次是谁、用什么范围扫到的"判**：
+        // 仓管动线那条账要用它区分两类控件 —— 页面级的控件如果仓管那一轮没扫到，
+        // 说明它被权限收口了（客户页的「新增客户」要 `partner:write`），仓管永远点不到，
+        // 记进"该点却没点"就是一笔**永远修不掉的账**；而浮层里的控件只有打开后才存在，
+        // 谁扫到的都不代表角色的可见性，所以照记
+        inOverlay: !!el.closest('.ant-modal-wrap, .ant-drawer-open, .ant-dropdown, .ant-popover, .ant-popconfirm'),
       });
     }
     return out;
@@ -431,6 +438,38 @@ export class Ledger {
     return [...this.seen.values()].filter((v) => v.touched && (v.touchedBy ?? []).length === 1 && v.touchedBy[0] === role);
   }
 
+  /**
+   * 某个角色**进得去的那些页面上、却从没被这个角色自己点过**的控件（按页面分组的键集合）。
+   *
+   * 和 `untouchedByPage()` 问的不是同一件事：那条问"有没有人碰过"，
+   * 这条问"**从他那条动线走没走通**"。
+   *
+   * 范围按**这个角色能不能进那一页**算（`pageKeys` 由调用方从 `pagesForRole()` 给），
+   * **不是**按"谁扫到了它"算。这个区别不是吹毛求疵：第一版用的是"扫到时的角色"，
+   * 于是把一条流程从仓管改回 admin 跑，抽屉里的控件就变成"仓管没扫到过"而**整批掉出统计** ——
+   * 棘轮反而变小，等于把"退化"奖成了"进步"。按可达页面算就没这个问题：
+   * 仓管进得去 /stocktake，那这一页上的控件不管是谁扫到的，只要仓管没点过就得记账。
+   *
+   * 但**页面级的控件要另加一问**：仓管那一轮扫到过吗？没扫到 = 它被权限收口了
+   * （客户页的「新增客户」要 `partner:write`，仓管进得去那一页却看不见这颗按钮）。
+   * 把这种记进"该点却没点"，是一笔**永远修不掉的账**，只会逼人 `--bless` 掩盖。
+   * 浮层里的控件（弹窗 / 抽屉 / 下拉）没这问题：它们只有打开后才存在，
+   * 谁扫到都不代表角色的可见性，所以照记 —— 依据是 DOM 位置（`inOverlay`），不是扫描范围。
+   */
+  untouchedInPages(role, pageKeys) {
+    const m = new Map();
+    for (const [full, v] of this.seen) {
+      if (!pageKeys.has(v.pageKey)) continue;
+      if ((v.touchedBy ?? []).includes(role)) continue;
+      if (!v.inOverlay && !(v.roles ?? []).includes(role)) continue;
+      const list = m.get(v.pageKey) ?? [];
+      list.push(full.slice(`${v.pageKey}::`.length));
+      m.set(v.pageKey, list);
+    }
+    for (const [k, list] of m) m.set(k, [...new Set(list)].sort());
+    return m;
+  }
+
   untouched() {
     return [...this.seen.entries()].filter(([, v]) => !v.touched).map(([k]) => k);
   }
@@ -500,9 +539,16 @@ export function makeToolkit({ page, role, ledger, apiCall, apiCallPost, baseUrl,
    */
   async function resolveSelect(pageKey, label) {
     const hit = await findControl(pageKey, label, '下拉');
+    // `hit.label` 是**去过空白**的（`inventory()` 取 Form.Item 标签时把空白全删了），
+    // 而 DOM 里的标签写着「放到哪个库位（留空 = 放回它原来那一格）」这种带空格的文案 ——
+    // 直接 `hasText: hit.label` 就永远匹配不上（实测报成"按两种写法都没找到这个控件"）。
+    // 所以按字符之间允许空白的正则去匹配。
+    const loose = (text) => new RegExp(
+      String(text).split('').map((c) => c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s*'),
+    );
     const byItem = page
       .locator('.ant-form-item')
-      .filter({ has: page.locator('label').filter({ hasText: hit.label }) })
+      .filter({ has: page.locator('label').filter({ hasText: loose(hit.label) }) })
       .locator('.ant-select')
       .first();
     const sel =
