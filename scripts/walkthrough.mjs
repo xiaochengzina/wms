@@ -15,8 +15,9 @@ import path from 'node:path';
 import { startWalk, readNav, pagesForRole, inventory, Ledger, runDialogs, makeToolkit } from './lib/walk.mjs';
 import { FLOWS } from './walk-flows.mjs';
 import { DIALOGS, WALK_ASK } from './walk-dialogs.mjs';
+import { PERMISSION_CONTROLS } from './walk-perms.mjs';
 import { WAIT } from './lib/browser.mjs';
-import { ROLE_PERMISSIONS } from '../src/shared/constants.ts';
+import { ROLE_PERMISSIONS, hasPermission } from '../src/shared/constants.ts';
 import { namesReferencedElsewhere, referencedElsewhere, isDialogPrimary } from './lib/other-checks.mjs';
 
 /**
@@ -83,6 +84,7 @@ const ROLES_TO_WALK = (want.length ? want : ['ADMIN', 'WAREHOUSE', 'SALES', 'MAN
   .filter(Boolean);
 
 const BLESS = process.argv.includes('--bless');
+const nz = (v) => String(v ?? '').replace(/\s+/g, '');
 const OUT = path.resolve('.artifacts', 'walkthrough');
 fs.mkdirSync(OUT, { recursive: true });
 
@@ -91,6 +93,9 @@ const { inst, problems } = walk;
 const ledger = new Ledger();
 const fails = [];
 const matrix = [];
+/** 页内权限收口的判定次数（防止整段被静默跳过：一条都没判就等于没测） */
+let permChecks = 0;
+let permAbsentChecks = 0;
 
 const cookieJar = new Map();
 
@@ -183,6 +188,37 @@ async function main() {
         const items = await inventory(page);
         if (items.length === 0) fail(`[${acc.role}] ${n.key} 上一个可操作控件都没扫到 —— 台账在这页是瞎的，不算通过`);
         ledger.observe(n.key, acc.role, items);
+        // 页内控件的权限收口（菜单与 403 之外的那一半矩阵）
+        for (const ctl of PERMISSION_CONTROLS) {
+          if (ctl.page !== n.key) continue;
+          const want = hasPermission(acc.role, ctl.perm);
+          const hit = items.find((i) => i.kind === ctl.kind && nz(i.label).includes(nz(ctl.label)));
+          permChecks += 1;
+          if (ctl.mode === 'absent') {
+            permAbsentChecks += 1;
+            if (want && !hit) {
+              fail(`[${acc.role}] ${n.key} 上应有「${ctl.label}」（这个角色有 ${ctl.perm}），却没扫到 —— 收口条件写反了？`);
+            }
+            if (!want && hit) {
+              fail(
+                `[${acc.role}] ${n.key} 出现了「${ctl.label}」，但这个角色没有 ${ctl.perm} —— `
+                + '页内按钮没按权限收口（点下去只会得到一个用户看不懂的 403）',
+              );
+            }
+          } else {
+            if (!hit) {
+              fail(`[${acc.role}] ${n.key} 上找不到「${ctl.label}」，这条权限断言的标签或种类该更新了`);
+              continue;
+            }
+            const disabled = await page
+              .locator('button', { hasText: hit.label })
+              .first()
+              .isDisabled()
+              .catch(() => undefined);
+            if (want && disabled === true) fail(`[${acc.role}] ${n.key} 的「${ctl.label}」被禁用了，但这角色有 ${ctl.perm}`);
+            if (!want && disabled === false) fail(`[${acc.role}] ${n.key} 的「${ctl.label}」可点，但这个角色没有 ${ctl.perm}`);
+          }
+        }
       }
     }
   }
@@ -283,6 +319,18 @@ function report() {
     fail(`登记了 ${walk.planned.length} 条"预期被拒"的请求但没有发生：`
       + walk.planned.map((x) => `${x.method} ${x.url}`).join('、'));
   }
+
+  // 权限收口那段必须真的判过：一次没判 = 表格写错了页面或标签，静默通过比不测更糟
+  // 期望次数 = 每条断言 ×「能进那一页的角色」数（进不去的角色走的是 403 分支，本来就不该判）
+  const permExpected = PERMISSION_CONTROLS.reduce(
+    (acc, ctl) => acc + ROLES_TO_WALK.filter((a) => pagesForRole(a.role).some((n) => n.key === ctl.page)).length,
+    0,
+  );
+  if (permChecks < permExpected) {
+    fail(`页内权限收口只判了 ${permChecks} 次，应为 ${permExpected} 次（${PERMISSION_CONTROLS.length} 条 × ${ROLES_TO_WALK.length} 个角色）—— `
+      + '多半是某条断言的 page/kind/label 对不上界面了');
+  }
+  if (permAbsentChecks === 0) fail('权限收口里 `absent` 那几种一个都没判到（角色进不去那些页？还是标签全变了）');
 
   // 台账自己不能是空的：空台账 = 扫不到控件 = 这条门禁在骗人
   if (seenTotal < 60) {
