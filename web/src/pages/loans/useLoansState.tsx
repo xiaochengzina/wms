@@ -180,7 +180,10 @@ export function useLoansState() {
       setFilters(v);
     },
     resetFilters: () => {
-      form.setFieldsValue(INITIAL);
+      // 同 `Query.tsx` 那条：`setFieldsValue(INITIAL)` 只清它列出的键，将来在筛选卡里加一个字段
+      // 却忘了加进 `INITIAL`，「重置」就会留下一个"看着还筛着、其实没筛"的状态。
+      // `resetFields()` 回到 `<Form initialValues>`，加字段时不会漏。
+      form.resetFields();
       setPage(1);
       setFilters(INITIAL);
     },

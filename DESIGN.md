@@ -131,6 +131,14 @@
      换成 AutoComplete 而 30 秒超时，看着像页面坏了，其实只是选择器没了目标；
   2. 占位符不是可访问名，读屏软件拿不到 —— 框旁边那个文字要用 `<label htmlFor>` 关联，
      别用裸 `Typography.Text`。
+- **`Select` 的候选是虚拟列表，而且 v6 换了容器类名**：一次只渲染约 9 项，**其余的不在 DOM 里**；
+  滚动容器 v5 叫 `.rc-virtual-list-holder`，v6 由 `OptionList` 传 `prefixCls = ant-select` +
+  `-dropdown-list`，渲染成 `.ant-select-dropdown-list-holder`。脚本要按 `[class*="-list-holder"]`
+  结尾匹配再滚（`scripts/lib/walk.mjs` 的 `revealOption`）。写死任一代的类名，症状都是
+  "候选里找不到那一项"，**看着像产品少了个选项**（2026-11-30 找新建的第 11 个库位就是这样红的）。
+- **选中之后占位符节点会被清空**：所以"按下拉自己的文本定位"只在选择前有效，跨选择定位要按
+  `Form.Item` 的 label 找（`resolveSelect` 两级兜底：先标签、再自身文本）。同理，台账里下拉的
+  **身份键**也必须取标签 —— 取占位符会让同一个控件在同一次运行里变成两个键。
 - **输入框一律 `autoComplete="off"`**（关掉浏览器的"记忆填充"下拉：共用工位时上一个人输的内容
   会留给下一个人）。密码框例外，必须是 `current-password` / `new-password`（那是密码管理器语义）；
   登录页的账号框用 `username` 与它配对。这条由 `test:conventions` 第 11 条按**起始标签的完整属性区间**

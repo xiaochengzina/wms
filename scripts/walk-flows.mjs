@@ -9,6 +9,9 @@
  * 真值一律从接口拿，不从界面拿。工具集（tap / fill / selectOption）会把这次操作记进台账，
  * 记不上就抛错。
  */
+import fs from 'node:fs';
+import { readNav } from './lib/nav.mjs';
+
 export const FLOWS = [
   {
     page: '/screen',
@@ -243,6 +246,49 @@ export const FLOWS = [
       await t.page.waitForTimeout(700);
       const after = await t.api(`/stocktakes/${row.id}`);
       if (after?.status !== row.status) t.fail(`取消之后盘点单状态从 ${row.status} 变成 ${after?.status} —— 「再盘一会儿」不该把单结束掉`);
+      // ---- 扫码登记：抽屉里那个扫码框与那颗「登记」以前没人真填过（弹窗枚举一律取消），
+      // 而"扫进去的号到底进了这张单没有"是盘点抽屉**唯一**的写入。两条路径都要走，
+      // 因为它们是两段代码：粘贴进去点「登记」= 一次提交多个；扫码枪以回车收尾 = **当场直接登记**
+      // （`onKeyDown` 里 Enter 直接调 `submitScan`，所以按过回车之后"本次待登记"会回到 0，
+      // 而不是停在 1 —— 第一版我把这条断言写反了，红在正确行为上）
+      const detail0 = await t.api(`/stocktakes/${row.id}`);
+      const free = (detail0?.items ?? []).filter((i) => i.expected && !i.scannedAt);
+      if (free.length < 2) throw new Error(`这张盘点单只剩 ${free.length} 条未登记的应盘明细，登记这两条腿没法验`);
+      const drawerText = () => t.page.locator('.ant-drawer-open');
+
+      // 路径 A：粘贴两个号、**不按回车**，点「登记」
+      const pasted = `${free[0].sn} ${free[1].sn}`;
+      await t.fill('/stocktake', '光标放这里逐台扫码', pasted);
+      await t.page.waitForTimeout(800);
+      let hint = (await drawerText().innerText()).replace(/\s+/g, '');
+      if (!hint.includes('本次待登记2个')) {
+        t.fail(`粘了 2 个号，抽屉里那句"本次待登记"不是 2 个：${hint.slice(hint.indexOf('本次待登记'), hint.indexOf('本次待登记') + 24)}`);
+      }
+      await t.tapModal('/stocktake', '登记');
+      await t.page.waitForTimeout(2200);
+      let detail1 = await t.api(`/stocktakes/${row.id}`);
+      for (const it of [free[0], free[1]]) {
+        const got = (detail1?.items ?? []).find((x) => x.sn === it.sn);
+        if (!got?.scannedAt) t.fail(`点「登记」之后接口里 ${it.sn} 的 scannedAt 还是空（登记没落到库）`);
+      }
+      hint = (await drawerText().innerText()).replace(/\s+/g, '');
+      if (!hint.includes('本次待登记0个')) t.fail(`登记之后"本次待登记"没归零（框里的内容还留着？）：${hint.slice(hint.indexOf('本次待登记'), hint.indexOf('本次待登记') + 24)}`);
+
+      // 路径 B：回车 = 直接登记（扫码枪的用法）
+      await t.fill('/stocktake', '光标放这里逐台扫码', free[2] ? free[2].sn : '');
+      await t.page.locator('.ant-drawer-open textarea').first().press('Enter');
+      await t.page.waitForTimeout(2200);
+      detail1 = await t.api(`/stocktakes/${row.id}`);
+      if (free[2]) {
+        const got2 = (detail1?.items ?? []).find((x) => x.sn === free[2].sn);
+        if (!got2?.scannedAt) t.fail(`按回车之后 ${free[2].sn} 没被登记（扫码枪那种用法走不通）`);
+      }
+      const exp = detail1?.stat?.expected ?? 0;
+      const wantMissing = exp - (free[2] ? 3 : 2);
+      if ((detail1?.stat?.scannedExpected ?? 0) !== (free[2] ? 3 : 2)) {
+        t.fail(`登记了 ${free[2] ? 3 : 2} 台，接口说的"已盘到"却是 ${detail1?.stat?.scannedExpected}`);
+      }
+
       // 上一段验的是"取消不该结束"。这一段真的把它结束掉 ——
       // `按盘亏开单` 那两颗按钮的出现条件是 `status === 'DONE' && missing > 0`，
       // 也就是**不结束就永远点不到**，这正是它一直挂在 gap 里的原因。
@@ -256,7 +302,11 @@ export const FLOWS = [
       if (done?.status !== 'DONE') throw new Error(`点「确认结束」之后状态是 ${done?.status}，应当是 DONE`);
       const alertText = (await t.page.locator('.ant-drawer-open .ant-alert').first().innerText().catch(() => '')).replace(/\s+/g, ' ');
       if (!/盘亏（未盘到）\d+ 台/.test(alertText)) {
-        t.fail(`结束后抽屉顶部没报出差异数（应盘一台都没登记，未盘到就该是 N 台）：${alertText.slice(0, 90)}`);
+        t.fail(`结束后抽屉顶部没报出差异数：${alertText.slice(0, 90)}`);
+      } else if (!alertText.replace(/\s+/g, '').includes(`盘亏（未盘到）${wantMissing}台`.replace(/\s+/g, ''))) {
+        // 上面刚登记了 1 台，未盘到必须是"应盘 - 1"。这条断言同时钉住两件事：
+        // **登记的号真的算进来了**，以及**结束时报的差异数与列表用的是同一个口径**
+        t.fail(`已登记到 ${detail1?.stat?.scannedExpected} 台（应盘 ${exp}），结束时的差异却没说未盘到 ${wantMissing} 台：${alertText.slice(0, 100)}`);
       }
       // 差异开单：确认框必须点名"未盘到的 N 台"与目标类型，**点取消之后不许多出任何单据**
       if ((await t.page.locator('.ant-drawer-open button', { hasText: '按盘亏开报废' }).count()) === 0) {
@@ -298,9 +348,19 @@ export const FLOWS = [
       }
       await t.page.keyboard.press('Escape');
       await t.waitForOverlayGone();
-      const cleaned = await t.apiPost(`/stocktakes/${row.id}/cancel`, {});
-      if (cleaned?.status !== 'CANCELLED') t.fail(`收尾没把这张自检单作废：${JSON.stringify(cleaned).slice(0, 80)}`);
-      return `${row.code}：取消不结束 → 结束报差异 → 盘亏开单取消不建单 → 收尾作废`;
+      // 收尾的作废也走界面（`链接|作废` 以前只被弹窗枚举打开过确认框、然后取消，从没点到底）
+      await t.goto('/stocktake');
+      await t.tapInRow('/stocktake', row.code, '作废', '链接');
+      const askCancel = await t.confirm();
+      await askCancel.waitFor({ timeout: 20_000 });
+      const cText = (await askCancel.innerText()).replace(/\s+/g, ' ');
+      if (!cText.includes(row.code)) t.fail(`作废确认框没点出是哪张单：${cText.slice(0, 90)}`);
+      if (!cText.includes('不会改动任何库存数据')) t.fail(`作废确认框没说清它不动库存（这句是用户敢不敢点的依据）：${cText.slice(0, 90)}`);
+      await askCancel.getByRole('button', { name: /确\s*定\s*作\s*废/ }).click({ timeout: 15_000 });
+      await t.page.waitForTimeout(2200);
+      const cancelled = await t.api(`/stocktakes/${row.id}`);
+      if (cancelled?.status !== 'CANCELLED') t.fail(`界面作废之后状态是 ${cancelled?.status}（应为 CANCELLED）`);
+      return `${row.code}：取消不结束 → 粘贴 2 台点「登记」+ 回车直接登记 1 台 → 结束报差异（未盘到 ${wantMissing}）→ 盘亏开单取消不建单 → 界面作废收尾`;
     },
   },
   {
@@ -395,10 +455,530 @@ export const FLOWS = [
         if (!gone) await t.page.waitForTimeout(500);
       }
       if (!gone) t.fail(`停用之后默认列表里一直能看到「${name2}」（列表没跟着失效重取，或停用没从列表隐藏）`);
-      // 「启用」这一腿留在外面：它必须先把状态筛到「已停用」才点得到（客户与仓库在这点上不同，
-      // 仓库列表本来就显示已停用项）。筛选项的选择器写法与 `selectOption` 的假设不一致，
-      // 硬塞进来只会得到一条 45 秒超时的假故障 —— 记在这里，不当已覆盖。
-      return `${one?.code ?? id} 建 → 改名 → 停用（列表隐藏 + 接口 active=false；收尾留停用，客户没有删除接口）`;
+      // 「启用」这一腿要先把状态筛到「已停用」才点得到（默认列表把已停用的隐藏掉，就是上面那句断言）。
+      // 上一版在这里写的是"做不了"：`selectOption` 只会按下拉自己的文本找，而这个下拉的标签来自
+      // Form.Item，于是永远定位不到（45 秒超时）。工装改成"先按 Form.Item 标签、再按自身文本"之后
+      // 这一腿就走通了 —— 顺带把"筛到已停用 → 启用 → 回到默认列表"这条真实动线覆盖掉。
+      await t.selectOption('/customers', '状态', '已停用');
+      await t.tap('/customers', '查询');
+      await t.page.waitForTimeout(1600);
+      if (!(await t.page.locator('body').innerText()).includes(name2)) {
+        t.fail(`把状态筛到「已停用」再查询，列表里反而看不到刚停用的「${name2}」（筛选口径和界面标签不一致）`);
+      }
+      await t.tapInRow('/customers', name2, '启用');
+      const ask2 = await t.confirm();
+      await ask2.waitFor({ timeout: 20_000 });
+      const onText = (await ask2.innerText()).replace(/\s+/g, ' ');
+      if (!onText.includes('重新启用客户')) t.fail(`启用确认框的标题没说是哪个客户：${onText.slice(0, 90)}`);
+      if (!onText.includes('启用后它会重新出现在客户下拉里')) t.fail(`启用确认框没讲清后果：${onText.slice(0, 90)}`);
+      await ask2.getByRole('button', { name: /确\s*认\s*启\s*用/ }).click({ timeout: 15_000 });
+      await t.page.waitForTimeout(1600);
+      const on = await look(name2);
+      if (on?.active !== true) t.fail(`界面启用后接口 active 仍是 ${on?.active}`);
+      return `${on?.code ?? id} 建 → 改名 → 停用（列表隐藏 + active=false）→ 筛「已停用」→ 启用（active=true）；客户没有删除接口，留启用态`;
+    },
+  },
+  {
+    page: '/screen',
+    role: 'ADMIN',
+    label: '每一页的「刷新」都必须真的重新打一次接口',
+    async run(t) {
+      // 为什么值得单开一条：14 个页面各有一颗「刷新」，全是 `onClick={() => refetch()}` 这种一行代码。
+      // 一行代码被改掉（漏了参数、换成 invalidate 却不等、按钮 disabled 条件写反）不会让任何接口回归变红，
+      // 用户看到的却是"点了没反应"。台账里这批键长期算"没人碰过"，就是因为它没人点。
+      const flat = (v) => String(v ?? '').replace(/\s+/g, '');
+      let mode = 'idle';
+      let load = [];
+      let after = [];
+      const onReq = (r) => {
+        if (r.method() !== 'GET' || !r.url().includes('/api/')) return;
+        const p = new URL(r.url()).pathname;
+        if (mode === 'load') load.push(p);
+        else if (mode === 'after') after.push(p);
+      };
+      t.page.on('request', onReq);
+      const done = [];
+      const none = [];
+      try {
+        for (const n of readNav()) {
+          load = [];
+          mode = 'load';
+          await t.goto(n.key);
+          await t.page.waitForTimeout(700);
+          mode = 'idle';
+          const items = await t.observe(n.key);
+          // 「刷新」在入库页是纯图标按钮（aria-label「刷新草稿列表」），在别处是带文字的按钮 ——
+          // 按 `inventory()` 记下的结构标记分流，不按文案猜
+          const ref = items.find((i) => i.kind === '按钮' && flat(i.label).startsWith('刷新') && !i.inPagination);
+          if (!ref) {
+            none.push(n.key);
+            continue;
+          }
+          after = [];
+          mode = 'after';
+          if (ref.hasOwnText) await t.tap(n.key, '刷新');
+          else await t.tapAria(n.key, ref.label);
+          await t.page.waitForTimeout(1600);
+          mode = 'idle';
+          if (!after.length) {
+            t.fail(`${n.key} 点「${ref.label}」之后 1.6 秒内一个接口都没发 —— 那颗按钮是死的（或被 loading 卡住了）`);
+            continue;
+          }
+          if (!after.some((p) => load.includes(p))) {
+            t.fail(
+              `${n.key} 点「${ref.label}」发的是 ${[...new Set(after)].join(' ')}，`
+              + `可这一页加载时打的是 ${[...new Set(load)].join(' ') || '（一个都没记到）'} —— 刷的不是这份数据`,
+            );
+            continue;
+          }
+          done.push(n.key);
+        }
+      } finally {
+        t.page.off('request', onReq);
+      }
+      if (done.length < 8) {
+        t.fail(`只有 ${done.length} 页验到「刷新」真在重新取数（少于 8 页 = 这一段等于没跑到东西）`
+          + `｜没有刷新入口的页：${none.join(' ') || '无'}`);
+      }
+      return `${done.length} 页的「刷新」都真发了接口；没有该入口的：${none.join(' ') || '无'}`;
+    },
+  },
+  {
+    page: '/users',
+    role: 'ADMIN',
+    label: '每一页筛选区：选条件点「查询」必须把条件带进请求，点「重置」必须退回默认条件',
+    async run(t) {
+      const flat = (v) => String(v ?? '').replace(/\s+/g, '');
+      const qsOf = (u) => {
+        try {
+          return Object.fromEntries(new URL(u).searchParams.entries());
+        } catch {
+          return {};
+        }
+      };
+      const pathOf = (u) => {
+        try {
+          return new URL(u).pathname;
+        } catch {
+          return String(u);
+        }
+      };
+      const pages = [];
+      const skipped = [];
+      // 监听器**只装一次**（原来每轮 `on` 一个闭包、`off` 传的却是另一个引用，摘不掉）
+      let mode = 'idle';
+      const load = [];
+      let urls = [];
+      const onReq = (r) => {
+        if (r.method() !== 'GET' || !r.url().includes('/api/')) return;
+        if (mode === 'load') load.push(r.url());
+        else if (mode === 'watch') urls.push(r.url());
+      };
+      // 列表内容的"指纹"：行数 + 正文长度 + 开头一段。
+      // **本地筛选的页面**（账号管理就是：接口一次取全、筛在浏览器里做）不会发第二个请求，
+      // 那种情况下唯一诚实的证据是"列表真的变了" —— 拿"没发请求"判红就是把正确行为报成缺陷
+      const tableSig = async () => {
+        const tb = t.page.locator('tbody').first();
+        const txt = (await tb.innerText().catch(() => '')).replace(/\s+/g, '');
+        return `${await tb.locator('tr').count()}|${txt.length}|${txt.slice(0, 120)}`;
+      };
+      t.page.on('request', onReq);
+      try {
+        for (const n of readNav()) {
+          load.length = 0;
+          mode = 'load';
+          await t.goto(n.key);
+          await t.page.waitForTimeout(700);
+          mode = 'idle';
+          const rowsBase = await tableSig();
+          const items = await t.observe(n.key);
+          const qBtn = items.find((i) => i.kind === '按钮' && flat(i.label) === '查询');
+          if (!qBtn) continue;
+          // 分页器里的"每页 N 条"不是筛选条件，按结构排除（写 `!label.includes('条/页')` 是猜文案）
+          const sels = items.filter((i) => i.kind === '下拉' && !i.inPagination && i.label !== '(无名)');
+          if (!sels.length) {
+            skipped.push(`${n.key}（有「查询」但没有可选的下拉）`);
+            continue;
+          }
+          const tried = [];
+          let hit = null;
+          // 一页上往往有好几个"下拉"：`SpecAutoComplete`（型号 / CPU 那几格）要边打字才有候选项，
+          // 它不是筛选下拉。读不到选项就换下一个候选，而不是把整页判红 ——
+          // 判据失败的原因必须是"筛了等于没筛"，不是"我的通用定位法覆盖不到某种组件"
+          for (const cand of sels.slice(0, 3)) {
+            const opts = await t.selectOptions(n.key, cand.label).catch((e) => {
+              tried.push(`「${cand.label}」${String(e.message).split('\n')[0].slice(0, 70)}`);
+              return [];
+            });
+            if (!opts.length) continue;
+            for (let i = 0; i < Math.min(3, opts.length) && !hit; i += 1) {
+              urls = [];
+              mode = 'watch';
+              const want = await t.pickOptionNth(n.key, cand.label, i).catch((e) => {
+                tried.push(`「${cand.label}」选「${opts[i]}」失败：${String(e.message).split('\n')[0].slice(0, 80)}`);
+                return null;
+              });
+              if (want === null) {
+                mode = 'idle';
+                continue;
+              }
+              await t.tap(n.key, '查询');
+              await t.page.waitForTimeout(1500);
+              mode = 'idle';
+              const now = urls[urls.length - 1];
+              const rowsNow = await tableSig();
+              // **没有新请求不等于按钮是死的**：选中的值正好等于当前条件时查询键没变，
+              // react-query 那份数据还新鲜，它就不发了 —— 那是正确行为，不能报成缺陷。
+              // 所以这里两种证据任一算数：**请求带上条件** 或 **列表内容变了**；
+              // 候选下拉与选项全试完两样都没有，才是"筛了等于没筛"
+              if (!now) {
+                if (rowsNow !== rowsBase) {
+                  hit = { kind: 'ui', want, cand: cand.label };
+                  break;
+                }
+                tried.push(`「${cand.label}」选「${want}」既没发请求、列表也没变（该值可能就等于当前条件）`);
+                continue;
+              }
+              const base = load.find((u) => pathOf(u) === pathOf(now));
+              if (!base) {
+                tried.push(`「${cand.label}」选「${want}」打到 ${pathOf(now)}，可这一页加载时没打过这个接口`);
+                hit = { kind: 'newpath', key: '(换了接口)', want, now, baseQs: null, cand: cand.label };
+                break;
+              }
+              const bk = Object.entries(qsOf(now)).find(([k, v]) => qsOf(base)[k] !== v);
+              if (bk) hit = { kind: 'net', key: bk[0], want, want2: bk[1], now, base, baseQs: qsOf(base), cand: cand.label };
+              else if (rowsNow !== rowsBase) hit = { kind: 'ui', want, cand: cand.label };
+              else tried.push(`「${cand.label}」选「${want}」之后 ${pathOf(now)}?${new URL(now).search.slice(1)} 与加载时一模一样，列表也没变`);
+            }
+            if (hit) break;
+          }
+          if (!hit) {
+            t.fail(`${n.key} 的筛选区试了 ${sels.slice(0, 3).map((x) => `「${x.label}」`).join('')}（共 ${tried.length} 次尝试）都没把条件带进请求：${tried.join('；')}`);
+            skipped.push(n.key);
+            continue;
+          }
+          if (hit.kind === 'newpath') {
+            t.fail(`${n.key} 的筛选换了接口却没在加载时见过：${hit.now}（${tried.join('；')}）`);
+            skipped.push(n.key);
+            continue;
+          }
+          // 「重置」有两半证据：请求里的条件要回到默认，**界面上那个下拉也不能还显示刚选的值**。
+          // 只查请求会漏掉"resetFields 清了表单但 state 没清"，只查界面会漏掉"state 清了但查询键没跟着变"。
+          // 而"重置之后没有新请求"本身不是错 —— 条件退回默认值时查询键和加载时那个一样，
+          // react-query 用的是还新鲜的那份缓存（实测 /loans /history 就是这样）
+          const resetBtn = items.find((i) => i.kind === '按钮' && /重\s*置/.test(i.label));
+          if (resetBtn) {
+            urls = [];
+            mode = 'watch';
+            await t.tap(n.key, '重置');
+            await t.page.waitForTimeout(1500);
+            mode = 'idle';
+            const back = urls[urls.length - 1];
+            if (hit.kind === 'net' && back && qsOf(back)[hit.key] !== hit.baseQs[hit.key]) {
+              t.fail(`${n.key} 选了「${hit.want}」（${hit.key}=${hit.want2}）再点「重置」，`
+                + `请求里 ${hit.key} 还是 ${JSON.stringify(qsOf(back)[hit.key])}，应为默认 `
+                + `${JSON.stringify(hit.baseQs[hit.key])}（重置没把条件清回去）`);
+            }
+            const shown = await t.selectValue(n.key, hit.cand).catch(() => '');
+            if (shown.includes(flat(hit.want))) {
+              t.fail(`${n.key} 点「重置」之后下拉「${hit.cand}」还显示着「${hit.want}」—— `
+                + '界面留着条件、查的却是另一套（`setFieldsValue(INITIAL)` 只清它列出的那几个键，该用 `resetFields()`）');
+            }
+            if (hit.kind === 'ui') {
+              const backSig = await tableSig();
+              if (backSig !== rowsBase) t.fail(`${n.key} 点「重置」之后列表还是筛选后那一份（本地筛选没跟着重置清掉）`);
+            }
+          }
+          pages.push(`${n.key}:${hit.kind === 'net' ? hit.key : '本地筛选'}`);
+        }
+      } finally {
+        t.page.off('request', onReq);
+      }
+      if (pages.length < 3) {
+        t.fail(`只有 ${pages.length} 页验到"筛选条件真的进了请求"（少于 3 页 = 这段等于没跑到东西）｜跳过：${skipped.join('、') || '无'}`);
+      }
+      return `${pages.length} 页的筛选都落到了请求参数上（${pages.join('、')}）；跳过：${skipped.join('、') || '无'}`;
+    },
+  },
+  {
+    page: '/users',
+    role: 'ADMIN',
+    label: '账号全周期：界面建一个 → 停用 → 启用 → 重置密码，每一步都用真登录验一遍进不进得来',
+    async run(t) {
+      // 这一条把台账里 /users 剩下的功能件一次收完（`保 存`、`停 用`、`继续重置`、行内启用、两个输入框），
+      // 但它真正的价值是那句界面承诺：**"停用后该账号的全部登录会话立即下线"、
+      // "重置后旧密码立即作废"**。这两句话以前只写在界面上，没有任何一支自检真拿那个账号登录过一次。
+      const stamp = Date.now().toString(36).toUpperCase().slice(-5);
+      const uname = `walk_u_${stamp.toLowerCase()}`;
+      const pwd1 = 'walk-first-12345';
+      const pwd2 = 'walk-after-12345';
+      const canLogin = async (pw) => (await t.rawFetch('POST', '/api/auth/login', { username: uname, password: pw })).status === 200;
+
+      await t.goto('/users');
+      await t.tap('/users', '新增用户');
+      await t.fillField('/users', '用户名', uname);
+      await t.fillField('/users', '初始密码', pwd1);
+      await t.fillField('/users', '姓名', `走查账号${stamp}`);
+      await t.tapModal('/users', '保存');
+      await t.page.waitForTimeout(1800);
+      if (!(await t.page.locator('body').innerText()).includes(uname)) {
+        t.fail(`界面建了账号「${uname}」，列表里却看不到它（建完没失效重取，用户会以为没建成再点一次）`);
+      }
+      // `GET /api/users` 返回的是**裸数组**，不是 `{ items: [...] }`。写成 `?.items` 会得到
+      // `undefined`，于是"停用没落到接口"被报成 `active 还是 undefined` —— 取不到数据要先分清
+      // "接口本来就没这个字段"和"业务上真的没有"，否则报出来的是假缺陷
+      const userRow = async () => (((await t.api('/users')) ?? []).find((u) => u.username === uname) ?? null);
+      const made = await userRow();
+      if (!made) throw new Error(`接口里也查不到刚建的账号 ${uname}（界面上却说建好了）`);
+      if (!made.active) t.fail(`新建账号默认就是停用状态（${uname}），那初始密码根本登不进`);
+      if (!(await canLogin(pwd1))) t.fail(`新建账号用初始密码登录被拒 —— 界面那句"已保存"是空的`);
+
+      // 停用：确认框要真的说清"会话下线"，且停用之后登录必须被拒
+      await t.tapInRow('/users', uname, '停用');
+      const askOff = await t.confirm();
+      await askOff.waitFor({ timeout: 20_000 });
+      const offText = (await askOff.innerText()).replace(/\s+/g, ' ');
+      if (!offText.includes(uname)) t.fail(`停用确认框没点出是哪个账号：${offText.slice(0, 90)}`);
+      if (!offText.includes('全部会话立即下线')) t.fail(`停用确认框没讲清后果（会话会掉线这件事必须说）：${offText.slice(0, 90)}`);
+      await askOff.getByRole('button', { name: /停\s*用/ }).click({ timeout: 15_000 });
+      await t.page.waitForTimeout(1500);
+      if (await canLogin(pwd1)) t.fail(`界面上停用了「${uname}」，它却还能登录 —— 那句"无法登录系统"是假的`);
+      const offApi = await userRow();
+      if (offApi?.active !== false) t.fail(`界面停用后接口里这条记录是 ${JSON.stringify(offApi).slice(0, 70)}（active 应为 false）`);
+
+      // 启用回去（这一腿以前从没走过：`启用` 只在筛掉已停用时才点得到，见 customers 那条的注释）
+      await t.tapInRow('/users', uname, '启用');
+      await t.page.waitForTimeout(1500);
+      if (!(await canLogin(pwd1))) t.fail(`界面点了「启用」，「${uname}」却还是登不进来`);
+
+      // 重置密码：确认框（继续重置）→ 新密码弹窗 → 旧密码必须立刻失效
+      await t.tapInRow('/users', uname, '重置密码');
+      const askPwd = await t.confirm();
+      await askPwd.waitFor({ timeout: 20_000 });
+      const pwdText = (await askPwd.innerText()).replace(/\s+/g, ' ');
+      if (!pwdText.includes('旧密码立即作废')) t.fail(`重置密码的确认框没讲清后果：${pwdText.slice(0, 90)}`);
+      await askPwd.getByRole('button', { name: /继\s*续\s*重\s*置/ }).click({ timeout: 15_000 });
+      await t.page.waitForTimeout(900);
+      await t.fillField('/users', '新密码', pwd2);
+      await t.tapModal('/users', '重置密码');
+      await t.page.waitForTimeout(1800);
+      if (await canLogin(pwd1)) t.fail(`重置之后旧密码还能登录 —— 界面那句"旧密码立即作废"是假的`);
+      if (!(await canLogin(pwd2))) t.fail(`重置之后新密码登不进去（弹窗点「重置密码」没落到接口？）`);
+
+      // 收尾：账号留在停用状态（没有删除账号的接口），并顺手验一次"停用真的挡住登录"这条最终态
+      await t.tapInRow('/users', uname, '停用');
+      const askEnd = await t.confirm();
+      await askEnd.waitFor({ timeout: 20_000 });
+      await askEnd.getByRole('button', { name: /停\s*用/ }).click({ timeout: 15_000 });
+      await t.page.waitForTimeout(1200);
+      if (await canLogin(pwd2)) t.fail(`收尾停用没生效：${uname} 还能用新密码登录`);
+      return `${uname} 建 → 停用挡住登录 → 启用放行 → 旧密码作废 / 新密码可用 → 收尾停用（无删除接口）`;
+    },
+  },
+  {
+    page: '/settings',
+    role: 'ADMIN',
+    label: '备份文件：界面下一份 → 下载它 → 只删自己刚下的这一份',
+    async run(t) {
+      // 台账里 `按钮|下载`、`按钮|删除` 长期"谁都没碰过"：删除那颗在禁点名单里（`WALK_ASK`），
+      // 因为它一刀砍的是服务器上的备份文件。这里改成**只删这一条流程自己刚建的那一份** ——
+      // 危险动作的对象由本流程创建，就不会碰到别人的数据，即使在真实例上跑也是安全的。
+      const norm = (v) => String(v ?? '').replace(/\s+/g, '');
+      await t.goto('/settings');
+      const before = ((await t.api('/system/backups'))?.files ?? []).map((f) => f.name);
+      await t.tap('/settings', '立即备份');
+      // 备份是真写盘，慢机器上一两秒；轮询到"多出一份新文件"为止（固定等待会把正确行为报成缺陷）
+      let fresh = null;
+      for (let i = 0; i < 20 && !fresh; i += 1) {
+        await t.page.waitForTimeout(1000);
+        const now = (await t.api('/system/backups'))?.files ?? [];
+        fresh = now.find((f) => !before.includes(f.name)) ?? null;
+      }
+      if (!fresh) throw new Error(`点了「立即备份」之后一直没出现新的备份文件（旧名单 ${before.length} 份）`);
+
+      // 下载：等的是浏览器真的收到一个文件，而不是界面那句"已开始下载"的提示
+      const dlPromise = t.page.waitForEvent('download', { timeout: 30_000 });
+      await t.tapInRow('/settings', fresh.name, '下载');
+      const dl = await dlPromise;
+      const got = dl.suggestedFilename();
+      if (norm(got) !== norm(fresh.name)) {
+        t.fail(`下载到的文件名是「${got}」，不是列表里那一行标的「${fresh.name}」（下载接错了文件？）`);
+      }
+      const p = await dl.path();
+      const bytes = p ? fs.statSync(p).size : -1;
+      if (bytes !== fresh.size) {
+        t.fail(`下载下来的文件是 ${bytes} 字节，接口却说备份「${fresh.name}」有 ${fresh.size} 字节（内容对不上）`);
+      }
+
+      // 删除：确认框必须点出是哪个文件、说清是永久删除，点完接口里那份真的没了
+      await t.tapInRow('/settings', fresh.name, '删除');
+      const ask = await t.confirm();
+      await ask.waitFor({ timeout: 20_000 });
+      const text = (await ask.innerText()).replace(/\s+/g, ' ');
+      if (!text.includes(fresh.name)) t.fail(`删除备份的确认框没点出文件名：${text.slice(0, 90)}`);
+      if (!text.includes('永久删除')) t.fail(`确认框没讲清这是不可恢复的：${text.slice(0, 90)}`);
+      await ask.getByRole('button', { name: /确\s*认\s*删\s*除/ }).click({ timeout: 15_000 });
+      let gone = false;
+      for (let i = 0; i < 15 && !gone; i += 1) {
+        await t.page.waitForTimeout(800);
+        const now = (await t.api('/system/backups'))?.files ?? [];
+        gone = !now.some((f) => f.name === fresh.name);
+      }
+      if (!gone) t.fail(`界面上删了「${fresh.name}」，接口列表里它还在`);
+      const back = (await t.api('/system/backups'))?.files ?? [];
+      if (back.length !== before.length) {
+        t.fail(`删掉自己那份之后备份数应是 ${before.length}，实际 ${back.length}（多删了别人的文件？）`);
+      }
+      return `${fresh.name}（${fresh.size} 字节）下载后字节数一致 → 删除后列表回到 ${before.length} 份`;
+    },
+  },
+  {
+    page: '/locations',
+    role: 'ADMIN',
+    label: '库位全周期：新建库位 → 从有货的库里挑两台移进去 → 移回去 → 删掉这个库位',
+    async run(t) {
+      // 这一条一次收完四个"界面看得见、没人点过"的入口：新建库位表单的**提交**、
+      // 明细表的行勾选、`移动 N 台` 那个批量移位弹窗、以及删除库位的确认框。
+      // 移位是仓管最高频的动作之一，而以前只有"取消"被点过（弹窗枚举一律取消）。
+      // 编码与名字**必须是定长的固定值**，理由不在业务在台账：
+      // 库位格子的标签是 `库位 {code} {name}，{qty} 台`，而 `inventory()` 把标签截到 26 字符。
+      // 名字一长，截断点就落在"台"字前面，`normKey()` 那条"数字 + 量词 → N"的规则抓不到，
+      // 于是同一个格子在"0 台"和"2 台"时是**两个键**——随机后缀更是每跑一次就多一条基线里
+      // 永远对不上的键（2026-11-30 实测：`可点格子|库位 Z-UL-GEO 走查临时库位ULGEO，0`）。
+      const code = 'Z-WALK-1';
+      const name = '走查位';
+      await t.goto('/locations');
+      const sc0 = await t.api('/stock/screen');
+      const wh0 = (sc0?.warehouses ?? []).find((w) => w.active !== false) ?? (sc0?.warehouses ?? [])[0];
+      if (!wh0) throw new Error('临时实例里没有仓库，这一条走不下去');
+
+      // 1) 建一个新库位（容量"无限制"，免得被限容守卫拦住 —— 那是另一条流程在验的）
+      // 按钮文案是「新增库位」（不是「新建库位」—— 和「新建盘点」差一个字，写错就是一直等不到）
+      await t.tap('/locations', '新增库位');
+      await t.fillField('/locations', '库位编码', code);
+      await t.fillField('/locations', '库位名称', name);
+      await t.tapModal('/locations', '创建');
+      await t.page.waitForTimeout(1800);
+      if (!(await t.page.locator('body').innerText()).includes(code)) {
+        t.fail(`建了库位「${code}」，界面上却看不到它（新建完没失效重取？）`);
+      }
+      const sc1 = await t.api('/stock/screen');
+      const created = (sc1?.locations ?? []).find((l) => l.code === code);
+      if (!created) throw new Error(`界面上建了库位「${code}」，接口 /stock/screen 里却没有`);
+
+      // 2) 挑一个有两台以上机器的库位，勾两台移过去
+      const src = (sc1?.locations ?? []).find((l) => l.warehouseId === wh0.id && (l.qty ?? 0) >= 2 && l.code !== code);
+      if (!src) throw new Error(`仓库 ${wh0.name} 里没有"至少两台机器"的库位，批量移位这条没法测`);
+      await t.tapCell('/locations', src.code);
+      await t.page.waitForTimeout(1200);
+      const rows = (await t.api(`/stock/serials?locationId=${src.id}&pageSize=5`))?.items ?? [];
+      const picked = rows.slice(0, 2);
+      if (picked.length < 2) throw new Error(`库位 ${src.code} 的明细里只取到 ${picked.length} 台，没法测批量移位`);
+      await t.checkRow('/locations', 0);
+      await t.checkRow('/locations', 1);
+      await t.tap('/locations', `移动 ${picked.length} 台`);
+      await t.page.waitForTimeout(900);
+      await t.selectOption('/locations', '选择目标库位', code);
+      await t.tapModal('/locations', '确定移动');
+      await t.page.waitForTimeout(2200);
+      const moved = await t.api(`/stock/serials?sn=${picked[0].sn}`);
+      const movedRow = (moved?.items ?? [])[0];
+      if (!movedRow) throw new Error(`移位之后接口里查不到 ${picked[0].sn}`);
+      if (movedRow.location?.code !== code) {
+        t.fail(`界面上把两台移进「${code}」，接口里 ${picked[0].sn} 却在 ${movedRow.location?.code ?? '未归位'}`);
+      }
+      const nowAt = ((await t.api('/stock/screen'))?.locations ?? []).find((l) => l.id === created.id)?.qty ?? -1;
+      if (nowAt !== picked.length) t.fail(`新库位显示 ${nowAt} 台，按流程应该正好是 ${picked.length} 台`);
+
+      // 3) 收尾：机器用接口移回原库位（移回的界面路径与上面同一段代码，不重复走），
+      // 再用界面的「删除」把这个空库位删掉 —— 删除按钮在有机器时是 disabled 的，
+      // 所以这一步同时也验了"空位才允许删"
+      await t.apiPost('/stock/move-location', { serialIds: picked.map((r) => r.id), locationId: src.id });
+      // 「删除」那颗在 `active.qty > 0` 时是 disabled 的，而 `qty` 来自 `/stock/screen` 的缓存
+      // （`refetchInterval: 30_000`）—— 接口移回去之后界面那份还是"2 台"，直接点会等到超时，
+      // 症状长得像"删除按钮坏了"。所以先点一次「刷新」把这一页的数据重新取回来
+      await t.tap('/locations', '刷新');
+      await t.page.waitForTimeout(1800);
+      await t.tapCell('/locations', code);
+      await t.page.waitForTimeout(1000);
+      await t.tap('/locations', '删除');
+      const ask = await t.confirm();
+      await ask.waitFor({ timeout: 20_000 });
+      const text = (await ask.innerText()).replace(/\s+/g, ' ');
+      if (!text.includes(code)) t.fail(`删除库位的确认框没点出是哪个库位：${text.slice(0, 90)}`);
+      if (!text.includes('库位上还有机器时不允许删除')) t.fail(`确认框没讲清删除的前提：${text.slice(0, 90)}`);
+      await ask.getByRole('button', { name: /确\s*定\s*删\s*除/ }).click({ timeout: 15_000 });
+      await t.page.waitForTimeout(1800);
+      const sc2 = await t.api('/stock/screen');
+      if ((sc2?.locations ?? []).some((l) => l.id === created.id)) t.fail(`界面删了「${code}」，接口里它还在`);
+      const back = (await t.api(`/stock/serials?sn=${picked[0].sn}`))?.items?.[0];
+      if (back?.location?.code !== src.code) t.fail(`收尾没把 ${picked[0].sn} 移回 ${src.code}（现在在 ${back?.location?.code}）`);
+      return `${code} 建 → 收 ${picked.length} 台 → 删；两台已移回 ${src.code}`;
+    },
+  },
+  {
+    page: '/machine',
+    role: 'WAREHOUSE',
+    label: '补打标签：扫两个号 + 一个不存在的号 → 打印按钮只算查得到的那两张，且打印队列真的动起来',
+    async run(t) {
+      // `按钮|打印 N 张` 从来没被点过（弹窗枚举一律取消）。这里真点，并且**不看提示看证据**：
+      // 打印引擎（`LabelPrintProvider`）是把标签渲染进 `#print-root` 再调 `window.print()`，
+      // 自检里 `window.print` 是个会记数的替身（见 `lib/walk.mjs` 的 addInitScript），
+      // 于是"点了打印却什么都没驱动"这种错能被抓出来，而不是只看到一句"正在打印"。
+      const rows = (await t.api('/stock/serials?status=IN_STOCK&pageSize=2'))?.items ?? [];
+      if (rows.length < 2) throw new Error('在库机器不足两台，补打标签这条没法测');
+      const bogus = `WALKNOTEXIST${Date.now().toString(36).toUpperCase()}`;
+      await t.goto('/machine');
+      await t.tapAria('/machine', '补打标签');
+      await t.fill('/machine', '逐台扫码，或粘贴多个序列号', `${rows[0].sn},${rows[1].sn},${bogus}`);
+      await t.page.waitForTimeout(1800);
+      const modal = t.page.locator('.ant-modal-wrap').filter({ hasText: '补打标签' }).last();
+      const text = (await modal.innerText()).replace(/\s+/g, ' ');
+      if (!/已识别\s*3\s*个号/.test(text)) t.fail(`贴了 3 个号，弹窗里的"已识别"不是 3：${text.slice(0, 120)}`);
+      if (!text.includes(bogus)) t.fail(`系统里查不到的那个号「${bogus}」没被单独列出来（用户不知道是哪个号打不了）`);
+      if (!/1\s*个号系统里查不到/.test(text)) t.fail(`"查不到不打印"那句提醒的台数不对：${text.slice(0, 120)}`);
+      const before = await t.page.evaluate(() => (window.__prints ?? []).length);
+      await t.tapModal('/machine', `打印 ${rows.length} 张`);
+      // 打印引擎是"一张打完再打下一张"（每张 250ms），等它把两张都走完
+      await t.page.waitForTimeout(2500);
+      // `window.print` 的替身会记下"被打印那一刻打印区里是什么"（见 `lib/walk.mjs`）——
+      // 光数次数只能证明"驱动了打印"，证明不了"打的是这两台机器的标签"
+      const snaps = await t.page.evaluate(() => window.__prints ?? []);
+      const prints = snaps.length;
+      if (prints - before < rows.length) {
+        t.fail(`点「打印 ${rows.length} 张」只驱动了 ${prints - before} 次打印 —— 队列没真的动起来（提示却会说"正在打印"）`);
+      }
+      const sheet = snaps.slice(before).join(' / ');
+      for (const r of rows) {
+        if (!sheet.includes(r.sn)) t.fail(`打印的那几张标签里没有 ${r.sn} 的序列号（打的是别的内容？）：${sheet.slice(0, 120)}`);
+      }
+      if (sheet.includes(bogus)) t.fail(`系统里查不到的那个号也一起打了（界面明明说"查不到的不打印"）`);
+      const toast = await t.toastText();
+      if (!toast.includes(`正在打印 ${rows.length} 张`)) t.fail(`打印之后没给出张数提示：${toast.slice(0, 80) || '一条提示都没有'}`);
+      return `已识别 3 / 查不到 1 → 真打 ${prints - before} 次`;
+    },
+  },
+  {
+    page: '/screen',
+    role: 'ADMIN',
+    label: '大屏侧栏的「查看全部」「全部记录」必须真的把人带到那一页（它们是没有 href 的 a）',
+    async run(t) {
+      // `Typography.Link` 渲染成**没有 href 的 `<a>`**：`getByRole('button')` 数不到它，
+      // 右键"在新标签打开"也做不到 —— 但更要紧的是"点了到底去不去得了"这一条，以前没人验过。
+      await t.goto('/screen');
+      await t.tap('/screen', '查看全部', '链接');
+      await t.page.waitForTimeout(1200);
+      if (!t.page.url().endsWith('/models')) t.fail(`点「查看全部」之后停在 ${t.page.url()}，应去机型统计 /models`);
+      const models = await t.api('/stock/model-stats?pageSize=5');
+      if (!models) throw new Error('/stock/model-stats 没返回数据（机型统计页现在是空的？）');
+      await t.goto('/screen');
+      await t.tap('/screen', '全部记录', '链接');
+      await t.page.waitForTimeout(1200);
+      if (!t.page.url().endsWith('/history')) t.fail(`点「全部记录」之后停在 ${t.page.url()}，应去出入库记录 /history`);
+      if (!(await t.page.locator('body').innerText()).includes('出入库')) {
+        t.fail('跳到 /history 之后页面上连"出入库"都没有（导航过去了但页面没渲染？）');
+      }
+      return '查看全部 → /models；全部记录 → /history';
     },
   },
 ];

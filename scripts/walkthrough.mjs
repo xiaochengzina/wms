@@ -12,7 +12,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { startWalk, readNav, pagesForRole, inventory, Ledger, runDialogs, makeToolkit } from './lib/walk.mjs';
+import { startWalk, readNav, pagesForRole, inventory, Ledger, runDialogs, makeToolkit, normKey } from './lib/walk.mjs';
 import { FLOWS } from './walk-flows.mjs';
 import { DIALOGS, WALK_ASK } from './walk-dialogs.mjs';
 import { PERMISSION_CONTROLS } from './walk-perms.mjs';
@@ -48,6 +48,14 @@ import { namesReferencedElsewhere, referencedElsewhere, isDialogPrimary } from '
  * 里面的扫码输入框、「登记」「相机扫码」「作废」、翻页与两颗差异开单按钮**第一次进台账**；
  * 其中「按盘亏开报废」「确认结束」已被点过，剩下的（另一颗「按盘亏开其它出库」、抽屉内翻页）
  * 是同一块面板上的兄弟控件 —— 记在这里，别让它们看起来像"系统里没人管的东西"。
+ *
+ * 2026-11-30 第四次是**改键名而不是涨条数**（所以条数看不出来）：`inventory()` 里下拉的身份
+ * 从"占位符优先"改成"Form.Item 标签优先"。原因不是审美 —— 下拉被选中之后占位符节点会清空，
+ * 同一个控件在**同一次运行里**先叫 `下拉|全部角色`、后叫 `下拉|角色`，于是第二条流程"找不到控件"、
+ * 覆盖率还记错。改完 `/users` `/query` `/settings` `/stocktake` 等页的 `下拉|*` 键集体换名（旧键消失、
+ * 新键出现，总数几乎不变），并因为新增七条流程把未覆盖从 228 降到 191。**这类"只改名不涨数"的变化
+ * 正是当初从数条数换成比键名的理由**——如果还是数条数，这一笔就绿着过去了。
+ *
  */
 const BASE_FILE = path.join('scripts', 'walk-untouched.json');
 
@@ -84,6 +92,14 @@ const ROLES_TO_WALK = (want.length ? want : ['ADMIN', 'WAREHOUSE', 'SALES', 'MAN
   .filter(Boolean);
 
 const BLESS = process.argv.includes('--bless');
+/**
+ * 只跑某几条流程（调试用，和 `WALK_ROLES` 同一类开关）：按标签里的片段筛，
+ * **逗号分隔可以一次点几条**（变异测试常常要同时看两条流程各自红在哪里）。
+ * 开启时**跳过未覆盖棘轮**——少跑几条流程当然会有一批控件没被点过，
+ * 这时候报"冒出 N 个从没被操作过的控件"是假故障；但报告里会把这一行显式打出来，
+ * 免得有人拿一次筛过的运行当成门禁绿了。
+ */
+const FLOW_FILTER = (process.env.WALK_FLOW ?? '').trim();
 const nz = (v) => String(v ?? '').replace(/\s+/g, '');
 const OUT = path.resolve('.artifacts', 'walkthrough');
 fs.mkdirSync(OUT, { recursive: true });
@@ -254,7 +270,13 @@ async function main() {
  */
 async function flows() {
   const byRole = new Map();
-  for (const f of FLOWS) {
+  const frags = FLOW_FILTER.split(',').map((x) => x.trim()).filter(Boolean);
+  const picked = frags.length ? FLOWS.filter((f) => frags.some((x) => f.label.includes(x))) : FLOWS;
+  if (FLOW_FILTER && picked.length === 0) {
+    throw new Error(`WALK_FLOW="${FLOW_FILTER}" 一条流程都没匹配上（现有：${FLOWS.map((f) => f.label.slice(0, 14)).join(' / ')}）`);
+  }
+  if (FLOW_FILTER) console.log(`  ! WALK_FLOW 只跑 ${picked.length}/${FLOWS.length} 条流程，本轮的未覆盖棘轮跳过比对`);
+  for (const f of picked) {
     const acc = ACCOUNTS.find((a) => a.role === f.role) ?? ACCOUNTS[0];
     if (!ROLES_TO_WALK.some((x) => x.role === acc.role)) continue;
     if (!byRole.has(acc.role)) {
@@ -285,7 +307,10 @@ async function flows() {
       const note = await f.run(t);
       console.log(`  [${acc.role}] ${f.label.split('，')[0]} OK${note ? `（${note}）` : ''}`);
     } catch (err) {
-      fail(`[${acc.role}] 流程「${f.label}」走不下去：${String(err.message).split('\n')[0]}`);
+      // Playwright 的超时信息**关键部分在第 2、3 行**（`locator.click: Timeout …`
+      // 后面才是"waiting for locator(...)"与它实际解析到的元素）—— 只印第一行等于
+      // 报了一个"点不动"却不说是哪个点不动，每次都得重跑一遍才知道（2026-11-30 就是这样）
+      fail(`[${acc.role}] 流程「${f.label}」走不下去：${String(err.message).split('\n').slice(0, 3).join(' ⏎ ').slice(0, 1400)}`);
     }
   }
 }
@@ -297,6 +322,12 @@ function report() {
   const stats = ledger.statsByPage();
   const seenTotal = [...stats.values()].reduce((a, b) => a + b.seen, 0);
   const touchedTotal = [...stats.values()].reduce((a, b) => a + b.touched, 0);
+  // 按角色分列：光有"点过 N 个"回答不了下一个问题 —— **日常用这套系统的是仓管**，
+  // 这 N 个里有几个其实只有 admin 摸得到？（以前这个区别根本看不见，台账只有一个总数。）
+  const byRoleTouched = ledger.statsByRole();
+  const roleLine = [...byRoleTouched.entries()].sort((a, b) => b[1] - a[1]).map(([r, n]) => `${r} ${n}`).join(' / ');
+  const adminOnly = ledger.singleRoleTouched('ADMIN');
+  const adminOnlyList = adminOnly.map((v) => `${v.pageKey}::${normKey(v.key)}`);
   // 台账只记走查自己的操作，`ui-check` 那几支各记各的账 —— 不补这一句，"未覆盖 N 个"
   // 就会被读成"N 个东西没人测"，而其中一批其实天天被别人点着（导出、保存设置、筛选重置…）。
   const ext = namesReferencedElsewhere(new URL(import.meta.url).pathname);
@@ -341,11 +372,21 @@ function report() {
   // 判据是**键名集合**，不是条数：`+` 那一侧点名到控件，"盖掉一个旧的、冒出一个新的"
   // 这种条数不变的变化就藏不住了。基线缺页面同样要红（新增页面没登记 = 那一页没人管）。
   const byPage = ledger.untouchedByPage();
+
+  // 「点过」必须说得出是谁点的。这一条不是格式问题：`touch()` 以前不带角色，
+  // 于是"50 个控件点过"里有多少其实只有 admin 摸得到、仓管的动线到底走没走通，一律看不见。
+  const unclaimed = ledger.unclaimed();
+  if (unclaimed.length) {
+    fail(`${unclaimed.length} 个控件记了"已操作"却不知道被谁点的：${unclaimed.slice(0, 6).join('、')}`
+      + '（`ledger.touch()` 少了第三个参数，按角色分列的口径就废了）');
+  }
   if (BLESS) {
     const dump = Object.fromEntries([...byPage.entries()].sort(([a], [b]) => a.localeCompare(b)));
     fs.writeFileSync(BASE_FILE, JSON.stringify(dump, null, 1) + '\n');
     const n = [...byPage.values()].reduce((a, v) => a + v.length, 0);
     console.log(`\n--bless：已把 ${n} 条未覆盖键名（${byPage.size} 个页面）写进 ${BASE_FILE}`);
+  } else if (FLOW_FILTER) {
+    console.log('\n· 只跑了部分流程（WALK_FLOW），本轮不比未覆盖棘轮');
   } else {
     const base = loadBase();
     let addedTotal = 0;
@@ -405,11 +446,22 @@ function report() {
       '',
       '## 未覆盖清单',
       '',
-      '完整键名见 `untouched.txt`（格式 `页面::种类|文本`；台账不分角色，同一个按钮谁点过都算测过）。',
+      '完整键名见 `untouched.txt`（格式 `页面::种类|文本`。键**不分角色** —— 同一个按钮谁点过都算测过，是同一段代码；',
+      '但每次操作都记了是谁点的，所以下面那节能单独看出"只有 admin 摸得到的入口"）。',
       '',
       `未覆盖分三类：别处引用过 ${refTotal} 个、弹窗主按钮 ${primaryTotal} 个（别处按类名点，本判据判不了）、`
       + `**谁都没碰过 ${realGap} 个**。"别处引用过"= 该控件的名字出现在 ${ext.files.join(' / ')} 的选择器里；台账只记走查自己点过的东西，`,
       '所以这个比例只用来防止把「未覆盖 N 个」读成「N 个没人测过」。**引用不等于点成功**，两边判据不同。',
+      '',
+      '## 按角色分列',
+      '',
+      `各角色点过的控件数（同一个控件谁点过都算，所以之和可以大于"点过"总数）：${roleLine || '一个都没记上'}。`,
+      '',
+      `只有 ADMIN 点过、其它角色从没碰的 ${adminOnly.length} 个：`
+      + `${adminOnlyList.slice(0, 14).join('、')}${adminOnly.length > 14 ? ` …另有 ${adminOnly.length - 14} 个` : ''}。`,
+      '',
+      '这一列不是缺陷清单，是**下一步该补哪条动线的依据**：仓管天天要用、却只有管理员那条流程点过的入口，',
+      '说明从他那条路径从来没验证过（菜单和 403 只证明"进不去"，不证明"进得去的人做得完这件事"）。',
       '',
       '## 问题',
       '',
@@ -427,6 +479,10 @@ function report() {
       + `${primaryTotal} 个是弹窗主按钮（别处按类名点，本判据判不了）、剩下 ${realGap} 个谁都没碰过` +
       `（出处：${ext.files.join(' / ')}；"引用过"= 那支自检的选择器里出现这个名字，不等于点成功）` +
       `；清单 → .artifacts/walkthrough/untouched.txt`,
+  );
+  console.log(
+    `按角色分列：${roleLine || '一个都没记上'}（同一个控件谁点过都算，之和可以大于"点过"总数）；`
+      + `其中 ${adminOnly.length} 个只有 ADMIN 点过 —— 那是"仓管日常要用、我们从他那条动线从没走通过"的候选清单`,
   );
   console.log(`角色权限档位对得上：${Object.keys(ROLE_PERMISSIONS).join('/')}（依据 shared/constants.ts）`);
   if (all.length) {

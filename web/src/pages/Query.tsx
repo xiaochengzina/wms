@@ -80,7 +80,12 @@ export default function Query() {
   };
 
   const reset = () => {
-    form.setFieldsValue(INITIAL);
+    // 必须用 `resetFields()`（它回到 `<Form initialValues>`），不能用
+    // `form.setFieldsValue(INITIAL)`：后者只清它**列出来的那几个键**。
+    // `INITIAL` 里只有 `status`，于是点完「重置」列表查的是全部在库机器，
+    // 型号 / CPU / 显卡 / 序列号那几格却还显示着上一次的条件 —— 界面说的和查的不是一回事
+    // （2026-11-30 由界面走查的筛选流程当场抓到：`/query 点「重置」之后下拉「型号」还显示着…`）。
+    form.resetFields();
     setPage(1);
     setFilters(INITIAL);
   };

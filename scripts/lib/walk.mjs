@@ -104,14 +104,20 @@ export async function inventory(page, within) {
       else if (!/[一-龥]/.test(kind)) kind = '其它';
       // 控件的**身份**不能带当前内容：`下拉` 选中之后的 textContent 就是那个值，而值是数据
       // （演示库每次随机）—— 实测键里写出「下拉|深圳云图科技有限公司」之后键名基线会随机漂移
-      // （旧的"只数条数"判据对这件事完全是绿的）。取身份一律「静态标识优先」：
-      // aria-label → placeholder 属性 → 组件里那个占位符节点 → 所属 Form.Item 的 label → 可见文本；
-      // **下拉已经有值时不取可见文本**（那就是数据），宁可记成 `(无名)` 也不把数据写进键名。
-      // 占位符排在 Form.Item 标签之前是有原因的：`makeToolkit.fill()` 靠"按占位符找输入框"，
-      // 键里的文本换成标签名之后那条 locator 就找不到了（既有流程会整条断在填字段那一步）。
+      // （旧的"只数条数"判据对这件事完全是绿的）。取身份一律「静态标识优先」，
+      // **下拉与输入框的排序不同**（见下面那段），共同点是都不取可见文本当身份。
       const fiLabel = (el.closest('.ant-form-item')?.querySelector('label')?.textContent || '').replace(/\s+/g, '').replace(/[:：]\s*$/, '');
       const phText = (el.querySelector('[class*="placeholder"]')?.textContent || '').replace(/\s+/g, '').trim();
-      const staticText = (el.getAttribute('aria-label') || el.getAttribute('placeholder') || phText || fiLabel).replace(/\s+/g, ' ').trim();
+      // **下拉的取值顺序和输入框不同**：输入框要"占位符优先"（`fill()` 靠 `getByPlaceholder` 找它），
+      // 下拉却要"Form.Item 标签优先"—— 因为选中一项之后占位符节点会被清空，
+      // 按占位符命名的键在**同一次运行里就会变**（实测：选了「系统管理员」之后
+      // `下拉|全部角色` 变成 `下拉|角色`，第二条流程再也找不到它，覆盖率也记错）。
+      // 标签是这段代码的静态身份，不随选择变化。
+      const staticText = (
+        kind === '下拉'
+          ? (el.getAttribute('aria-label') || fiLabel || el.getAttribute('placeholder') || phText)
+          : (el.getAttribute('aria-label') || el.getAttribute('placeholder') || phText || fiLabel)
+      ).replace(/\s+/g, ' ').trim();
       const asText = kind === '按钮' || kind === '链接' || kind === '标签页' || kind === '分段' || kind === '菜单项' || kind === '可点格子';
       const text = asText
         ? (el.getAttribute('aria-label') || el.textContent || '').replace(/\s+/g, ' ').trim()
@@ -120,7 +126,16 @@ export async function inventory(page, within) {
       const label = text.slice(0, 26) || '(无名)';
       const n = (seen.get(kind + label) ?? 0) + 1;
       seen.set(kind + label, n);
-      out.push({ kind, label, nth: n, key: `${kind}|${label}` });
+      // 两个**结构性**标记，让流程不必按文案猜该怎么点（键名不受影响，基线不会漂移）：
+      // - `hasOwnText`：标签来自可见文本还是 aria-label。图标按钮用
+      //   `locator('button').filter({ hasText })` 是点不到的（它没有文本节点），得按 aria-label 找
+      // - `inPagination`：分页器里那个"每页 N 条"的下拉 —— 它不是页面的筛选条件，
+      //   通用流程要把它排除掉（按 `(无名)` 或"条/页"排是猜文案，类名才是结构）
+      out.push({
+        kind, label, nth: n, key: `${kind}|${label}`,
+        hasOwnText: !!((el.textContent || '').trim()),
+        inPagination: !!el.closest('.ant-pagination'),
+      });
     }
     return out;
   }, within ?? null);
@@ -154,7 +169,19 @@ export async function startWalk({ name = 'walk' } = {}) {
   async function openAs(username, password) {
     const context = await browser.newContext({ viewport: { width: 1600, height: 900 }, locale: 'zh-CN' });
     await context.addInitScript(() => {
-      window.print = () => undefined;
+      /**
+       * 无人值守的自检里不能真弹打印框，但**替身必须留下可核对的痕迹**：
+       * 「打印 N 张」那条流程要断言的是"这一下真的驱动了打印队列"，
+       * 而不是只看到界面弹了一句"正在打印"（`printLabels` 没接上、队列是空的，症状一模一样）。
+       * 直接 `window.print = () => undefined` 就把这个证据一起抹掉了（原来就是这么写的）。
+       */
+      window.__prints = [];
+      window.print = () => {
+        // 顺手记下"被打印那一刻打印区里是什么"：`#print-root` 装的是**队列当前那一张**，
+        // 打完就换下一张、队列空了就是空的 —— 事后再去读只能读到空字符串，
+        // 于是"打印次数对但内容不对"这种错看不见（2026-11-30 第一次跑就是这么红的）
+        window.__prints.push((document.getElementById('print-root')?.innerText ?? '').replace(/\s+/g, ' '));
+      };
     });
     const page = await context.newPage();
     /**
@@ -253,7 +280,7 @@ export async function runDialogs({ page, baseUrl, ledger, role, dialogs, forbidd
       // 所以这里按**同一套键规则**复现它，而不是把整层顶栏再扫一遍
       const trigItem = { kind: '按钮', label: d.menu.slice(0, 26), key: `按钮|${d.menu.slice(0, 26)}` };
       ledger.observe('@header', role, [trigItem]);
-      if (!ledger.touch('@header', trigItem.key)) fail(`点开了下拉「${d.menu}」却记不进 @header 台账（键 ${trigItem.key}）`);
+      if (!ledger.touch('@header', trigItem.key, role)) fail(`点开了下拉「${d.menu}」却记不进 @header 台账（键 ${trigItem.key}）`);
       target = page.locator('.ant-dropdown-menu-item', { hasText: d.opener }).first();
     } else if (d.aria) {
       // 纯图标按钮（顶栏「补打标签」那种）可见文本是空的，只能按 aria-label 认
@@ -303,7 +330,7 @@ export async function runDialogs({ page, baseUrl, ledger, role, dialogs, forbidd
     // 扫整页会把"恰好停在哪个页面"的控件一并算进去，@header 会凭空多出二十几个键
     const withDialog = await inventory(page, scope === d.page ? undefined : '.ant-modal-wrap, .ant-drawer-open');
     ledger.observe(scope, role, withDialog);
-    if (openerItem) ledger.touch(scope, openerItem.key);
+    if (openerItem) ledger.touch(scope, openerItem.key, role);
 
     // 关掉：优先点取消，没有取消就 Esc；确认框的取消叫「取消」，弹窗的关闭按钮是 X
     // 取消按钮的文案在各页不一致：`取消` / `关闭` / `返回`（客户停用那格的 cancelText 就是「返回」）。
@@ -353,29 +380,55 @@ export class Ledger {
    *
    * 台账按「页面 × 控件」记，**不分角色**：同一个按钮仓管点过就算测过（它们是同一段代码），
    * 角色这一维由身份矩阵单独负责（菜单可见集 + 直达 URL 的 403），别在两个地方各记一遍账。
-   * 但记下"哪些角色看得见它"，报告里能看出某个入口是不是只有 admin 才摸得到。
+   * 但记下"哪些角色看得见它"（`roles`）与"哪些角色真点过它"（`touchedBy`）——
+   * 前者说明入口藏不藏得起来，后者说明**仓管的那条动线有没有走通**（见 `singleRoleTouched`）。
    */
   observe(pageKey, role, items) {
     for (const it of items) {
       const k = `${pageKey}::${normKey(it.key)}`;
       const cur = this.seen.get(k);
-      if (!cur) this.seen.set(k, { pageKey, roles: [role], touched: false, ...it });
+      if (!cur) this.seen.set(k, { pageKey, roles: [role], touched: false, touchedBy: [], ...it });
       else if (!cur.roles.includes(role)) cur.roles.push(role);
     }
     return this.seen.size;
   }
 
   /**
-   * 记一笔"这个控件真的被操作过"。
+   * 记一笔"这个控件真的被操作过"，并记下**是谁点的**（`who` = 角色）。
    * 返回 false 表示台账里没有这个键 —— 调用方必须把这种"点了但没记账"报成失败：
    * 否则场景里写错一个键名，每步都显示 ✓ 而覆盖率一步没动。
+   *
+   * 为什么要记角色：台账按「页面 × 控件」不分角色（同一个按钮谁点过都算测过，是同一段代码），
+   * 但"日常用这套系统的是仓管"——如果一个控件只有 ADMIN 点过，那说明**仓管那条动线里它压根没被走通**。
+   * 以前这个区别看不见：278 个控件 / 点过 50 个，这 50 个是谁点的一律不知道。
+   * `who` 不传也算"点过"，但报告里会当成"没人认领"红一条（见 `unclaimed()`）。
    */
-  touch(pageKey, key) {
+  touch(pageKey, key, who) {
     const k = `${pageKey}::${normKey(key)}`;
     const hit = this.seen.get(k);
     if (!hit) return false;
     hit.touched = true;
+    if (who && !hit.touchedBy.includes(who)) hit.touchedBy.push(who);
     return true;
+  }
+
+  /** 被点过却不知道被谁点的键 —— 「点过」这件事不能没有出处 */
+  unclaimed() {
+    return [...this.seen.entries()].filter(([, v]) => v.touched && !(v.touchedBy ?? []).length).map(([k]) => k);
+  }
+
+  /** 每个角色各点过多少控件（按角色分列的那一份） */
+  statsByRole() {
+    const m = new Map();
+    for (const v of this.seen.values()) {
+      for (const r of v.touchedBy ?? []) m.set(r, (m.get(r) ?? 0) + 1);
+    }
+    return m;
+  }
+
+  /** 点过、但只有一个角色碰过它（报告里专门数"只有 admin 点得着"的那一批） */
+  singleRoleTouched(role) {
+    return [...this.seen.values()].filter((v) => v.touched && (v.touchedBy ?? []).length === 1 && v.touchedBy[0] === role);
   }
 
   untouched() {
@@ -436,6 +489,91 @@ export function makeToolkit({ page, role, ledger, apiCall, apiCallPost, baseUrl,
     return hit;
   }
 
+  /**
+   * 定位到某个下拉并**握住它的元素**，返回 `{ hit: 台账里那条控件, sel, handle }`（不点开）。
+   * 点开的动作在 `openDropdown`，只读当前值的路径（`selectValue`）用不着点。
+   *
+   * 定位分两种写法，**先按 Form.Item 的标签、再按下拉自己的文本**：`.ant-select` 的 textContent 里
+   * 只有占位符或**已选中的值**，没有 Form.Item 的标签，而台账的下拉标签现在优先取 Form.Item 标签。
+   * 上一版一律 `filter({ hasText: hit.label })`，于是"标签来自 Form.Item 的那类筛选下拉"永远找不到 ——
+   * `/customers` 的「状态」就是这么漏的（当时写在流程注释里当"做不了"，现在修的是工装本身）。
+   */
+  async function resolveSelect(pageKey, label) {
+    const hit = await findControl(pageKey, label, '下拉');
+    const byItem = page
+      .locator('.ant-form-item')
+      .filter({ has: page.locator('label').filter({ hasText: hit.label }) })
+      .locator('.ant-select')
+      .first();
+    const sel =
+      (await byItem.count()) > 0
+        ? byItem
+        : page.locator('.ant-select').filter({ hasText: hit.label }).first();
+    if ((await sel.count()) === 0) {
+      throw new Error(`[${role}] 台账里有下拉「${hit.label}」，但按 Form.Item 标签和按它自己的文本都没找到这个控件`);
+    }
+    // **先把元素握住，再点开它**：Playwright 的 locator 是懒解析的，选中之后
+    // `.ant-select:has-text("全部角色")` 这个条件就不再成立，回头再读它得到的是空字符串 ——
+    // 于是"选择其实生效了"被报成"下拉里显示的还是空"（假故障，2026-11-30 实测）。
+    const handle = await sel.elementHandle().catch(() => null);
+    return { hit, sel, handle };
+  }
+
+  async function openDropdown(pageKey, label) {
+    const ref = await resolveSelect(pageKey, label);
+    await ref.sel.click({ timeout: WAIT });
+    await page.waitForTimeout(500);
+    return ref;
+  }
+
+  /** 当前**展开着**的那个下拉里的选项文本 */
+  function optionTexts() {
+    return page.locator('.ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option-content');
+  }
+
+  /**
+   * 把某个选项**滚进可视区**。
+   *
+   * antd 的 Select 用虚拟列表（`rc-virtual-list`）：候选超过一屏时 DOM 里只有那 9~10 项，
+   * 其余的**滚动到才渲染**。所以"候选里找不到 X"经常不是没有这个选项，而是它没被画出来 ——
+   * 库位选择就是这种（一个仓库 13 个库位，第 11 项起就不在 DOM 里）。
+   * 按类名滚而不按"猜第几项"：这是组件结构，不是数据。
+   */
+  async function revealOption(want) {
+    // **v6 换了虚拟列表的类名前缀**：antd v5 时代是 `rc-virtual-list-holder`，
+    // v6 把 List 的 prefixCls 传成 `${prefixCls}-dropdown-list`（`@rc-component/select/es/OptionList.js:344`），
+    // 于是渲染出来是 `ant-select-dropdown-list-holder`。按 `-list-holder` 结尾匹配，两代都认 ——
+    // 写死任何一代的类名都会变成"升级之后滚动静默失效"（症状：候选里找不到那个库位）
+    const holder = page
+      .locator('.ant-select-dropdown:not(.ant-select-dropdown-hidden) [class*="-list-holder"]')
+      .first();
+    for (let i = 0; i < 15; i += 1) {
+      if ((await optionTexts().filter({ hasText: want }).count()) > 0) return true;
+      if ((await holder.count()) === 0) return false;
+      await holder.evaluate((el) => { el.scrollTop += Math.max(80, el.clientHeight * 0.8); }).catch(() => undefined);
+      await page.waitForTimeout(220);
+    }
+    return (await optionTexts().filter({ hasText: want }).count()) > 0;
+  }
+
+  /** 下拉当前显示的是哪个值（优先读 `openDropdown` 里握住的那个元素，理由见那里的注释） */
+  async function chosenText({ sel, handle }) {
+    let via = handle ? await handle.textContent().catch(() => '') : '';
+    if (!via) via = await sel.innerText().catch(() => '');
+    return norm(via ?? '');
+  }
+
+  /**
+   * 选完要回读下拉本身：只断言"请求发出去了"抓不到"界面选了 A、状态里还是 B"这类错。
+   * （`select-options` 这类坑本项目踩过：`onChange` 接了但值没进 state，界面看着像选上了。）
+   */
+  async function assertChosen(ref, want) {
+    const shown = await chosenText(ref);
+    if (!shown.includes(norm(want))) {
+      throw new Error(`[${role}] 点了选项「${want}」，下拉里显示的还是「${shown.slice(0, 30)}」（这次选择没落到界面上）`);
+    }
+  }
+
   return {
     page,
     role,
@@ -461,6 +599,31 @@ export function makeToolkit({ page, role, ledger, apiCall, apiCallPost, baseUrl,
     async apiPost(p, body) {
       return apiCallPost(p, body);
     },
+    /**
+     * 这一页当前被扫到的控件清单（顺手登记进台账）。
+     * 通用型流程要用它决定"这页有没有「刷新」这颗按钮"，而不是把页面名单写死在脚本里。
+     */
+    async observe(pageKey) {
+      const items = await inventory(page);
+      ledger.observe(pageKey, role, items);
+      return items;
+    },
+    /**
+     * **不带走查账号会话**的一次接口调用（返回状态码，不只看数据）。
+     *
+     * 为什么单独开一条：`api()` / `apiPost()` 是"以当前角色身份取数"，Cookie 会写进那个角色的罐子；
+     * 而"重置密码 / 停用账号之后还能不能登录"这类断言必须**用另一个身份登录一次**。
+     * 复用 `apiPost('/auth/login')` 的话，返回的新会话 Cookie 会盖掉走查账号自己的那一份，
+     * 于是后面的步骤全在一个被换掉的登录态里跑（症状是莫名其妙的 403）。
+     */
+    async rawFetch(method, p, body) {
+      const r = await fetch(baseUrl + p, {
+        method,
+        headers: { 'content-type': 'application/json' },
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      return { status: r.status, data: await r.json().catch(() => null) };
+    },
     /** 点标签页（`.ant-tabs-tab` 不是 button，`tap()` 找不到它 —— 会一直等到超时） */
     async tapTab(pageKey, label) {
       const items = await inventory(page);
@@ -471,7 +634,7 @@ export function makeToolkit({ page, role, ledger, apiCall, apiCallPost, baseUrl,
       }
       await page.locator('.ant-tabs-tab', { hasText: hit.label }).first().click({ timeout: WAIT });
       await page.waitForTimeout(900);
-      if (!ledger.touch(pageKey, hit.key)) throw new Error(`[${role}] 切到「${label}」却记不进台账`);
+      if (!ledger.touch(pageKey, hit.key, role)) throw new Error(`[${role}] 切到「${label}」却记不进台账`);
     },
     /**
      * 点开顶栏那种下拉并点里面的菜单项。
@@ -486,7 +649,7 @@ export function makeToolkit({ page, role, ledger, apiCall, apiCallPost, baseUrl,
       // 所以这里按同一套键规则复现它，而不是把整层顶栏记进 `@header`
       const trigKey = `按钮|${trigger.slice(0, 26)}`;
       ledger.observe(scopeKey, role, [{ kind: '按钮', label: trigger.slice(0, 26), key: trigKey }]);
-      if (!ledger.touch(scopeKey, trigKey)) throw new Error(`[${role}] 点开了「${trigger}」却记不进台账`);
+      if (!ledger.touch(scopeKey, trigKey, role)) throw new Error(`[${role}] 点开了「${trigger}」却记不进台账`);
       const items = await inventory(page, '.ant-dropdown');
       ledger.observe(scopeKey, role, items);
       const hit = items.find((i) => norm(i.label).includes(norm(item)));
@@ -494,7 +657,7 @@ export function makeToolkit({ page, role, ledger, apiCall, apiCallPost, baseUrl,
         throw new Error(`[${role}] 下拉「${trigger}」里找不到「${item}」｜现有：${items.map((i) => i.label).join(' / ') || '（一个都没扫到，菜单可能没开）'}`);
       }
       await page.locator('.ant-dropdown-menu-item', { hasText: item }).first().click({ timeout: WAIT });
-      if (!ledger.touch(scopeKey, hit.key)) throw new Error(`[${role}] 点了菜单项「${item}」却记不进台账（键 ${hit.key}）`);
+      if (!ledger.touch(scopeKey, hit.key, role)) throw new Error(`[${role}] 点了菜单项「${item}」却记不进台账（键 ${hit.key}）`);
     },
     /**
      * 弹窗里按 **Form.Item 标签**找输入框并填值。
@@ -525,7 +688,7 @@ export function makeToolkit({ page, role, ledger, apiCall, apiCallPost, baseUrl,
         );
       }
       await box.fill(value);
-      if (!ledger.touch(scopeKey, hit.key)) throw new Error(`[${role}] 填了「${label}」却记不进台账`);
+      if (!ledger.touch(scopeKey, hit.key, role)) throw new Error(`[${role}] 填了「${label}」却记不进台账`);
       return box;
     },
     /**
@@ -544,9 +707,47 @@ export function makeToolkit({ page, role, ledger, apiCall, apiCallPost, baseUrl,
       ledger.observe(pageKey, role, [{ kind: '按钮', label: aria.slice(0, 26), key }]);
       await loc.click({ timeout: WAIT });
       await page.waitForTimeout(900);
-      if (!ledger.touch(pageKey, key)) throw new Error(`[${role}] 点了「${aria}」却记不进台账`);
+      if (!ledger.touch(pageKey, key, role)) throw new Error(`[${role}] 点了「${aria}」却记不进台账`);
     },
-    /** 只点弹窗 / 抽屉里的按钮（`tap` 是全页找，会把页面控件记进 `scopeKey` 名下） */
+    /**
+     * 点一个 `role="button"` 的可点格子（库位热力格、大屏格），按 aria-label 里的一段认。
+     * `tap()` 找的是 `button` 标签、`tapAria()` 找的是 `button[aria-label]`，
+     * 而这类格子是 `<div role="button">` —— 两者都点不到，只能单独走这一条。
+     */
+    async tapCell(pageKey, ariaPart) {
+      const items = await inventory(page);
+      ledger.observe(pageKey, role, items);
+      const hit = items.find((i) => i.kind === '可点格子' && norm(i.label).includes(norm(ariaPart)));
+      if (!hit) throw new Error(`[${role}] ${pageKey} 上找不到可点格子「${ariaPart}」｜现有：${items.filter((i) => i.kind === '可点格子').map((i) => i.label).slice(0, 6).join(' / ')}`);
+      const cell = page.locator(`[role="button"][aria-label*="${ariaPart}"]`).first();
+      if ((await cell.count()) === 0) throw new Error(`[${role}] 台账里有「${ariaPart}」这个格子，但按 aria-label 找不到它`);
+      await cell.click({ timeout: WAIT });
+      await page.waitForTimeout(900);
+      if (!ledger.touch(pageKey, hit.key, role)) throw new Error(`[${role}] 点了格子「${ariaPart}」却记不进台账（键 ${hit.key}）`);
+      return hit;
+    },
+    /**
+     * 勾选表格里第 n 行的复选框。
+     * 台账里这一列每一行的键是同一个（`复选框|选择行`），靠 `inventory()` 的 `nth` 对上号。
+     */
+    async checkRow(pageKey, nth = 0) {
+      const items = await inventory(page);
+      ledger.observe(pageKey, role, items);
+      // 形状抄 `ui-check.mjs:1094`（那条一直在绿）：**行用 `.ant-table-row`**（`tbody tr`
+      // 会先撞上测宽行 / 空态占位行），**框用 `input[type="checkbox"]`**（v6 的复选框类名
+      // 不是 `.ant-checkbox-input`，按类名写会得到一条 45 秒超时，症状长得像"这一页不能勾选"）
+      const box = page.locator('.ant-table-row').nth(nth).locator('input[type="checkbox"]').first();
+      if ((await box.count()) === 0) {
+        throw new Error(`[${role}] ${pageKey} 的第 ${nth + 1} 行没有可勾选的复选框（这张表开了 rowSelection 吗？）｜URL ${page.url()}`);
+      }
+      const hit = items.find((i) => i.kind === '复选框' && i.nth === nth + 1) ?? items.find((i) => i.kind === '复选框');
+      if (!hit) throw new Error(`[${role}] 勾了第 ${nth + 1} 行，台账里却没有复选框条目（它被 inventory() 排除了？）`);
+      await box.click({ timeout: WAIT });
+      await page.waitForTimeout(500);
+      if (!ledger.touch(pageKey, hit.key, role)) throw new Error(`[${role}] 勾了行却记不进台账（键 ${hit.key}）`);
+      return hit;
+    },
+
     async tapModal(scopeKey, label) {
       const items = await inventory(page, '.ant-modal-wrap, .ant-drawer-open');
       ledger.observe(scopeKey, role, items);
@@ -555,7 +756,7 @@ export function makeToolkit({ page, role, ledger, apiCall, apiCallPost, baseUrl,
         throw new Error(`[${role}] 弹窗里找不到按钮「${label}」｜现有：${items.filter((i) => i.kind === '按钮').map((i) => i.label).join(' / ')}`);
       }
       await page.locator('.ant-modal-wrap button, .ant-drawer-open button').filter({ hasText: hit.label }).first().click({ timeout: WAIT });
-      if (!ledger.touch(scopeKey, hit.key)) throw new Error(`[${role}] 点了弹窗里的「${label}」却记不进台账（键 ${hit.key}）`);
+      if (!ledger.touch(scopeKey, hit.key, role)) throw new Error(`[${role}] 点了弹窗里的「${label}」却记不进台账（键 ${hit.key}）`);
     },
     /**
      * 点顶栏那种纯图标按钮（`button[aria-label=…]`）。顶栏在 `inventory()` 里被刻意排除
@@ -567,7 +768,7 @@ export function makeToolkit({ page, role, ledger, apiCall, apiCallPost, baseUrl,
       const key = `按钮|${aria.slice(0, 26)}`;
       ledger.observe(scopeKey, role, [{ kind: '按钮', label: aria.slice(0, 26), key }]);
       await loc.click({ timeout: WAIT });
-      if (!ledger.touch(scopeKey, key)) throw new Error(`[${role}] 点了顶栏「${aria}」却记不进台账`);
+      if (!ledger.touch(scopeKey, key, role)) throw new Error(`[${role}] 点了顶栏「${aria}」却记不进台账`);
     },
     /**
      * 验证输入框自带的那个清除 × 真能把框清空。
@@ -595,7 +796,31 @@ export function makeToolkit({ page, role, ledger, apiCall, apiCallPost, baseUrl,
     async tap(pageKey, label, kind = '按钮') {
       const hit = await findControl(pageKey, label, kind);
       await page.locator(kind === '按钮' ? 'button' : 'a').filter({ hasText: hit.label }).first().click({ timeout: WAIT });
-      if (!ledger.touch(pageKey, hit.key)) throw new Error(`[${role}] 点了「${label}」却记不进台账（键 ${hit.key}）`);
+      if (!ledger.touch(pageKey, hit.key, role)) throw new Error(`[${role}] 点了「${label}」却记不进台账（键 ${hit.key}）`);
+      return hit;
+    },
+    /**
+     * 只点**含某段文字那一行**里的按钮（表格行内操作）。
+     *
+     * 必须有这一条：`tap()` 是全页找第一个匹配，而账号表里每一行都有「重置密码」——
+     * 不按行定位的话，流程会去操作列表里第一行那个人（可能是 admin 自己，
+     * 于是"重置密码"把走查账号的登录态改掉，后面的步骤全乱）。
+     */
+    async tapInRow(pageKey, rowText, label, kind = '按钮') {
+      const items = await inventory(page);
+      ledger.observe(pageKey, role, items);
+      const hit = items.find((i) => i.kind === kind && norm(i.label).includes(norm(label)));
+      if (!hit) throw new Error(`[${role}] ${pageKey} 台账里没有${kind}「${label}」`);
+      const row = page.locator('tbody tr').filter({ hasText: rowText }).first();
+      if ((await row.count()) === 0) {
+        throw new Error(`[${role}] ${pageKey} 的表格里没有含「${rowText}」的那一行（列表没刷新？还是这一页不显示它）`);
+      }
+      const btn = row.locator(kind === '按钮' ? 'button' : 'a').filter({ hasText: hit.label }).first();
+      if ((await btn.count()) === 0) {
+        throw new Error(`[${role}]「${rowText}」那一行里没有${kind}「${label}」（这一行的按钮和别处不一样？）`);
+      }
+      await btn.click({ timeout: WAIT });
+      if (!ledger.touch(pageKey, hit.key, role)) throw new Error(`[${role}] 点了行内的「${label}」却记不进台账（键 ${hit.key}）`);
       return hit;
     },
     /** 往输入框 / 文本框里写东西也算一次真实操作（很多缺陷只在"填了值之后"才出现） */
@@ -605,19 +830,67 @@ export function makeToolkit({ page, role, ledger, apiCall, apiCallPost, baseUrl,
       if ((await box.count()) === 0) throw new Error(`[${role}]「${label}」在台账里，但按占位符找不到输入框`);
       await box.fill(value);
       await page.waitForTimeout(600);
-      if (!ledger.touch(pageKey, hit.key)) throw new Error(`[${role}] 填了「${label}」却记不进台账`);
+      if (!ledger.touch(pageKey, hit.key, role)) throw new Error(`[${role}] 填了「${label}」却记不进台账`);
       return box;
     },
-    async selectOption(pageKey, label, optionText) {
-      const hit = await findControl(pageKey, label, '下拉');
-      await page.locator('.ant-select').filter({ hasText: hit.label }).first().click({ timeout: WAIT });
-      await page
-        .locator('.ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option-content')
-        .filter({ hasText: optionText })
-        .first()
-        .click({ timeout: WAIT });
+    /**
+     * 打开一个下拉，返回它的选项文本（读完按 Esc 收起，**不改变选中值**）。
+     * 通用流程用它决定"这个筛选框里有什么可选项"，而不是把选项名单抄在脚本里。
+     */
+    /** 读某个下拉**当前显示的值**（不点开它）—— 「重置之后条件清掉了没有」的界面侧证据 */
+    async selectValue(pageKey, label) {
+      const ref = await resolveSelect(pageKey, label);
+      return chosenText(ref);
+    },
+    async selectOptions(pageKey, label) {
+      await openDropdown(pageKey, label);
+      const out = (await optionTexts().allInnerTexts()).map((s) => s.trim()).filter(Boolean);
+      await page.keyboard.press('Escape');
+      await page.waitForTimeout(300);
+      if (!out.length) throw new Error(`[${role}] 下拉「${label}」打开了却一个选项都没有`);
+      return out;
+    },
+    /** 按下拉里的**第 n 个**选项选（选项文字来自界面，不抄在脚本里）；返回选中的文字 */
+    async pickOptionNth(pageKey, label, nth = 0) {
+      const ref = await openDropdown(pageKey, label);
+      const { hit } = ref;
+      const opts = optionTexts();
+      const total = await opts.count();
+      if (total === 0) throw new Error(`[${role}] 下拉「${label}」没有可选项`);
+      const target = opts.nth(Math.max(0, Math.min(nth, total - 1)));
+      const want = (await target.innerText()).trim();
+      await target.click({ timeout: WAIT });
       await page.waitForTimeout(500);
-      if (!ledger.touch(pageKey, hit.key)) throw new Error(`[${role}] 选了「${label}」却记不进台账`);
+      await assertChosen(ref, want);
+      if (!ledger.touch(pageKey, hit.key, role)) throw new Error(`[${role}] 选了「${label}」却记不进台账`);
+      return want;
+    },
+    async selectOption(pageKey, label, optionText) {
+      const ref = await openDropdown(pageKey, label);
+      const { hit } = ref;
+      await revealOption(optionText);
+      const opt = optionTexts().filter({ hasText: optionText }).first();
+      // 选不到时把**它看得见的候选**一起打出来：否则只有一条 Playwright 的 45 秒超时，
+      // 分不清"下拉没打开""候选里没有它""打开了别的下拉"这三种情况
+      if ((await opt.count()) === 0) {
+        // 滚过一轮还找不到时，先把"下拉到底长什么样"打出来：是虚拟列表没滚、
+        // 还是这里根本有两个 dropdown（antd 会把关过的那层留在 DOM 里），差别只在这份 dump 里看得见
+        const shape = await page.evaluate(() => [...document.querySelectorAll('.ant-select-dropdown')].map((d) => {
+          const h = d.querySelector('[class*="-list-holder"]');
+          return `${d.className} items=${d.querySelectorAll('.ant-select-item').length}`
+            + (h ? ` holder(scrollTop=${Math.round(h.scrollTop)},scrollHeight=${h.scrollHeight},client=${h.clientHeight})` : ' holder=无');
+        }).join(' ｜ '));
+        const seen = (await optionTexts().allInnerTexts().catch(() => [])).map((x) => x.trim()).slice(0, 12);
+        throw new Error(
+          `[${role}] 下拉「${label}」的候选里找不到「${optionText}」（虚拟列表已经滚到底）｜可见 ${seen.length} 项：`
+            + `${seen.join(' / ') || '（一个选项都没扫到，下拉可能没打开）'}`
+            + `｜下拉结构：${shape}｜URL ${page.url()}`,
+        );
+      }
+      await opt.click({ timeout: WAIT });
+      await page.waitForTimeout(500);
+      await assertChosen(ref, optionText);
+      if (!ledger.touch(pageKey, hit.key, role)) throw new Error(`[${role}] 选了「${label}」却记不进台账`);
     },
     async waitForOverlayGone() {
       await page

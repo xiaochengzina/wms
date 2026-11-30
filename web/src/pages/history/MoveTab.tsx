@@ -50,7 +50,11 @@ export function MoveTab() {
   };
 
   const reset = () => {
-    form.setFieldsValue(INITIAL_MOVE);
+    // 用 `resetFields()`（回到 `<Form initialValues>`）而不是 `setFieldsValue(INITIAL)`：
+    // 后者只清它**列出来的那几个键**，将来在筛选卡里加一个字段忘了同步 INITIAL，
+    // 「重置」就会留下"界面还显示着条件、查的却是全部"这种不报错的错
+    // （`/query` 上真发生过：INITIAL 只有 status，型号那格重置后仍显示旧值）。
+    form.resetFields();
     setPage(1);
     setFilters(INITIAL_MOVE);
   };

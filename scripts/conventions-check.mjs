@@ -938,6 +938,41 @@ const SIZE_BASELINE = {
   }
 }
 
+// ---------------------------------------------------------------- 22) 筛选区的「重置」必须 resetFields，不许 setFieldsValue(INITIAL)
+// 2026-11-30 由界面走查新加的筛选流程当场抓到 `/query`：`INITIAL` 里只有 `status: 'IN_STOCK'`，
+// 而重置写的是 `form.setFieldsValue(INITIAL)`。**`setFieldsValue` 只清它列出来的那几个键** ——
+// 于是点完「重置」，列表查的是全部在库机器，型号 / CPU / 显卡 / 序列号那几格却还显示着上一次的条件。
+// "界面写着条件、查的是另一套"不会报错，用户只会认为筛选坏了。
+// `resetFields()` 回到 `<Form initialValues>`，以后在筛选卡里加字段不会漏（`setFilters(INITIAL)` 保留，
+// 那半句才是查询口径）。行为侧由 `walk-flows` 的「每一页筛选区」那条盯着（重置后读界面）。
+{
+  const hits = [];
+  let scanned = 0;
+  walk(path.join(ROOT, 'web', 'src'), (p2) => {
+    if (!/\.tsx?$/.test(p2)) return;
+    scanned += 1;
+    fs.readFileSync(p2, 'utf8').split('\n').forEach((l, i) => {
+      if (/^\s*(\/\/|\*)/.test(l)) return;
+      if (!/setFieldsValue\(\s*(INITIAL|\{\s*\})/.test(l)) return;
+      hits.push(`${path.relative(ROOT, p2)}:${i + 1} ${l.trim().slice(0, 90)}`);
+    });
+  });
+  if (scanned < 30) {
+    fails.push({
+      label: '「筛选重置」这条规则没扫到足够文件',
+      hits: [`web/src 只扫到 ${scanned} 个 .ts/.tsx 文件`],
+      hint: '目录写错或 `walk()` 坏了 —— 扫不到东西却打印 ✓ 就是假绿，比没有检查更糟',
+    });
+  } else if (hits.length) {
+    fails.push({
+      label: '筛选区的「重置」用 setFieldsValue(INITIAL) 而不是 resetFields()',
+      hits,
+      hint: '`setFieldsValue` 只清它列出的那几个键：漏掉的字段会在界面上继续显示着**已经不生效**的筛选条件。'
+        + '改成 `form.resetFields()`（回到 `<Form initialValues>`），后面的 `setFilters(INITIAL)` 保留。',
+    });
+  } else notes.push(`✓ 筛选重置一律走 resetFields()（扫了 ${scanned} 个前端文件）`);
+}
+
 for (const n of notes) console.log('  ' + n);
 if (fails.length) {
   console.log(`\n✗ 工程约定自检：${fails.length} 条规则不通过`);

@@ -94,7 +94,7 @@ export const POPUP_COVER = [
     src: 'web/src/components/LabelReprintButton.tsx',
     n: 1,
     what: ['批量补打标签（扫/贴一串号 → 查不到的单列）'],
-    by: ['DIALOGS:/machine:补打标签'],
+    by: ['DIALOGS:/machine:补打标签', 'FLOW:补打标签：扫两个号'],
   },
   {
     src: 'web/src/components/LocateModal.tsx',
@@ -158,8 +158,7 @@ export const POPUP_COVER = [
     src: 'web/src/pages/locations/MoveModal.tsx',
     n: 1,
     what: ['「移动 N 台机器」（勾选整库位后批量移位）'],
-    by: ['UI:location-move'],
-    gap: '入口要先勾住库位里的机器才出现，走查的弹窗枚举只点页面级按钮；限容分支由 locations-overcap 验',
+    by: ['UI:location-move', 'FLOW:库位全周期'],
   },
   {
     src: 'web/src/pages/locations/WarehouseFormModal.tsx',
@@ -213,27 +212,29 @@ export const POPUP_COVER = [
     src: 'web/src/pages/Customers.tsx',
     n: 2,
     what: ['新增 / 编辑客户弹窗', '停用（或重新启用）客户的确认框'],
-    by: ['DIALOGS:/customers:新增客户', 'DIALOGS:/customers:编辑', 'DIALOGS:/customers:停用'],
+    by: ['DIALOGS:/customers:新增客户', 'DIALOGS:/customers:编辑', 'DIALOGS:/customers:停用', 'FLOW:客户管理'],
   },
   {
     src: 'web/src/pages/Users.tsx',
     n: 2,
     what: ['新增 / 编辑用户弹窗', '设置新密码的弹窗'],
-    // 第二个要先在确认框里点「继续重置」才会出现，走查一律取消，所以它由 users-crud 真走一遍
-    by: ['DIALOGS:/users:新增用户', 'DIALOGS:/users:编辑', 'UI:users-crud'],
+    // 第二个要先在确认框里点「继续重置」才会出现，弹窗枚举一律取消，所以由真动作流程走到底
+    by: ['DIALOGS:/users:新增用户', 'DIALOGS:/users:编辑', 'UI:users-crud', 'FLOW:账号全周期'],
   },
   {
     src: 'web/src/pages/users/useUsersState.tsx',
     n: 2,
     what: ['重置密码前的后果说明确认框', '停用账号的确认框'],
-    by: ['DIALOGS:/users:重置密码', 'DIALOGS:/users:停用'],
+    by: ['DIALOGS:/users:重置密码', 'DIALOGS:/users:停用', 'FLOW:账号全周期'],
   },
   {
     src: 'web/src/pages/settings/BackupSection.tsx',
     n: 1,
     what: ['删除备份文件的确认框'],
-    by: ['FORBID:删除', 'UI:settings-backup'],
-    gap: '点「确认删除」就是真删服务器上的备份文件，自检不碰；确认框的文案与禁点由 WALK_ASK 守着',
+    by: ['FORBID:删除', 'UI:settings-backup', 'FLOW:备份文件'],
+    // 枚举段仍然一律不点它（`WALK_ASK`）；真点的是「备份文件」那条流程，
+    // 而它删的是**自己刚用「立即备份」建出来的那一份**——不碰别人的备份，所以在真实例上跑也安全
+    gap: '只有"删除自己刚建的那份"这一条路径被真点过；删除列表里已存在的旧备份没人点（那是不该做的动作）',
   },
   {
     src: 'web/src/pages/loans/LoanModals.tsx',
