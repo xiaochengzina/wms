@@ -1929,8 +1929,10 @@ await step('machine-edit', async () => {
   if (!dt.includes('这里改的是这一台')) {
     errors.push('[machine-edit] 抽屉没说明"改的是这一台、不是整个型号"（同型号其它机器会不会被带着变，是动手前最怕的事）');
   }
-  if (!dt.includes('基础资料')) {
-    errors.push('[machine-edit] 抽屉没写品牌/机型这类字段去哪儿改 —— 后端对它们是**拒收**的，界面不说就是让人白试');
+  // 指路不许指到一个不存在的入口：2026-12-01 这条文案写的是"请到「基础资料 → 型号」改"，
+  // 而那一页从来没存在过（NAV 的「基础资料」里只有客户管理）。现在钉的是**说实话**的那半句。
+  if (!dt.includes('没有型号档案页') || !dt.includes('API')) {
+    errors.push(`[machine-edit] 抽屉没写明品牌/机型这类字段在本系统里**没有能改的地方**：${dt.slice(0, 150)}`);
   }
   // 打开就得看见当前值：空表单会被读成"这台机器没配置"
   for (const [label, want] of [['型号名', row.product.name], ['内存', row.product.ram ?? ''], ['硬盘', row.product.disk ?? '']]) {

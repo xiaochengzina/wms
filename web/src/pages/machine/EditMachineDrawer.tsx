@@ -135,7 +135,7 @@ function EditBody({
           `已修改 ${res.changes.length} 项` +
             (res.target
               ? res.target.created
-                ? ` · 新建了型号档案 ${res.target.sku}「${res.target.name}」，成本与售价是空的，请到「基础资料」补`
+                ? ` · 新建了型号档案 ${res.target.sku}「${res.target.name}」（这份档案的售价与档案成本是空的；库存金额算的是每台机器自己的入库成本，不受它影响）`
                 : ` · 已挂到型号 ${res.target.sku}「${res.target.name}」`
               : ''),
         );
@@ -169,7 +169,7 @@ function EditBody({
           type="info"
           showIcon
           title="这里改的是这一台，不是整个型号"
-          description="型号名 / CPU / 显卡 / 内存 / 硬盘 这五项决定一个型号，改它们等于把这台机器换绑到另一个配置：同型号的其它机器一台都不受影响。目标配置系统里还没有时会自动新建一份型号档案。品牌、机型、屏幕、颜色住在共享的型号档案上，改它们会影响同型号所有机器，请到「基础资料 → 型号」改。"
+          description="型号名 / CPU / 显卡 / 内存 / 硬盘 这五项决定一个型号，改它们等于把这台机器换绑到另一个配置：同型号的其它机器一台都不受影响。目标配置系统里还没有时会自动新建一份型号档案。品牌、机型、屏幕、颜色住在共享的型号档案上，改它们会影响同型号所有机器 —— 而本系统没有型号档案页，这四项只能在 API / 对接里改（要 product:write 权限，而本系统没有型号档案页）。"
         />
 
         {record.status !== 'IN_STOCK' && (

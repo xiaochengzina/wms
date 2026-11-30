@@ -181,7 +181,10 @@ export const FLOWS = [
       const dtext = (await drawer.innerText()).replace(/\s+/g, ' ');
       // 这句说明是这一屏最要紧的文案：最怕的误解是"我把整个型号都改了"
       if (!dtext.includes('这里改的是这一台')) t.fail('抽屉没说明"改的是这一台、不是整个型号"');
-      if (!dtext.includes('基础资料')) t.fail('抽屉没写明品牌/机型这类字段去哪儿改（后端对它们是**拒收**的，界面不说就是让人白试）');
+      // 同一条假指引的界面侧证据（判据由 `test:conventions` 第 23 条静态守着，这里量渲染结果）
+      if (!dtext.includes('没有型号档案页') || !dtext.includes('API')) {
+        t.fail(`抽屉没写明品牌/机型这类字段在本系统里没有能改的地方：${dtext.slice(0, 150)}`);
+      }
       // 预填：仓管扫码进来是要改一个值，不是重新录一遍档案；空表单会被读成"这台机器没配置"
       for (const [label, want] of [['内存', before.product?.ram ?? ''], ['型号名', before.product?.name ?? '']]) {
         const got = await drawer.locator('.ant-form-item').filter({ hasText: label }).locator('input').first().inputValue();

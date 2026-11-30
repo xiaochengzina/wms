@@ -973,7 +973,98 @@ const SIZE_BASELINE = {
   } else notes.push(`✓ 筛选重置一律走 resetFields()（扫了 ${scanned} 个前端文件）`);
 }
 
-for (const n of notes) console.log('  ' + n);
+
+// ---------------------------------------------------------------- 23) 文案里"去某处改"必须指得到实物
+// 2026-12-01 立这条的原因很具体：「修改这台机器」的抽屉写着"品牌 / 机型请到「基础资料 → 型号」改"，
+// 而那一页**根本不存在** —— NAV 的「基础资料」分组里只有客户管理，`Product` 整张表没有任何界面入口
+// （`POST /products`、`PUT /products/:id` 都有，消费者是零）。这类谎不会报错：用户按文案点过去找不到
+// 地方，只能回来问人；而写文案的人（我）是照着"应该有这一页"的想象写的。
+//
+// 判据：指路短语（"到 / 去 / 在 / 请到 + 「X」+ 改 / 补 / 维护 / 填 / 查"）里 **最后那一段** 的名字，
+// 必须是**点得到的地方** —— NAV 的页面 / 分组，或下面 `EXTRA_PLACES` 显式登记过的界面地名。
+//
+// 为什么不自动把源码里所有 `label:` / `title:` 收进词表：**第一版就是这么写的，然后它放过了本次这个错**。
+// 「型号」既是表格列名也是 Form.Item 标签，于是"去「型号」改"看起来完全合法。词表一旦混进字段名，
+// 这条就退化成"文案提到的词在界面上出现过"，那拦不住任何指路错误。
+// 代价是新增标签页时要在这里补一行 —— 而补这一行会强制去看它到底存不存在（EXTRA_PLACES 自带实物核对）。
+{
+  const shell = fs.readFileSync(path.join(ROOT, 'web', 'src', 'ui', 'AppShell.tsx'), 'utf8');
+  const pages = new Set([...shell.matchAll(/key:\s*'\/[\w-]+',\s*label:\s*'([^']+)'/g)].map((m) => m[1]));
+  const groups = new Set([...shell.matchAll(/group:\s*'([^']+)'/g)].map((m) => m[1]));
+  /** 不在 NAV 里、但确实点得到的地方：`[名字, 定义在哪个文件]`。文件里找不到这个名字就红。 */
+  const EXTRA_PLACES = [
+    ['数据备份', 'web/src/pages/Settings.tsx'],
+    ['系统状态', 'web/src/pages/Settings.tsx'],
+    ['审计日志', 'web/src/pages/Settings.tsx'],
+    ['仓库与库位档案', 'web/src/pages/Locations.tsx'],
+    ['库位移动记录', 'web/src/pages/History.tsx'],
+  ];
+  const badPlace = [];
+  for (const [name, where] of EXTRA_PLACES) {
+    const abs = path.join(ROOT, where);
+    if (!fs.existsSync(abs) || !fs.readFileSync(abs, 'utf8').includes(name)) {
+      badPlace.push(`登记了「${name}」（说它在 ${where}），可那个文件里找不到这三个字`);
+    }
+  }
+  const places = new Set([...pages, ...groups, ...EXTRA_PLACES.map((x) => x[0])]);
+
+  const scan = [];
+  const gather = (d) => {
+    if (!fs.existsSync(d)) return;
+    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) {
+        if (e.name !== 'node_modules') gather(p);
+      } else if (/\.(tsx?|mjs)$/.test(e.name)) scan.push(p);
+    }
+  };
+  gather(path.join(ROOT, 'web', 'src'));
+  gather(path.join(ROOT, 'src'));
+  scan.push(path.join(ROOT, 'README.md'));
+  for (const f of fs.readdirSync(path.join(ROOT, 'docs'))) {
+    if (f.endsWith('.md')) scan.push(path.join(ROOT, 'docs', f));
+  }
+
+  const re = /(请到|到|去|在)\s*[「]([^」]{1,16})[」]\s*(改|补|里改|维护|填|查)/g;
+  const hits = [];
+  let found = 0;
+  for (const p of scan) {
+    if (!fs.existsSync(p)) continue;
+    const rel = path.relative(ROOT, p).replace(/\\/g, '/');
+    fs.readFileSync(p, 'utf8').split('\n').forEach((l, i) => {
+      for (const m of l.matchAll(re)) {
+        found += 1;
+        // 「系统设置 → 数据备份」这种写法里，用户真正要点开的是**最后一段**
+        const last = m[2].split(/[→>/]/).pop().trim();
+        if (last && !places.has(last)) {
+          hits.push(`${rel}:${i + 1} ${m[0].trim()}｜界面上没有「${last}」这一页 / 分组 / 标签页`);
+        }
+      }
+    });
+  }
+  if (badPlace.length) {
+    fails.push({
+      label: '「指路文案」的地名登记表与源码不一致',
+      hits: badPlace,
+      hint: '登记了不存在的东西比不登记更糟 —— 判据会开始放过真的错。',
+    });
+  } else if (found < 4) {
+    fails.push({
+      label: '「指路文案」这条规则没扫到足够引用',
+      hits: [`只扫到 ${found} 处"到「X」改 / 请到「X」"的写法`],
+      hint: '正则或扫描目录坏了 —— 扫不到东西却打印 ✓ 就是假绿。这条拦的是"文案指到一个不存在的入口"：'
+        + '那种错不会报错，只会让用户在界面里找不到地方。',
+    });
+  } else if (hits.length) {
+    fails.push({
+      label: '文案里的"去某处改"指到了界面上不存在的入口',
+      hits,
+      hint: '要么改成真的页面 / 分组 / 标签页名，要么**说实话**："本系统没有这一页，只能在 API / 对接里改"。'
+        + `（NAV 的页面：${[...pages].join('、')}；已登记的其他地名：${EXTRA_PLACES.map((x) => x[0]).join('、')}）`,
+    });
+  } else notes.push(`✓ 文案里的"去某处改"都指得到实物（扫 ${scan.length} 个文件、${found} 处指路）`);
+}
+
 if (fails.length) {
   console.log(`\n✗ 工程约定自检：${fails.length} 条规则不通过`);
   for (const f of fails) {
