@@ -92,3 +92,15 @@ export function referencedElsewhere(label, names) {
   }
   return false;
 }
+
+/**
+ * 弹窗主按钮（`确认归还` / `确定作废` / `确认停用` …）。
+ *
+ * 界面自检点它们有两种写法：按文字，或按 `.ant-btn-primary` 类名（`ui-check` 的 `visibleOk`）。
+ * 后者句子里没有按钮文字，**名字匹配对这一类没有判断力** —— 所以单独数一个数,
+ * 而不是把它们混进"谁都没碰过"里虚报欠账。
+ * （`visibleOk` 现在点之前会先核对按钮文案与弹窗里的 SN，见 `ui-check.mjs` 那条注释。）
+ */
+export function isDialogPrimary(key) {
+  return /^(?:确认|确定)/.test(String(key).slice(String(key).indexOf('|') + 1));
+}

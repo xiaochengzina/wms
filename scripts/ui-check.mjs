@@ -2003,7 +2003,29 @@ if (!READONLY) await step('loans-flow', async () => {
    * 表单提交、弹窗关掉，再点 `.ant-modal-footer button.ant-btn-primary` 就是 30 秒超时）。
    */
   const VISIBLE = '.ant-modal-wrap:not([style*="display: none"])';
-  const visibleOk = () => page.locator(`${VISIBLE} .ant-modal-footer button.ant-btn-primary`).first();
+  const visibleOk = async (expect) => {
+    const btn = page.locator(`${VISIBLE} .ant-modal-footer button.ant-btn-primary`).first();
+    // 只在"真的要点下去"的时候核对身份：回车可能已经把表单提交、弹窗已经关了（下面调用方会跳过点击），
+    // 那时按钮与标题都不存在，硬查会报一条假缺陷
+    if (expect && (await btn.count()) > 0) {
+      // **先证明"这颗就是我刚打开那个弹窗的主按钮"再点它**。按类名点是有代价的：
+      // 页面上关着的弹窗 DOM 还在，`.first()` 完全可能拿到另一个弹窗的确定按钮 ——
+      // 于是"点了确定"这件事发生在错误的对象上，而流程照样往下跑。
+      const t = (await btn.innerText().catch(() => '')).replace(/\s+/g, '');
+      if (expect.prefix && t && !t.startsWith(expect.prefix)) {
+        bad.push(`要点的主按钮文案是「${t}」，不是以「${expect.prefix}」开头 —— 当前弹窗可能不是预期的那一个`);
+      }
+      if (expect.contains) {
+        // 用**弹窗标题**认身份，而不是 `filter({ has: btn })` 去回溯包含关系 ——
+        // 后者实测会把另一个（隐藏或残留的）wrap 当成容器，读到不含这台机器的文本（第一版就是这么红的）。
+        const title = (await page.locator(`${VISIBLE} .ant-modal-title`).last().innerText().catch(() => '')).replace(/\s+/g, '');
+        if (!title.includes(String(expect.contains).replace(/\s+/g, ''))) {
+          bad.push(`当前打开的弹窗标题是「${title}」，不含「${expect.contains}」—— 要点确定的可能是另一台机器的弹窗`);
+        }
+      }
+    }
+    return btn;
+  };
 
   /* ---------------- 1. 续借：默认 +30 天，改日期要真的落到接口上 ---------------- */
 
@@ -2022,7 +2044,8 @@ if (!READONLY) await step('loans-flow', async () => {
   await dueInput.press('Enter');
   await page.waitForTimeout(400);
   // Enter 可能已经把表单提交了（弹窗随之关掉）——那也算走通，不再点一次
-  if (await visibleOk().count()) await visibleOk().click();
+  const okExtend = await visibleOk({ prefix: '确认', contains: pick.sn });
+  if (await okExtend.count()) await okExtend.click();
   await page.getByText(`已把 ${pick.sn} 的应还日期改到`).first().waitFor({ timeout: WAIT }).catch(() => {
     bad.push('续借之后没有出现「已把 … 的应还日期改到 …」提示');
   });
@@ -2049,7 +2072,7 @@ if (!READONLY) await step('loans-flow', async () => {
   if (!locId) bad.push(`归还弹窗里选的库位「${optionText}」在 /stock/screen 里找不到，后面的对账没法做`);
   await option.click();
   await page.waitForTimeout(300);
-  await visibleOk().click();
+  await (await visibleOk({ prefix: '确认', contains: pick.sn })).click();
 
   const backToast = await until(async () => {
     const t = await page.evaluate(() =>
