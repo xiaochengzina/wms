@@ -904,6 +904,40 @@ const SIZE_BASELINE = {
   }
 }
 
+// ---------------------------------------------------------------- 21) Prisma Client 必须与 schema 同步
+// AGENTS 底线里那条"`migrate deploy` 不会重新生成 Client"的坑（2026-11-26：库是新结构、
+// Client 是旧结构 → 每个接口 P2022 → 整套系统 500，而自检只报"覆盖：出库 0 次"）。
+// 判据在 `src/server/lib/client-fresh.ts`：**比内容不比时间**（生成产物里带着 schema 的副本，
+// Prisma 会重排空白与注释，所以归一成"去掉注释、压缩空白、排序的行集合"再比）。
+// 这条放进 `check`，于是"改了 schema 忘了 generate"在开发期就会红，而不是等第一次写入。
+{
+  const { clientSchemaFreshness, describeClientFreshness } = await import('../src/server/lib/client-fresh.ts');
+  const hits = [];
+  const f = clientSchemaFreshness(ROOT);
+  if (!f.hasBoth) {
+    hits.push('缺 prisma/schema.prisma 或 node_modules/.prisma/client/schema.prisma —— 没 generate 过，运行时会在第一次查询时崩');
+  } else if (!f.fresh) {
+    hits.push(describeClientFreshness(f) ?? 'Client 与 schema 不一致');
+  }
+  for (const [rel, re, why] of [
+    ['src/server/startup.ts', /clientSchemaFreshness\(/, '启动自检没接 Client 同步检查'],
+    ['scripts/package.mjs', /clientSchemaFreshness\(/, '打包流程没接 Client 同步检查（会打出一个一打开就 500 的包）'],
+  ]) {
+    const abs = path.join(ROOT, rel);
+    if (!fs.existsSync(abs) || !re.test(fs.readFileSync(abs, 'utf8'))) hits.push(`${rel}：${why}`);
+  }
+  if (hits.length) {
+    fails.push({
+      label: 'Prisma Client 与 schema.prisma 不同步（或检查没接上）',
+      hits,
+      hint: '跑 npm run db:migrate（它含 prisma generate）。**跑之前先停服务** —— 运行中的进程占着查询引擎 DLL，'
+        + '替换会 EPERM，结果是"库新 Client 旧"。',
+    });
+  } else {
+    notes.push('✓ Prisma Client 与 schema 同步，且启动自检与打包两处都接了这项检查');
+  }
+}
+
 for (const n of notes) console.log('  ' + n);
 if (fails.length) {
   console.log(`\n✗ 工程约定自检：${fails.length} 条规则不通过`);

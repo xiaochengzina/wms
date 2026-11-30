@@ -27,6 +27,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { webIsStale } from './lib/instance.mjs';
 import { parseNodeMin } from '../src/shared/upgrade.ts';
+import { clientSchemaFreshness, describeClientFreshness } from '../src/server/lib/client-fresh.ts';
 import { buildUpgradePackage, listMigrations } from '../src/server/services/upgrade-package.ts';
 
 const ROOT = process.cwd();
@@ -650,7 +651,18 @@ if (!fs.existsSync(path.join(ROOT, 'dist', 'web', 'index.html'))) {
 const trayCs = path.join(ROOT, 'scripts', 'WMS-Tray.cs');
 const trayExe = path.join(ROOT, 'WMS-Tray.exe');
 if (fs.existsSync(trayCs) && fs.existsSync(trayExe) && fs.statSync(trayCs).mtimeMs > fs.statSync(trayExe).mtimeMs) {
-  console.warn('⚠️  scripts/WMS-Tray.cs 比 WMS-Tray.exe 新：发布包里的托盘是旧编译产物，请跑 npm run build:tray');
+  // 从"喊一声"升级成"停下来"：发布包里带一个旧托盘 exe，和用户已经装上托盘时，
+  // 差别是"托盘行为没更新"，而 release 的其余部分全绿 —— 这种静默的旧产物不能靠人看住警告行。
+  console.error('scripts/WMS-Tray.cs 比 WMS-Tray.exe 新：先跑 npm run build:tray 再打包（确实不需要重编就 touch WMS-Tray.exe）');
+  process.exit(1);
+}
+// Prisma Client 与 schema 是否同步（判内容不是判时间：发布包里的时间是打包时刻）
+{
+  const stale = describeClientFreshness(clientSchemaFreshness(ROOT));
+  if (stale) {
+    console.error(`打包中止：${stale}`);
+    process.exit(1);
+  }
 }
 
 // 两个包都靠 node_modules/.prisma/client 里已生成的产物运行（prisma CLI 会被剪掉）。

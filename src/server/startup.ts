@@ -17,6 +17,7 @@ import { APP_VERSION } from './version.ts';
 import { lanAddresses } from './lan-url.ts';
 import { errMessage } from './lib/http.ts';
 import { describeFreshness, webFreshness } from './lib/web-fresh.ts';
+import { clientSchemaFreshness, describeClientFreshness } from './lib/client-fresh.ts';
 
 const BOX_WIDTH = 54;
 
@@ -82,6 +83,16 @@ export async function selfCheck(): Promise<string[]> {
     }
   } catch {
     // 拿不到就不检查，不阻塞启动
+  }
+
+  // 4.5 Prisma Client 是否与 schema 同步（**按内容判**）。
+  //     2026-11-26 那次是删了列、迁移成功、Client 没重生成 —— 整套系统 500，
+  //     而当时的自检只报"覆盖：出库 0 次"。启动阶段说清楚，比让第一个写入去撞 P2022 好。
+  try {
+    const stale = describeClientFreshness(clientSchemaFreshness());
+    if (stale) warnings.push(stale);
+  } catch (err) {
+    warnings.push(`Client 同步自检未能完成（${errMessage(err)}）—— 不影响启动`);
   }
 
   // 4. 前端构建产物的时效：正式实例只把磁盘上的 dist/web 发出去，
