@@ -12,6 +12,25 @@
 import fs from 'node:fs';
 import { readNav } from './lib/nav.mjs';
 
+/**
+ * 轮询到条件成立为止（返回是否成立）。
+ *
+ * **写操作之后读结果一律用它，不要用固定 `waitForTimeout`**：`test:browser` 是八支自检连着跑，
+ * 机器是忙的，而点下去到"后端真的写完"之间隔着一次排队写（SQLite 单写者）。
+ * 2026-11-30 就是这么红过一次：单独跑 `test:walk` 全绿，整批跑就报
+ * `界面上停用了「walk_u_528cf」，它却还能登录` —— 那句 1.5 秒固定等待不够，
+ * 而**一条会在负载下假的红的判据，教给人的是"红了也别理"**，比没有判据更糟。
+ * 反过来"等界面自己重取"的地方也一样（见 ` vanished` 那一段）。
+ */
+async function until(fn, { timeout = 15_000, every = 600 } = {}) {
+  const end = Date.now() + timeout;
+  for (;;) {
+    if (await fn()) return true;
+    if (Date.now() > end) return false;
+    await new Promise((r) => setTimeout(r, every));
+  }
+}
+
 export const FLOWS = [
   {
     page: '/screen',
@@ -145,7 +164,7 @@ export const FLOWS = [
       await ok.waitFor({ timeout: 15_000 });
       await ok.click();
       await t.page.getByText(/完成，共 \d+ 台/).first().waitFor({ timeout: 25_000 });
-      await t.page.waitForTimeout(1200);
+      await until(async () => ((((await t.api(`/stock/serials?sn=${row.sn}`))?.items?.[0])?.status === 'SOLD')));
       await t.waitForOverlayGone();
       const afterOut = (await t.api(`/stock/serials?sn=${row.sn}`))?.items?.[0];
       if (afterOut?.status !== 'SOLD') {
@@ -161,7 +180,7 @@ export const FLOWS = [
       const confirm = t.page.locator('.ant-modal-wrap').filter({ hasText: '作废' }).last();
       await confirm.waitFor({ timeout: 15_000 });
       await confirm.locator('button').filter({ hasText: /确定作废/ }).first().click();
-      await t.page.waitForTimeout(2500);
+      await until(async () => ((((await t.api(`/stock/serials?sn=${row.sn}`))?.items?.[0])?.status === 'IN_STOCK')));
       await t.waitForOverlayGone();
       const back = (await t.api(`/stock/serials?sn=${row.sn}`))?.items?.[0];
       if (back?.status !== 'IN_STOCK') {
@@ -178,7 +197,7 @@ export const FLOWS = [
       await t.goto('/settings');
       const before = ((await t.api('/system/backups'))?.files ?? []).length;
       await t.tap('/settings', '立即备份');
-      await t.page.waitForTimeout(3000);
+      await until(async () => ((((await t.api('/system/backups'))?.files ?? []).length > before)));
       const after = ((await t.api('/system/backups'))?.files ?? []).length;
       if (after <= before) t.fail(`点「立即备份」之后备份文件还是 ${after} 份（之前 ${before}），界面那句成功是空的`);
       return `备份 ${before} → ${after} 份`;
@@ -265,7 +284,7 @@ export const FLOWS = [
         t.fail(`粘了 2 个号，抽屉里那句"本次待登记"不是 2 个：${hint.slice(hint.indexOf('本次待登记'), hint.indexOf('本次待登记') + 24)}`);
       }
       await t.tapModal('/stocktake', '登记');
-      await t.page.waitForTimeout(2200);
+      await until(async () => (((await t.api(`/stocktakes/${row.id}`))?.items ?? []).filter((x) => x.scannedAt).length >= 2));
       let detail1 = await t.api(`/stocktakes/${row.id}`);
       for (const it of [free[0], free[1]]) {
         const got = (detail1?.items ?? []).find((x) => x.sn === it.sn);
@@ -277,7 +296,7 @@ export const FLOWS = [
       // 路径 B：回车 = 直接登记（扫码枪的用法）
       await t.fill('/stocktake', '光标放这里逐台扫码', free[2] ? free[2].sn : '');
       await t.page.locator('.ant-drawer-open textarea').first().press('Enter');
-      await t.page.waitForTimeout(2200);
+      await until(async () => ((await t.api(`/stocktakes/${row.id}`))?.items ?? []).filter((x) => x.scannedAt).length >= 3);
       detail1 = await t.api(`/stocktakes/${row.id}`);
       if (free[2]) {
         const got2 = (detail1?.items ?? []).find((x) => x.sn === free[2].sn);
@@ -357,7 +376,7 @@ export const FLOWS = [
       if (!cText.includes(row.code)) t.fail(`作废确认框没点出是哪张单：${cText.slice(0, 90)}`);
       if (!cText.includes('不会改动任何库存数据')) t.fail(`作废确认框没说清它不动库存（这句是用户敢不敢点的依据）：${cText.slice(0, 90)}`);
       await askCancel.getByRole('button', { name: /确\s*定\s*作\s*废/ }).click({ timeout: 15_000 });
-      await t.page.waitForTimeout(2200);
+      await until(async () => ((await t.api(`/stocktakes/${row.id}`))?.status === 'CANCELLED'));
       const cancelled = await t.api(`/stocktakes/${row.id}`);
       if (cancelled?.status !== 'CANCELLED') t.fail(`界面作废之后状态是 ${cancelled?.status}（应为 CANCELLED）`);
       return `${row.code}：取消不结束 → 粘贴 2 台点「登记」+ 回车直接登记 1 台 → 结束报差异（未盘到 ${wantMissing}）→ 盘亏开单取消不建单 → 界面作废收尾`;
@@ -720,18 +739,21 @@ export const FLOWS = [
       await t.fillField('/users', '初始密码', pwd1);
       await t.fillField('/users', '姓名', `走查账号${stamp}`);
       await t.tapModal('/users', '保存');
-      await t.page.waitForTimeout(1800);
-      if (!(await t.page.locator('body').innerText()).includes(uname)) {
+      // 以下每一处都是"点完 → 等结果"，一律**轮询**而不是固定 sleep：
+      // 整批自检时机器忙、写要排队，固定等待会把正确行为报成缺陷（11-30 在 test:browser 里红过）
+      if (!(await until(async () => (await t.page.locator('body').innerText()).includes(uname)))) {
         t.fail(`界面建了账号「${uname}」，列表里却看不到它（建完没失效重取，用户会以为没建成再点一次）`);
       }
       // `GET /api/users` 返回的是**裸数组**，不是 `{ items: [...] }`。写成 `?.items` 会得到
       // `undefined`，于是"停用没落到接口"被报成 `active 还是 undefined` —— 取不到数据要先分清
       // "接口本来就没这个字段"和"业务上真的没有"，否则报出来的是假缺陷
       const userRow = async () => (((await t.api('/users')) ?? []).find((u) => u.username === uname) ?? null);
+      if (!(await until(async () => !!(await userRow())))) throw new Error(`接口里查不到刚建的账号 ${uname}（界面上却说建好了）`);
       const made = await userRow();
-      if (!made) throw new Error(`接口里也查不到刚建的账号 ${uname}（界面上却说建好了）`);
       if (!made.active) t.fail(`新建账号默认就是停用状态（${uname}），那初始密码根本登不进`);
-      if (!(await canLogin(pwd1))) t.fail(`新建账号用初始密码登录被拒 —— 界面那句"已保存"是空的`);
+      if (!(await until(async () => (await canLogin(pwd1))))) {
+        t.fail(`新建账号用初始密码登不进去 —— 界面那句"已保存"是空的`);
+      }
 
       // 停用：确认框要真的说清"会话下线"，且停用之后登录必须被拒
       await t.tapInRow('/users', uname, '停用');
@@ -741,15 +763,23 @@ export const FLOWS = [
       if (!offText.includes(uname)) t.fail(`停用确认框没点出是哪个账号：${offText.slice(0, 90)}`);
       if (!offText.includes('全部会话立即下线')) t.fail(`停用确认框没讲清后果（会话会掉线这件事必须说）：${offText.slice(0, 90)}`);
       await askOff.getByRole('button', { name: /停\s*用/ }).click({ timeout: 15_000 });
-      await t.page.waitForTimeout(1500);
+      if (!(await until(async () => (await userRow())?.active === false))) {
+        t.fail(`界面停用之后接口里这条记录一直是 ${JSON.stringify(await userRow()).slice(0, 70)}（active 应为 false）`);
+      }
       if (await canLogin(pwd1)) t.fail(`界面上停用了「${uname}」，它却还能登录 —— 那句"无法登录系统"是假的`);
-      const offApi = await userRow();
-      if (offApi?.active !== false) t.fail(`界面停用后接口里这条记录是 ${JSON.stringify(offApi).slice(0, 70)}（active 应为 false）`);
 
+      // 等那一行的按钮**换成人家该有的那个**再点：`toggleActive` 成功之后是 invalidate → 重取 → 重渲染，
+      // **接口写完 ≠ 界面改完**。上一版只等接口就往下走，整批跑时就报
+      // `/users 台账里没有按钮「启用」`（又是一条在负载下假红的判据）
+      const rowButton = (name) => t.page.locator('tbody tr').filter({ hasText: uname })
+        .locator('button', { hasText: name }).first();
+      await rowButton('启 用').or(rowButton('启用')).waitFor({ timeout: 15_000 });
       // 启用回去（这一腿以前从没走过：`启用` 只在筛掉已停用时才点得到，见 customers 那条的注释）
       await t.tapInRow('/users', uname, '启用');
-      await t.page.waitForTimeout(1500);
-      if (!(await canLogin(pwd1))) t.fail(`界面点了「启用」，「${uname}」却还是登不进来`);
+      if (!(await until(async () => (await userRow())?.active === true))) {
+        t.fail(`界面点了「启用」，接口里 active 仍是 ${JSON.stringify((await userRow())?.active)}`);
+      }
+      if (!(await until(async () => (await canLogin(pwd1))))) t.fail(`启用之后「${uname}」还是登不进来`);
 
       // 重置密码：确认框（继续重置）→ 新密码弹窗 → 旧密码必须立刻失效
       await t.tapInRow('/users', uname, '重置密码');
@@ -758,19 +788,23 @@ export const FLOWS = [
       const pwdText = (await askPwd.innerText()).replace(/\s+/g, ' ');
       if (!pwdText.includes('旧密码立即作废')) t.fail(`重置密码的确认框没讲清后果：${pwdText.slice(0, 90)}`);
       await askPwd.getByRole('button', { name: /继\s*续\s*重\s*置/ }).click({ timeout: 15_000 });
-      await t.page.waitForTimeout(900);
+      await t.page.waitForTimeout(900); // 等的是弹窗挂载这一次 DOM 渲染，不是写结果
       await t.fillField('/users', '新密码', pwd2);
       await t.tapModal('/users', '重置密码');
-      await t.page.waitForTimeout(1800);
+      // 先等新密码能用（一次成功登录会把该 IP 的失败计数清掉，不会误踩防爆破那条闸），
+      // 再确认旧密码已被作废 —— 顺序反了会在轮询里堆出多次失败登录
+      if (!(await until(async () => (await canLogin(pwd2))))) {
+        t.fail(`重置之后新密码登不进去（弹窗点「重置密码」没落到接口？）`);
+      }
       if (await canLogin(pwd1)) t.fail(`重置之后旧密码还能登录 —— 界面那句"旧密码立即作废"是假的`);
-      if (!(await canLogin(pwd2))) t.fail(`重置之后新密码登不进去（弹窗点「重置密码」没落到接口？）`);
 
       // 收尾：账号留在停用状态（没有删除账号的接口），并顺手验一次"停用真的挡住登录"这条最终态
+      await rowButton('停 用').or(rowButton('停用')).waitFor({ timeout: 15_000 });
       await t.tapInRow('/users', uname, '停用');
       const askEnd = await t.confirm();
       await askEnd.waitFor({ timeout: 20_000 });
       await askEnd.getByRole('button', { name: /停\s*用/ }).click({ timeout: 15_000 });
-      await t.page.waitForTimeout(1200);
+      if (!(await until(async () => (await userRow())?.active === false))) t.fail(`收尾停用没落到接口：${uname}`);
       if (await canLogin(pwd2)) t.fail(`收尾停用没生效：${uname} 还能用新密码登录`);
       return `${uname} 建 → 停用挡住登录 → 启用放行 → 旧密码作废 / 新密码可用 → 收尾停用（无删除接口）`;
     },
@@ -858,7 +892,7 @@ export const FLOWS = [
       await t.fillField('/locations', '库位编码', code);
       await t.fillField('/locations', '库位名称', name);
       await t.tapModal('/locations', '创建');
-      await t.page.waitForTimeout(1800);
+      await until(async () => (await t.page.locator('body').innerText()).includes(code));
       if (!(await t.page.locator('body').innerText()).includes(code)) {
         t.fail(`建了库位「${code}」，界面上却看不到它（新建完没失效重取？）`);
       }
@@ -880,7 +914,7 @@ export const FLOWS = [
       await t.page.waitForTimeout(900);
       await t.selectOption('/locations', '选择目标库位', code);
       await t.tapModal('/locations', '确定移动');
-      await t.page.waitForTimeout(2200);
+      await until(async () => ((((await t.api(`/stock/serials?sn=${picked[0].sn}`))?.items?.[0])?.location?.code === code)));
       const moved = await t.api(`/stock/serials?sn=${picked[0].sn}`);
       const movedRow = (moved?.items ?? [])[0];
       if (!movedRow) throw new Error(`移位之后接口里查不到 ${picked[0].sn}`);
@@ -1007,7 +1041,7 @@ export const FLOWS = [
       await t.page.waitForTimeout(800);
       await t.selectOption('/inbound', '放到哪个库位', target.code);
       await t.tapModal('/inbound', '确认退货入库');
-      await t.page.waitForTimeout(2600);
+      await until(async () => ((((await t.api(`/stock/serials?sn=${sold.sn}`))?.items?.[0])?.status === 'IN_STOCK')));
 
       const back = (await t.api(`/stock/serials?sn=${sold.sn}`))?.items?.[0];
       if (back?.status !== 'IN_STOCK') {
@@ -1033,7 +1067,7 @@ export const FLOWS = [
       if (!(cancelled?.status === 'CANCELLED' || cancelled?.ok)) {
         t.fail(`撤销退货单没成功：${JSON.stringify(cancelled).slice(0, 90)}`);
       }
-      await t.page.waitForTimeout(1500);
+      await until(async () => (((await t.api(`/stock/serials?sn=${sold.sn}`))?.items?.[0])?.status === 'SOLD'));
       const undone = (await t.api(`/stock/serials?sn=${sold.sn}`))?.items?.[0];
       if (undone?.status !== 'SOLD') {
         t.fail(`撤销退货之后 ${sold.sn} 的状态是 ${undone?.status}（应回到已售出）—— 撤销没把库存冲回去`);
@@ -1080,7 +1114,7 @@ export const FLOWS = [
       if (!modalText.includes(row.sn)) t.fail(`贴了 ${row.sn}，弹窗里却没回显这台机器：${modalText.slice(0, 100)}`);
       await t.selectOption('/locations', '选择目标库位', target.code);
       await t.tapModal('/locations', '移动 1 台');
-      await t.page.waitForTimeout(2200);
+      await until(async () => ((((await t.api(`/stock/serials?sn=${row.sn}`))?.items?.[0])?.location?.code === target.code)));
 
       const moved = (await t.api(`/stock/serials?sn=${row.sn}`))?.items?.[0];
       if (moved?.location?.code !== target.code) {
@@ -1098,7 +1132,7 @@ export const FLOWS = [
       }
       // 收尾：移回原格（走接口，同一段服务代码，不再开一次弹窗）
       await t.apiPost('/stock/move-location', { serialIds: [row.id], locationId: homeLoc.id });
-      await t.page.waitForTimeout(1500);
+      await until(async () => (((await t.api(`/stock/serials?sn=${row.sn}`))?.items?.[0])?.location?.code === homeLoc.code));
       const home = (await t.api(`/stock/serials?sn=${row.sn}`))?.items?.[0];
       if (home?.location?.code !== homeLoc.code) {
         t.fail(`收尾没把 ${row.sn} 移回 ${homeLoc.code}（现在在 ${home?.location?.code ?? '未归位'}）`);
@@ -1229,7 +1263,7 @@ export const FLOWS = [
       // 占位符在选中之后会消失（见 `walk.mjs` 里那条键漂移的教训），所以按标签找
       await t.selectOption('/loans', `${verb}到的库位`, target.code);
       await t.tapModal('/loans', `确认${verb}`);
-      await t.page.waitForTimeout(2600);
+      await until(async () => ((((await t.api(`/stock/serials?sn=${loan.sn}`))?.items?.[0])?.status === 'IN_STOCK')));
 
       const back = (await t.api(`/stock/serials?sn=${loan.sn}`))?.items?.[0];
       if (back?.status !== 'IN_STOCK') t.fail(`界面归还之后 ${loan.sn} 的状态是 ${back?.status}（应为在库）`);
@@ -1260,7 +1294,7 @@ export const FLOWS = [
       if (!(cancelled?.status === 'CANCELLED' || cancelled?.ok)) {
         t.fail(`撤销归还入库单失败：${JSON.stringify(cancelled).slice(0, 90)}`);
       }
-      await t.page.waitForTimeout(1800);
+      await until(async () => (((await t.api(`/stock/serials?sn=${loan.sn}`))?.items?.[0])?.status === 'LOANED'));
       const undone = (await t.api(`/stock/serials?sn=${loan.sn}`))?.items?.[0];
       if (undone?.status !== 'LOANED') {
         t.fail(`撤销归还之后 ${loan.sn} 是 ${undone?.status}（应回到借出）—— 撤销没把它放回待还清单`);
