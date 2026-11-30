@@ -195,6 +195,22 @@ export const POPUP_COVER = [
     by: ['UI:stocktake', 'FLOW:盘点抽屉'],
   },
 
+  // ---------------------------------------------------------------- 单据中心（改一台机器的档案）
+  {
+    src: 'web/src/pages/machine/EditMachineDrawer.tsx',
+    n: 1,
+    what: ['「修改这台机器」抽屉（换绑型号 + 本机成本/备注 + 改动原因）'],
+    // 抽屉的入口在"查到某台机器之后"才出现，弹窗枚举那一段没有 SN 可查，
+    // 所以由 ui-check 的 machine-edit 从头到尾真走一遍（填 → 保存 → 履历 → 退回）
+    by: ['UI:machine-edit'],
+  },
+  {
+    src: 'web/src/pages/Machine.tsx',
+    n: 1,
+    what: ['「退回这次之前」的确认框（说清之后又被人改过会拒绝，而不是悄悄盖掉）'],
+    by: ['UI:machine-edit'],
+  },
+
   // ---------------------------------------------------------------- 历史 / 客户 / 账号
   {
     src: 'web/src/pages/history/FlowTab.tsx',

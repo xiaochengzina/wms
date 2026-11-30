@@ -1868,6 +1868,229 @@ await step('machine', async () => {
   await shot('16b-machine');
 });
 
+// ---------------------------------------------------------------- 改这台机器的档案
+/**
+ * 「单据中心 → 修改这台机器」的真动作。
+ *
+ * 这一条要钉住的是三件"少一件就静默歪掉"的事：
+ * ① **改之前的配置在履历里看得见** —— 用户提这个需求原话就是"我也要在履历中能查到之前的配置"；
+ * ② 在库机器换绑必须补一出一进两条流水并同步余额，`/stock/verify` 全程是平的
+ *    （只改档案不补腿 = 型号台数与流水不一致，而这在界面上看不出来）；
+ * ③ 保存后必须说清"挂到已有型号"还是"新建了一份档案" —— 这套系统出过两次型号裂号，
+ *    提示含糊等于把最常见的误操作藏起来。
+ * 每一步都以「退回这次之前」收尾，所以库里的数不会因为这轮自检而漂移。
+ */
+await step('machine-edit', async () => {
+  const drawer = page.locator('.ant-drawer-open');
+  const field = (label) => drawer.locator('.ant-form-item').filter({ hasText: label }).locator('input, textarea').first();
+  const toastAll = async () => (await page.locator('.ant-message-notice').allInnerTexts()).join(' | ').replace(/\s+/g, ' ');
+  /**
+   * 先把上一条提示摘掉再点。
+   * antd 的 message 会在屏幕上留约三秒，而这条流程是"保存 → 退回 → 再保存 → 再退回"连着做，
+   * 不清的话第二次的断言会读到第一次那句（实测：`已挂到型号` 那条被判成"提示说的是新建档案"，
+   * 而界面当时显示的确实是上一次的红字 —— 一条会自己骗自己的判据）。
+   */
+  const clearToasts = () => page.evaluate(() => document.querySelectorAll('.ant-message-notice').forEach((n) => n.remove()));
+
+  // 挑一台在库、型号名非空的机器：空型号名会被后端按"组合键第一槽"拒掉（接口回归里有那条），
+  // 让它混进来只会把这一条变成假红
+  const cands = ((await apiGet('/stock/serials?status=IN_STOCK&pageSize=60')).items ?? []);
+  const row = cands.find((s) => (s.product?.name ?? '').trim());
+  if (!row) {
+    errors.push('[machine-edit] 没有在库且型号名非空的机器，这一条等于没测');
+    return;
+  }
+  const sn = row.sn;
+  // 另一个已存在的型号（用来验"挂到既有档案"那条分支：命中不到已有档案正是上一版的真错）
+  const plist = ((await apiGet('/products?pageSize=200')).items ?? []);
+  const other = plist.find((p) => p.id !== row.productId
+    && (p.name ?? '').trim()
+    && [p.name, p.cpu, p.gpu, p.ram, p.disk].join('|') !== [row.product.name, row.product.cpu, row.product.gpu, row.product.ram, row.product.disk].join('|'));
+  if (!other) {
+    errors.push('[machine-edit] 找不到第二个可换绑的型号档案，"挂到既有型号"那条分支等于没测');
+    return;
+  }
+
+  await page.goto(`${BASE}/machine`, { waitUntil: 'load' });
+  await page.getByText('按序列号查一台机器的完整履历').waitFor({ timeout: WAIT });
+  await page.getByPlaceholder(/扫码枪扫一下/).fill(sn);
+  await page.getByRole('button', { name: '查履历' }).click();
+  await page.getByText(`机器档案 · ${sn}`).waitFor({ timeout: WAIT });
+
+  const openBtn = page.getByRole('button', { name: '修改这台机器' });
+  if ((await openBtn.count()) === 0) {
+    errors.push('[machine-edit] 档案卡右上角没有「修改这台机器」（入口没了不会报错，只会让人以为这功能没做）');
+    return;
+  }
+  await openBtn.click();
+  await drawer.waitFor({ timeout: WAIT });
+
+  const dt = (await drawer.innerText()).replace(/\s+/g, ' ');
+  if (!dt.includes('这里改的是这一台')) {
+    errors.push('[machine-edit] 抽屉没说明"改的是这一台、不是整个型号"（同型号其它机器会不会被带着变，是动手前最怕的事）');
+  }
+  if (!dt.includes('基础资料')) {
+    errors.push('[machine-edit] 抽屉没写品牌/机型这类字段去哪儿改 —— 后端对它们是**拒收**的，界面不说就是让人白试');
+  }
+  // 打开就得看见当前值：空表单会被读成"这台机器没配置"
+  for (const [label, want] of [['型号名', row.product.name], ['内存', row.product.ram ?? ''], ['硬盘', row.product.disk ?? '']]) {
+    const got = await field(label).inputValue();
+    if (got !== want) errors.push(`[machine-edit] 抽屉里「${label}」预填的是「${got}」，接口给的是「${want}」`);
+  }
+  if ((await drawer.locator('.ant-form-item').filter({ hasText: '序列号' }).count()) > 0) {
+    errors.push('[machine-edit] 序列号变成了可编辑字段 —— 它是实物身份，全局唯一，改了等于换成另一台机器');
+  }
+
+  // 只改一项又不填原因：界面必须拦住（后端允许留空，"谁改的为什么改"是这一页要长期回答的）
+  await field('内存').fill('UITEST-先试');
+  await drawer.getByRole('button', { name: /保\s*存/ }).click();
+  await page.waitForTimeout(700);
+  if (!(await drawer.count())) errors.push('[machine-edit] 原因没填就保存，抽屉竟然关了');
+  else if (!(await drawer.innerText()).includes('请写一句为什么改')) {
+    errors.push('[machine-edit] 改动原因留空没有被拦住（履历里唯一能留下动机的地方）');
+  }
+  // 这张图是"改动预览"的证据：填了值之后，界面要当场说清会把什么改成什么
+  await shot('16c1-machine-edit-form');
+
+  // 取消不该留下任何痕迹
+  await page.getByRole('button', { name: /取\s*消/ }).click();
+  await until(async () => (await drawer.count()) === 0, 6_000);
+  const untouched = await apiGet(`/stock/serial/${encodeURIComponent(sn)}`);
+  if (untouched.product?.name !== row.product.name || untouched.product?.ram !== (row.product.ram ?? '')) {
+    errors.push('[machine-edit] 点了「取消」，档案却还是被改了');
+  }
+
+  /** 走一次"开抽屉 → 填 → 保存"，返回那句提示文本 */
+  const runEdit = async (patch, wantInToast) => {
+    const before = await apiGet(`/stock/serial/${encodeURIComponent(sn)}`);
+    await page.getByRole('button', { name: '修改这台机器' }).click();
+    await drawer.waitFor({ timeout: WAIT });
+    for (const [label, val] of Object.entries(patch)) await field(label).fill(val);
+    await field('改动原因').fill('自检：改一下再退回');
+    await clearToasts();
+    await drawer.getByRole('button', { name: /保\s*存/ }).click();
+    const s = await until(async () => {
+      const x = await toastAll();
+      return x.includes('已修改') ? x : '';
+    }, 12_000);
+    if (!s) errors.push(`[machine-edit] 保存之后没有"已修改"提示（当前提示：${(await toastAll()).slice(0, 120) || '一条都没有'}）`);
+    else if (wantInToast && !s.includes(wantInToast)) {
+      errors.push(`[machine-edit] 保存后的提示没说「${wantInToast}」：${s.slice(0, 150)}`);
+    }
+    await until(async () => (await drawer.count()) === 0, 8_000);
+    return { before, toast: s };
+  };
+
+  /** 点履历里那批的「退回这次之前」，等界面与账都落回原样 */
+  const undoBatch = async (batch, beforeText) => {
+    await until(async () => (await page.locator('.ant-timeline-item').filter({ hasText: batch }).count()) > 0, 12_000);
+    const item = page.locator('.ant-timeline-item').filter({ hasText: batch }).first();
+    const txt = (await item.innerText().catch(() => '')).replace(/\s+/g, ' ');
+    if (!txt.includes('修改档案')) errors.push(`[machine-edit] 批次 ${batch} 在履历里没被画成「修改档案」：${txt.slice(0, 90)}`);
+    // 用户要的就是这一行：改之前是什么必须看得见，不然"改过"等于没记录
+    if (!txt.includes(beforeText)) {
+      errors.push(`[machine-edit] 履历里看不到改之前的值「${beforeText}」：${txt.slice(0, 120)}`);
+    }
+    await item.getByRole('button', { name: /退回这次之前/ }).click();
+    const cf = page.locator('.ant-modal-wrap:not([style*="display: none"]) .ant-modal-confirm').last();
+    await cf.waitFor({ timeout: WAIT });
+    if (!(await cf.innerText()).includes('拒绝而不是直接覆盖')) {
+      errors.push('[machine-edit] 退回的确认框没说清"之后又被人改过会拒绝"（这是防悄悄盖掉别人的修改）');
+    }
+    await clearToasts();
+    await cf.getByRole('button', { name: /确认退回/ }).click();    const s = await until(async () => {
+      const x = await toastAll();
+      return x.includes('已退回') ? x : '';
+    }, 12_000);
+    if (!s) errors.push('[machine-edit] 点「确认退回」之后没有"已退回"提示');
+  };
+
+  // ① 换绑到一个系统里还没有的配置 → 必须说"新建了型号档案"，并且补两条流水
+  const uid = `UITEST 换绑 ${Date.now() % 100000}`;
+  const e1 = await runEdit(
+    { 型号名: uid, 内存: 'UITEST-RAM', 硬盘: 'UITEST-DISK', 入库成本: '1234.56', 备注: 'UITEST 自检改的备注' },
+    `新建了型号档案`,
+  );
+  const mid = await apiGet(`/stock/serial/${encodeURIComponent(sn)}`);
+  if (mid.product?.name !== uid || mid.product?.ram !== 'UITEST-RAM') {
+    errors.push(`[machine-edit] 保存后接口读回来的还是 ${mid.product?.name} / ${mid.product?.ram}`);
+  }
+  if (mid.costCents !== 123456) errors.push(`[machine-edit] 入库成本改完是 ${mid.costCents} 分（应为 123456，元→分换算错了？）`);
+  if (mid.location?.code !== e1.before.location?.code || mid.status !== e1.before.status) {
+    errors.push('[machine-edit] 改档案把库位或状态也动了 —— 这个入口只管属性，位置走移位、状态走单据');
+  }
+  const legs = (mid.timeline ?? []).filter((l) => l.bizType === 'RESPEC_IN' || l.bizType === 'RESPEC_OUT');
+  if (legs.length < 2) {
+    errors.push('[machine-edit] 在库机器换绑没有补一出一进两条流水（余额是缓存，流水才是真相，缺腿就是账实不符）');
+  } else if (legs[legs.length - 1].at !== legs[legs.length - 2].at) {
+    errors.push('[machine-edit] 换绑的两腿记账时间不同（与调拨两腿同形的问题：重放时会计到两天去）');
+  }
+  const v1 = await apiGet('/stock/verify');
+  if (!v1?.ok) errors.push(`[machine-edit] 换绑之后账实对不上：${JSON.stringify(v1?.issues ?? []).slice(0, 160)}`);
+  // 两腿在履历里不各占一条（折进「修改档案」那一条），否则一次改动在时间线上出现三遍
+  if ((await page.locator('.ant-timeline-item').filter({ hasText: '换绑型号' }).count()) > 0) {
+    errors.push('[machine-edit] 换绑的两腿流水在履历里各画了一条（一次改动出现三遍，读的人不知道信哪条）');
+  }
+  const b1 = (mid.edits ?? []).slice(-1)[0]?.batch;
+  if (!b1) errors.push('[machine-edit] 接口没带出这次的变更批次，履历里那条「修改档案」无从对照');
+  await shot('16c-machine-edit');
+  await undoBatch(b1, e1.before.product?.ram || '（空）');
+  const back1 = await apiGet(`/stock/serial/${encodeURIComponent(sn)}`);
+  if (back1.product?.id !== e1.before.product?.id || back1.costCents !== e1.before.costCents || back1.remark !== e1.before.remark) {
+    errors.push('[machine-edit] 退回之后没有回到改之前的值（型号/成本/备注至少有一项没还原）');
+  }
+  const v2 = await apiGet('/stock/verify');
+  if (!v2?.ok) errors.push(`[machine-edit] 退回之后账实对不上：${JSON.stringify(v2?.issues ?? []).slice(0, 160)}`);
+  const b1u = (back1.edits ?? []).slice(-1)[0]?.batch;
+  const undoItem = (await page.locator('.ant-timeline-item').filter({ hasText: b1u }).first().innerText().catch(() => '')).replace(/\s+/g, ' ');
+  if (!undoItem.includes('退回这次修改')) {
+    errors.push(`[machine-edit] 退回那一批在履历里没被叫成「退回这次修改」：${undoItem.slice(0, 90)}`);
+  }
+
+  // ② 换绑到系统里**已有**的另一个型号 → 提示必须是"已挂到型号"，不能再新建一份
+  const e2 = await runEdit(
+    { 型号名: other.name, CPU: other.cpu ?? '', 显卡: other.gpu ?? '', 内存: other.ram ?? '', 硬盘: other.disk ?? '' },
+    `已挂到型号 ${other.sku}`,
+  );
+  const mid2 = await apiGet(`/stock/serial/${encodeURIComponent(sn)}`);
+  if (mid2.product?.id !== other.id) {
+    errors.push(`[machine-edit] 换绑到既有型号 ${other.sku} 之后，这台机器挂的却是 ${mid2.product?.name}（组合键没匹配上，等于又建了一份）`);
+  }
+  await undoBatch((mid2.edits ?? []).slice(-1)[0]?.batch, other.ram ?? '（空）');
+  const back2 = await apiGet(`/stock/serial/${encodeURIComponent(sn)}`);
+  if (back2.product?.id !== e2.before.product?.id) {
+    errors.push('[machine-edit] 第二次退回之后没回到原来的型号档案');
+  }
+  const v3 = await apiGet('/stock/verify');
+  if (!v3?.ok) errors.push(`[machine-edit] 收尾对账不平：${JSON.stringify(v3?.issues ?? []).slice(0, 160)}`);
+  await shot('16d-machine-edit-undo');
+
+  // 手机端：抽屉占满屏宽，八个字段一格一行 —— 这类"并排两格"的表单最容易在 390 上溢出，
+  // 而 `test:mobile` 只看页面主体，浮层不在它的路径里
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole('button', { name: '修改这台机器' }).click();
+  await drawer.waitFor({ timeout: WAIT });
+  // 抽屉是滑进来的：动画中途量 scrollWidth 会量到一个半宽的容器（判据假绿），
+  // 截图也会拍到"页面 + 还没出现的抽屉"（实测：boundingBox 已经 390×844，
+  // 而 wrapper 的 opacity 还没到 1，图里只有后面那页 —— 一张拍不到东西的截图等于没看）
+  const settled = await until(async () => page.evaluate(() => {
+    const w = document.querySelector('.ant-drawer-content-wrapper');
+    const d = document.querySelector('.ant-drawer-body');
+    if (!w || !d || getComputedStyle(w).opacity !== '1' || d.clientWidth < 300) return null;
+    return { scroll: d.scrollWidth, client: d.clientWidth };
+  }), 6_000);
+  if (!settled) errors.push('[machine-edit] 手机端（390）抽屉一直没画出来（宽度或透明度没落定）');
+  else if (settled.scroll > settled.client + 1) {
+    errors.push(`[machine-edit] 手机端抽屉横向溢出 ${settled.scroll - settled.client}px（视口 390）`);
+  }
+  await shot('16e-machine-edit-mobile');
+  await page.getByRole('button', { name: /取\s*消/ }).click();
+  await until(async () => (await drawer.count()) === 0, 6_000);
+  await page.setViewportSize({ width: 1600, height: 900 });
+
+  console.log(`     ${sn}：换绑 UITEST → 退回 → 挂到既有 ${other.sku} → 退回，全程对账平`);
+});
+
 // ---------------------------------------------------------------- 在库机型统计
 // 这一页以前完全没有自检覆盖，所以它的导出按钮漂成了"蓝色主按钮 + 只写导出"也没人发现。
 await step('models', async () => {

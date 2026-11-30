@@ -122,12 +122,20 @@ export const FLOWS = [
       await t.page.waitForTimeout(800);
       const items = await t.timelineItems();
       const rec = await t.api(`/stock/serial/${row.sn}`);
-      const n = (rec?.timeline ?? []).length;
+      // 口径必须和界面同一份：换绑的两腿流水在履历里**折进「修改档案」那一条**（一次改动
+      // 在时间线上出现三遍只会让人不知道信哪条），所以两侧都要"去掉两腿、加上变更批次"。
+      // 少写这一层，任何一台改过配置的机器都会把这条报成"界面少画了几条"——
+      // 而判据两侧口径不一致正是本仓库写过两次的那类坑（断言自己错，报的是产品）。
+      const legs = new Set(['RESPEC_IN', 'RESPEC_OUT']);
+      const n = (rec?.timeline ?? []).filter((l) => !legs.has(l.bizType)).length;
+      const nEdit = new Set((rec?.edits ?? []).map((e) => e.batch)).size;
       if (items.length === 0) t.fail(`[WAREHOUSE] 单据中心里 ${row.sn} 的履历一条都没画`);
       if (n === 0) t.fail(`接口说这台机器有 0 条流水（不对，至少该有一条入库）`);
-      // 流水 + 库位移动两块并成一条时间线，界面条数只多不少
-      if (items.length && items.length < n) t.fail(`履历界面画了 ${items.length} 条，接口光流水就有 ${n} 条`);
-      return `${row.sn}：${items.length} 条 / 接口流水 ${n} 条`;
+      // 流水 + 库位移动 + 档案变更三块并成一条时间线，界面条数只多不少
+      if (items.length && items.length < n + nEdit) {
+        t.fail(`履历界面画了 ${items.length} 条，接口按同一口径该有 ${n + nEdit} 条（流水 ${n} + 变更 ${nEdit}）`);
+      }
+      return `${row.sn}：${items.length} 条 / 接口同口径 ${n + nEdit} 条（流水 ${n} + 档案变更 ${nEdit}）`;
     },
   },
   {

@@ -213,6 +213,10 @@ const NOT_PROBED = {
   // 2026-11-29 从 `timeline?: any[]` 换成具名类型时才需要登记：没有端点直接返回它，
   // 它是 `SerialItem.timeline` 的元素类型，字段仍然被 SerialItem 那条探针逐个核过
   MachineTimelineItem: '不是某个端点的响应体，而是 SerialItem.timeline 的元素类型，由 SerialItem 的探针覆盖',
+  // 「修改这台机器」的响应体。探针要真改一次档案才拿得到，而这一层是只读对账（它对
+  // WMS_URL 指向的正式实例也成立），为了看字段去写业务数据是反的。
+  SerialEditResult: 'POST /stock/serial/:sn/edit 的响应体，探针不写业务数据所以探不到；它的字段由接口回归逐条打到（batch/changes/target.sku/target.created）',
+  SerialUndoResult: 'POST /stock/serial/:sn/edit/:batch/undo 的响应体，同上；undone 与漂移 409 都由接口回归断言',
 };
 
 /**

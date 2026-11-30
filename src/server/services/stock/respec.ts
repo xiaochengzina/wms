@@ -25,9 +25,14 @@ import { centsToYuan } from '../../../shared/constants.ts';
 import { SERIAL_EDIT_LABELS, SERIAL_SPEC_FIELDS, type SerialEditFieldKey } from '../../../shared/serial-edit.ts';
 import { TX_OPTIONS, bumpBalance, statusLabel, type OpCtx } from './shared.ts';
 
-/** 表单能提交的东西（zod 白名单在路由层，这里只接已经洗过的值） */
+/**
+ * 表单能提交的东西（zod 白名单在路由层，这里只接已经洗过的值）。
+ *
+ * 键名必须和 `SERIAL_SPEC_FIELDS` 对得上：spec 那五项里第一槽是**型号名 `name`**，
+ * 不是 `Product.model` 列（见 `shared/serial-edit.ts` 里那段真机踩坑记录）。
+ */
 export interface SerialEditPatch {
-  model?: string | null;
+  name?: string | null;
   cpu?: string | null;
   gpu?: string | null;
   ram?: string | null;
@@ -106,7 +111,16 @@ async function runEdit(
   patch: SerialEditPatch,
   ctx: OpCtx,
   reason?: string | null,
-): Promise<{ batch: string | null; changes: { field: string; label: string; from: string; to: string }[] }> {
+): Promise<{
+  batch: string | null;
+  changes: { field: string; label: string; from: string; to: string }[];
+  /**
+   * 换绑落到了哪个型号档案，`created` 为真表示**这次顺手新建了一份档案**。
+   * 界面上必须说这句：这套系统出过两次"型号裂号"，用户最该立刻知道的就是
+   * "我刚才挂到一个已有型号"还是"我又造了一个新型号"。没换绑（只改成本/备注）时是 null。
+   */
+  target: { sku: string; name: string; created: boolean } | null;
+}> {
   const serial = await tx.serialItem.findFirst({ where: { sn: snKey }, select: LOOKUP }) as SerialForEdit | null;
   if (!serial) throw notFound(`序列号 ${snKey} 不存在`);
   // VOIDED 是"撤销采购入库"留下的痕迹：它既不在库也不在外，只是这台 SN 存在过。
@@ -130,6 +144,7 @@ async function runEdit(
   // 目标配置：把改动叠到当前档案上（用户可能只改内存，其余五项必须原样带过去）
   const target = { ...old, ...specPatch } as typeof old;
   let newProduct: TargetSpec | null = null;
+  let targetCreated = false;
   if (specTouched) {
     // ⚠ 第一槽喂的是 **`name`（型号名）**，不是 `model` 列 —— `specKeyOf` 的形参叫 model，
     // 但两条历史路径（`POST /products`、`findOrCreateProduct`）都用型号名在算它。
@@ -170,6 +185,7 @@ async function runEdit(
         { model: target.name, cpu: target.cpu, gpu: target.gpu, ram: target.ram, disk: target.disk },
         tx,
       );
+      targetCreated = created;
       newProduct = (created && (old.brand || old.screen || old.color)
         ? await tx.product.update({
             where: { id: product.id },
@@ -206,7 +222,7 @@ async function runEdit(
     push('remark', norm(serial.remark), norm(patch.remark));
   }
 
-  if (!rows.length) return { batch: null, changes: [] };
+  if (!rows.length) return { batch: null, changes: [], target: null };
 
   const batch = await nextOrderNo(tx, 'BG');
   const reasonText = norm(reason ?? patch.reason);
@@ -295,6 +311,7 @@ async function runEdit(
 
   return {
     batch,
+    target: newProduct ? { sku: newProduct.sku, name: newProduct.name, created: targetCreated } : null,
     changes: rows.map((r) => ({
       field: r.field,
       label: SERIAL_EDIT_LABELS[r.field as SerialEditFieldKey] ?? r.field,
