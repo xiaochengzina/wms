@@ -177,6 +177,8 @@ export function LocationPickerCard({
           <Select
             size="small"
             style={{ minWidth: 140 }}
+            // 没有 Form.Item 标签，读屏和走查台账都只能靠 aria-label 认它（见 DESIGN.md 前端约定）
+            aria-label="入库仓库"
             value={warehouseId}
             onChange={onWarehouseChange}
             placeholder="选择仓库"

@@ -304,10 +304,19 @@ function locatorFor(page, it) {
       return page.locator('input[type=checkbox]:visible').first();
     case '单选':
       return page.locator('input[type=radio]:visible').first();
-    case '下拉':
-      return short && short !== '(无名)'
-        ? page.locator('.ant-select:visible').filter({ hasText: short }).first()
-        : page.locator('.ant-select:visible').first();
+    case '下拉': {
+      if (!short || short === '(无名)') return page.locator('.ant-select:visible').first();
+      // 三种认法依次兜底：自己的可见文本、内部 `aria-label`、Form.Item / `label[for]` 的标签。
+      // 台账的下拉身份**优先取静态标识**（aria-label / 标签）而不是文本 —— 占位符在选中之后会被清空，
+      // 按文本命全会让同一个控件在漫游里"时隐时现"（`lib/walk.mjs` 的 `resolveSelect` 同一套两级兜底）。
+      // 只按文本一种找法时，这些下拉在漫游里一律算 `missing`：**不报错，只是从来没被点过**
+      const safe = short.replace(/["\\]/g, '');
+      // （`short` 是截断过的，所以后两种用**包含**匹配而不是全等：全等会让长标签的下拉永远 missing）
+      return page.locator('.ant-select:visible').filter({ hasText: short })
+        .or(page.locator(`.ant-select:visible:has([aria-label*="${safe}"])`))
+        .or(page.locator(`.ant-form-item:has(label:has-text("${safe}")) .ant-select:visible`))
+        .first();
+    }
     case '可点格子':
       return page.locator(`[aria-label*="${short}"]:visible`).first();
     case '链接':

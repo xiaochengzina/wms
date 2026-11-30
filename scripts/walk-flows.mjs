@@ -11,6 +11,7 @@
  */
 import fs from 'node:fs';
 import { readNav } from './lib/nav.mjs';
+import { pagesForRole } from './lib/walk.mjs';
 
 /**
  * 轮询到条件成立为止（返回是否成立）。
@@ -156,7 +157,9 @@ export const FLOWS = [
       if (modelName && !(await t.page.locator('body').innerText()).includes(modelName)) {
         t.fail(`[WAREHOUSE] 扫码框粘了 ${row.sn}，核对卡却没认出这台机器的型号「${modelName}」`);
       }
-      await t.selectOption('/outbound', '选择客户', cust.name);
+      // 「出库客户」是这只下拉的 aria-label（2026-11-30 补的）：以前台账只能按占位符
+      // 「选择客户」命名它，而占位符在选中之后会消失 —— 同一个控件两个键，基线跟着时序漂
+      await t.selectOption('/outbound', '出库客户', cust.name);
       await t.tap('/outbound', '确认出库');
       // 出库要**二次确认**（modal.confirm）—— 少了这一刀，机器根本不会被扣减，
       // 而界面上一句"完成，共 N 台"照样弹（这条是我自己踩出来的：第一次跑就在报"机器还是 IN_STOCK"）
@@ -502,6 +505,9 @@ export const FLOWS = [
   {
     page: '/screen',
     role: 'ADMIN',
+    tier: 'full',
+    why: '逐页横切：13 页各进一次页面各点一次刷新，实测 36 秒。它守的是"按钮是死的"这一类，'
+      + '而同一批键名钉在两条棘轮里（只有全档比对），漏掉的改动在发版前一定被抓住',
     label: '每一页的「刷新」都必须真的重新打一次接口',
     async run(t) {
       // 为什么值得单开一条：14 个页面各有一颗「刷新」，全是 `onClick={() => refetch()}` 这种一行代码。
@@ -539,10 +545,15 @@ export const FLOWS = [
           mode = 'after';
           if (ref.hasOwnText) await t.tap(n.key, '刷新');
           else await t.tapAria(n.key, ref.label);
-          await t.page.waitForTimeout(1600);
+          // 轮询而不是睡 1.6 秒：机器忙时 1.6 秒会假红（"死的按钮"和"慢的按钮"长得一样），
+          // 机器空时 300 毫秒就够了 —— 13 页省下的是三分之一条流程
+          const fired = await until(async () => after.length > 0, { timeout: 5_000, every: 250 });
+          // 第一个请求出现之后再多收 800 毫秒：有的页面一次刷新打好几个接口，
+          // 立刻摘掉监听会把"刷的是别的接口"这条判据的证据收漏（原来是固定睡 1.6 秒顺带覆盖的）
+          await t.page.waitForTimeout(800);
           mode = 'idle';
-          if (!after.length) {
-            t.fail(`${n.key} 点「${ref.label}」之后 1.6 秒内一个接口都没发 —— 那颗按钮是死的（或被 loading 卡住了）`);
+          if (!fired) {
+            t.fail(`${n.key} 点「${ref.label}」之后 5 秒内一个接口都没发 —— 那颗按钮是死的（或被 loading 卡住了）`);
             continue;
           }
           if (!after.some((p) => load.includes(p))) {
@@ -567,6 +578,10 @@ export const FLOWS = [
   {
     page: '/users',
     role: 'ADMIN',
+    tier: 'full',
+    why: '全流程里最贵的一条（分段计时实测 147 秒，占整段流程的 44%）：每页都要开下拉、挑选项、'
+      + '等请求、再点重置。它抓过的那个真缺陷（`setFieldsValue(INITIAL)` 只清它列出的键）'
+      + '现在有 `test:conventions` 第 22 条静态规则天天守着，所以行为这一半挪到发版前跑',
     label: '每一页筛选区：选条件点「查询」必须把条件带进请求，点「重置」必须退回默认条件',
     async run(t) {
       const flat = (v) => String(v ?? '').replace(/\s+/g, '');
@@ -1470,9 +1485,164 @@ export const FLOWS = [
       return `${made.orderNo} 草稿不动库存 → 确认 +1 → 撤销 → VOIDED（档案留着），台数 ${qtyBefore}→${qtyAfter}→${qtyBack}`;
     },
   },
+  {
+    page: '/query',
+    role: 'WAREHOUSE',
+    tier: 'full',
+    why: '逐页横切（含造 21 张单据再撤销，见 `seedInStockBulk`）：每条流程实测 39 秒，两条一共。'
+      + '分页本身的行为网在 `test:ui` 的 pagination-size 那一步（验的是界面自己发出的 page/pageSize），'
+      + '这一条补的是**另外几页各自的 setPage/setPageSize 接线**',
+    label: '每一页的分页器（仓管能进的那些页）：下一页 → 页 1 → 上一页都要真的换一批行，「每页条数」也要真的换页大小',
+    async run(t) {
+      // **先造够一页的数据再翻页**：自检用的演示库很小（实测 /query 只有 9 台在库、
+      // /history 5 条），20 条/页之下所有页面都只有一页 —— 那样这条流程只会一直"跳过"，
+      // 判据绿着却什么都没测（同一个坑在 `test:demo-data` 那节写过：形状不对的演示库
+      // 会让所有围绕它的验证变成假绿）。造 25 台一张单，翻完页再撤销 —— 撤销是反向冲销，
+      // SN 转 VOIDED 不删档案（底线 4），所以对账仍然平。
+      const undo = await seedInStockBulk(t, 21);
+      try {
+        return await pagerSweep(t, pagesForRole(t.role));
+      } finally {
+        await undo();
+      }
+    },
+  },
+  {
+    page: '/users',
+    role: 'ADMIN',
+    tier: 'full',
+    why: '上一条的同一段代码，只是范围换成**仓管进不去的那几页**（账号管理 / 系统设置）。'
+      + '不分两条的话，那两页的「每页条数」永远没人点、会作为新键卡在棘轮上；'
+      + '两条合起来实测 40 秒，都只在发版前跑',
+    label: '每一页的分页器（只有 admin 进得去的页）：同一套翻页与改条数判据',
+    async run(t) {
+      const wh = new Set(pagesForRole('WAREHOUSE').map((n) => n.key));
+      // 这两页（账号管理 / 系统设置的审计）本来就几行，不要求它们翻得动页 ——
+      // 这一条的存在只为了一件事：**那两页的「每页条数」也得有人真点过**，
+      // 否则它会作为"新冒出来没人碰过的控件"卡在棘轮上（而那张账是工装欠的，不是产品的）
+      return pagerSweep(t, readNav().filter((n) => !wh.has(n.key)), { minSized: 1, minFlipped: 0 });
+    },
+  },
+  {
+    page: '/screen',
+    role: 'WAREHOUSE',
+    label: '大屏每个格子都点得开：库位格的明细必须是那一格的机器，机型格必须跳到机型统计',
+    async run(t) {
+      // 大屏是仓管核对库存的第一屏，这些格子是全站唯一"从台数点进明细"的入口（`<div role="button">`）。
+      // 二十来个格子共用一个 `onSelect`，但**传进去的是各自那一格** —— 传错一个参数就是
+      // "点 A 格看到 B 格的货"，而接口回归完全看不出来（后端每个库位都是对的）。
+      // 真值一律取接口，格子上的台数、弹窗的行数、"只列出前 N 台"那条提示三方对齐。
+      const data = await t.api('/stock/screen');
+      const byCode = new Map((data?.locations ?? []).map((l) => [l.code, l]));
+      if (byCode.size < 6) throw new Error(`/stock/screen 只给了 ${byCode.size} 个库位，这条流程等于没测`);
+      await t.goto('/screen');
+      const items = await t.observe('/screen');
+      const cells = items.filter((i) => i.kind === '可点格子' && i.label.startsWith('库位'));
+      if (cells.length < 6) throw new Error(`大屏上只扫到 ${cells.length} 个库位格（台账瞎了？还是这一屏不画格子了）`);
+      let ok = 0;
+      const unmatched = [];
+      for (const c of cells) {
+        const code = c.label.replace(/^库位\s*/, '').split(/\s/)[0];
+        const l = byCode.get(code);
+        if (!l) { unmatched.push(code); continue; }
+        const shownQty = Number((c.label.match(/，(\d+)\s*台/) ?? [])[1] ?? '');
+        if (Number.isFinite(shownQty) && shownQty !== l.qty) {
+          t.fail(`${code} 格子上写着 ${shownQty} 台，接口给的是 ${l.qty} 台`);
+        }
+        await t.tapCell('/screen', code);
+        const modal = t.page.locator('.ant-modal').last();
+        await modal.waitFor({ timeout: 15_000 }).catch(() => undefined);
+        if ((await modal.count()) === 0) { t.fail(`点 ${code} 那一格没弹出明细弹窗`); continue; }
+        const title = (await modal.locator('.ant-modal-title').innerText().catch(() => '')).replace(/\s+/g, '');
+        if (!title.includes(code.replace(/\s+/g, ''))) {
+          t.fail(`点 ${code} 弹出的明细标题是「${title}」—— 明细串到别的库位了`);
+        } else {
+          // 与界面同一个 pageSize（`useScreenState.tsx:31` 的 `LOCATION_ROWS` 就是 200），
+          // 否则"行数对不上"会是工装造成的，不是产品的
+          const truth = await t.api(`/stock/serials?locationId=${l.id}&pageSize=200`);
+          const rows = await modal.locator('.ant-table-row').count();
+          const list = truth?.items ?? [];
+          if (rows !== list.length) t.fail(`${code} 的明细表画了 ${rows} 行，接口给 ${list.length} 行`);
+          if (list.length && !(await until(async () => (await modal.innerText()).includes(list[0].sn)))) {
+            t.fail(`${code} 的明细里没有接口给的这台 ${list[0].sn}`);
+          }
+          if ((truth?.total ?? 0) > list.length && (await modal.locator('.ant-alert').count()) === 0) {
+            t.fail(`${code} 共 ${truth?.total} 台、只列了 ${list.length} 台，界面上却没有"只列出前 N 台"那条提示`
+              + '（仓管会把"就这几台"读成"这个库位就这些货"）');
+          }
+          if (!list.length && !(await modal.innerText()).includes('这个库位目前是空的')) {
+            t.fail(`${code} 是个空库位，明细却没写"目前是空的"（那个分支和"取数失败"必须分开）`);
+          }
+          ok += 1;
+        }
+        await modal.locator('.ant-modal-close').first().click().catch(() => undefined);
+        await t.waitForOverlayGone();
+      }
+      if (unmatched.length) {
+        t.fail(`${unmatched.length} 个格子在大屏上有、接口里没有：${unmatched.slice(0, 5).join(' ')}`);
+      }
+      if (ok < 6) t.fail(`只有 ${ok} 个库位格验到明细（扫到 ${cells.length} 格）`);
+
+      // 机型格子是另一段代码：它不弹窗，整块 `navigate('/models')`，而且**没有 aria-label**
+      //（库位格有），所以台账靠可见文本命名它 —— 点它必须走 `tapTextCell`。
+      const modelCells = (await t.observe('/screen')).filter((i) => i.kind === '可点格子' && !i.label.startsWith('库位'));
+      let jumped = 0;
+      for (const c of modelCells) {
+        await t.goto('/screen');
+        await t.tapTextCell('/screen', c.label);
+        await t.page.waitForURL(/\/models/, { timeout: 15_000 }).catch(() => undefined);
+        if (!t.page.url().includes('/models')) t.fail(`点机型格「${c.label}」没跳到机型统计（当前 ${t.page.url()}）`);
+        else jumped += 1;
+      }
+      if (modelCells.length && jumped < modelCells.length) {
+        t.fail(`${modelCells.length} 个机型格子里只有 ${jumped} 个真跳到了机型统计`);
+      }
+      return `${ok}/${cells.length} 个库位格明细对得上；${jumped}/${modelCells.length} 个机型格跳到机型统计`;
+    },
+  },
+  {
+    page: '/locations',
+    role: 'WAREHOUSE',
+    tier: 'full',
+    why: '逐格横切：十来个格子每个点一次再读右侧卡。和大屏那条走的是同一个判据形状，'
+      + '大屏那一屏（仓管核对库存的第一屏）留在快档，这一页挪到发版前',
+    label: '库位总览逐格选中：右侧明细卡的标题与台数必须跟着换成那一格',
+    async run(t) {
+      // 与大屏那条是同一类判据、不同一段代码：这里的 `onSelect(l.id)` 只换 `activeId`，
+      // 右侧卡片的标题是 `库位 ${active.code}`。串位的症状比大屏更麻烦 ——
+      // 这一页是能动手移位的，"点 B 格、照着 A 格的清单搬家"会移错货。
+      await t.goto('/locations');
+      await t.tapTab('/locations', '库位总览');
+      const data = await t.api('/stock/screen');
+      const byCode = new Map((data?.locations ?? []).map((l) => [l.code, l]));
+      const cells = (await t.observe('/locations')).filter((i) => i.kind === '可点格子' && i.label.startsWith('库位'));
+      if (cells.length < 6) throw new Error(`库位总览只扫到 ${cells.length} 个格子，这条流程等于没测`);
+      let ok = 0;
+      for (const c of cells) {
+        const code = c.label.replace(/^库位\s*/, '').split(/\s/)[0];
+        const l = byCode.get(code);
+        if (!l) { t.fail(`库位总览画了 ${code} 这一格，接口 /stock/screen 里却没有`); continue; }
+        await t.tapCell('/locations', code);
+        const card = t.page.locator('.ant-card').filter({ hasText: `库位 ${code}` }).first();
+        if (!(await until(async () => (await card.count()) > 0, { timeout: 8_000 }))) {
+          t.fail(`点 ${code} 之后右侧没有出现标题「库位 ${code}」的明细卡（选中的还是上一格？）`);
+          continue;
+        }
+        const truth = await t.api(`/stock/serials?locationId=${l.id}&pageSize=200`);
+        const first = (truth?.items ?? [])[0];
+        if (first && !(await until(async () => ((await card.innerText()).includes(first.sn)), { timeout: 8_000 }))) {
+          t.fail(`点 ${code} 之后明细卡里没有接口给的第一台 ${first.sn}（卡片画的还是上一格？）`);
+        } else if (!first && l.qty) {
+          t.fail(`${code} 的格子上写着 ${l.qty} 台，按 locationId 查却一台都没有`);
+        }
+        ok += 1;
+      }
+      if (ok < 6) t.fail(`库位总览只验了 ${ok} 格（扫到 ${cells.length} 格）`);
+      return `${ok} 格点得开，标题与台数都跟着换`;
+    },
+  },
 ];
-async function pickInStock(t) {
-  const d = await t.api('/stock/serials?status=IN_STOCK&pageSize=1');
+async function pickInStock(t) {  const d = await t.api('/stock/serials?status=IN_STOCK&pageSize=1');
   const row = (d?.items ?? [])[0];
   if (!row) throw new Error('临时实例里没有一台在库机器，走查流程走不下去');
   return row;
@@ -1485,3 +1655,136 @@ async function pickCustomer(t) {
   if (!cust) throw new Error('演示库里没有可用客户，出库这条流程走不下去');
   return cust;
 }
+
+/**
+ * 造 `orders` 张**已确认**的采购入库单（每张一台），返回把它们**全部撤销**的函数。
+ *
+ * 只给"界面自检需要数据形状"的流程用（目前是翻页那一条）。为什么是"多张各一台"而不是
+ * "一张二十台"：/query 数的是**机器**，/history 数的是**单据** —— 一张 25 台的单在
+ * 出入库记录里只有 6 行，翻页照样翻不动（2026-11-30 实测）。两张页都要有多页，
+ * 所以按单据造。
+ *
+ * 撤销走 `/inbound/:id/cancel`：反向冲销 + SN 转 VOIDED、**不删档案**（底线 4），
+ * 所以撤完之后对账仍平、台账仍查得到这批号。库位挑有余位的那一格：演示库里有一格是
+ * "正好放满"的限容货架（那是给满位拦截用的），塞进去会被容量守卫拒掉 —— 那不是 bug，
+ * 但会让这条流程一直红在工装自己头上。
+ */
+async function seedInStockBulk(t, orders) {
+  const sc = await t.api('/stock/screen');
+  const wh = (sc?.warehouses ?? [])[0];
+  const room = (l) => (l.capacity == null ? Infinity : (l.capacity ?? 0) - (l.qty ?? 0));
+  const loc = (sc?.locations ?? [])
+    .filter((l) => l.warehouseId === wh?.id)
+    .sort((a, b) => room(b) - room(a))[0];
+  const prod = (await t.api('/products?pageSize=1'))?.items?.[0];
+  if (!wh || !loc || !prod) throw new Error('演示库里没有「仓库 / 有余位的库位 / 型号」，造不出翻页要的数据');
+  if (room(loc) < orders) throw new Error(`最大余位的库位 ${loc.code} 只剩 ${room(loc)} 台空间，造不出 ${orders} 台`);
+  const stamp = Date.now().toString(36).toUpperCase().slice(-4);
+  const ids = [];
+  for (let i = 0; i < orders; i += 1) {
+    const sn = `WALKP${stamp}${String(i).padStart(3, '0')}`;
+    const made = await t.apiPost('/inbound', {
+      type: 'PURCHASE',
+      warehouseId: wh.id,
+      locationId: loc.id,
+      lines: [{ productId: prod.id, qty: 1, unitCostCents: 660000, snList: [sn] }],
+    });
+    if (made?.status !== 'DRAFT') throw new Error(`造数入库单第 ${i + 1} 张建不出来：${JSON.stringify(made).slice(0, 140)}`);
+    await t.apiPost(`/inbound/${made.id}/confirm`, {});
+    ids.push(made.id);
+  }
+  const flipped = await until(
+    async () => (((await t.api('/stock/serials?status=IN_STOCK&pageSize=1'))?.total ?? 0)) >= orders,
+    { timeout: 20_000 },
+  );
+  if (!flipped) throw new Error(`确认了 ${orders} 张入库单之后在库数仍然不到 ${orders}（造数没落地，翻页流程等于在空库上跑）`);
+  return async () => {
+    for (const id of ids) {
+      try {
+        await t.apiPost(`/inbound/${id}/cancel`, {});
+      } catch {
+        /* 撤不掉留给临时库，跑完随实例一起消失；这里不抛，免得把"测出的缺陷"盖成"清理失败" */
+      }
+    }
+  };
+}
+
+/**
+ * 分页器横扫（`每一页的分页器` 两条流程共用一段实现，只是范围不同：
+ * 仓管能进的那些页 + 只有 admin 进得去的那几页。分两条是因为 403 的那几页仓管点不到，
+ * 合在一条里就得让流程换身份，而工装的一个流程只绑一个角色）。
+ *
+ * 为什么**先翻页、最后才改条数**（写反过一次，代价是把判据自己关掉了）：
+ * 演示库里 /query 只有 23 台在库 —— 20 条/页时有 2 页，翻得动；先把条数改成 50 就变成 1 页，
+ * 「下一页」当场变灰，翻页那一半就"被跳过"了，而报出来的原因看着像"这一页本来就只有一页"。
+ * 改条数放在最后：单页的页（账号管理）照样能把「每页条数」记上账，棘轮不会因为多键而假红。
+ *
+ * 跳过的原因必须分得清：`absent`（台账里没这个键 = 工装与界面不一致）与
+ * `disabled`（不足一页）和"表格是空的"是三件事，都写成"不足一页"的话，
+ * 工装自己的定位问题会被读成"这些页本来就只有一页"。
+ */
+async function pagerSweep(t, pages, { minSized = 2, minFlipped = 2 } = {}) {
+  const fp = async () => (await t.page.locator('.ant-table-row').allInnerTexts()).join('#').replace(/\s+/g, '');
+  const nRows = async () => t.page.locator('.ant-table').first().locator('.ant-table-row').count();
+  const totalOf = async () => Number(
+    ((await t.page.locator('.ant-pagination-total-text').first().innerText().catch(() => '')) || '').replace(/[^\d]/g, ''),
+  ) || 0;
+  const sized = [];
+  const flipped = [];
+  const skipped = [];
+  for (const n of pages) {
+    await t.goto(n.key);
+    await t.page.waitForTimeout(900);
+    if ((await t.page.locator('.ant-pagination').count()) === 0) {
+      skipped.push(`${n.key}（没有分页器）`);
+      continue;
+    }
+    const total = await totalOf();
+    const first = await fp();
+    if (!first) { skipped.push(`${n.key}（表格是空的）`); continue; }
+    const next = await t.tapPager(n.key, '下一页');
+    if (next === 'ok') {
+      if (!(await until(async () => (await fp()) !== first))) {
+        t.fail(`${n.key} 点「下一页」之后表格还是那一批行（分页控件接的不是这份 state？）`);
+        continue;
+      }
+      if (await t.tapPager(n.key, '页 1') !== 'ok') { t.fail(`${n.key} 在第 2 页却点不动「页 1」`); continue; }
+      if (!(await until(async () => (await fp()) === first))) { t.fail(`${n.key} 点「页 1」没回到第一批行`); continue; }
+      await t.tapPager(n.key, '下一页');
+      await until(async () => (await fp()) !== first);
+      if (await t.tapPager(n.key, '上一页') !== 'ok') { t.fail(`${n.key} 在第 2 页点不动「上一页」`); continue; }
+      if (!(await until(async () => (await fp()) === first))) { t.fail(`${n.key} 点「上一页」没回到第 1 页`); continue; }
+      flipped.push(n.key);
+    } else if (next === 'absent') {
+      t.fail(`${n.key} 有分页器，台账里却没有「下一页」这个键 —— 工装与界面不一致，不能算跳过`);
+    }
+    if (await t.setSize(n.key, 50) !== 'ok') {
+      t.fail(`${n.key} 有分页器却没找到「每页条数」下拉`);
+      continue;
+    }
+    const want = Math.min(total, 50);
+    if (!(await until(async () => (await nRows()) === want))) {
+      t.fail(`${n.key} 把每页条数改成 50 之后表格里是 ${await nRows()} 行，应为 ${want}（共 ${total} 条）`);
+      continue;
+    }
+    sized.push(n.key);
+    // 分页器里那两个折叠箭头（`向后 5 页` / `向前 5 页`）**只在页数够多时才渲染**：
+    // 不点它们，它们就会作为"新冒出来没人碰过的控件"卡在棘轮上 —— 而那取决于
+    // 演示库这一轮随机出多大，红得没道理。归一页码之后这是仅剩的一处随数据出现的分页键。
+    const jumps = (await t.observe(n.key)).filter(
+      (i) => i.kind === '可点格子' && i.inPagination && /向[前后]\s*N?\s*页/.test(i.label),
+    );
+    for (const j of jumps.slice(0, 2)) await t.tapPager(n.key, j.label).catch(() => undefined);
+    if (next === 'disabled') skipped.push(`${n.key}（共 ${total} 条，不足一页）`);
+  }
+  if (sized.length < minSized) {
+    t.fail(`只有 ${sized.length} 页验到「每页条数」真换了页大小（少于 ${minSized} 页 = 这一段基本没覆盖到东西）`
+      + `｜跳过的：${skipped.join('、') || '无'}`);
+  }
+  if (flipped.length < minFlipped) {
+    t.fail(`只有 ${flipped.length} 页验到翻页三键都换了一批行（少于 ${minFlipped} 页 = 翻页那半等于没跑）`
+      + `｜跳过的：${skipped.join('、') || '无'}`);
+  }
+  return `${sized.length} 页改条数对（${sized.join(' ')}），${flipped.length} 页翻页对（${flipped.join(' ')}）`;
+}
+

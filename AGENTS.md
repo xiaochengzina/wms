@@ -130,7 +130,10 @@ npm run check          # 类型检查 + 解析 41 项 + 完整性模糊测试 + 
                        # + 崩溃自愈自检（逼服务自杀，断言它会自己活回来 + PID 落在临时目录）
                        # + 演示数据自检（小尺度造一份库再跑产品对账 + 结构断言，见 §六 那条已结案的 B2）
                        # + 文档漂移（实测 1 秒；上一版写 75 秒是旧的）
-npm run test:browser   # 界面自检：桌面全流程 / 手机端逐页 / 标签 3 条 / 相机 / 二维码 / 界面走查（耗时只在 docs/工程门禁.md §一 记一份，别在这里抄）
+npm run test:browser   # 界面自检九步（桌面全流程 / 手机端逐页 / 标签 3 条 / 相机 / 二维码 / **界面走查（快档）** / 随机漫游）
+                       # 清单只有一份：scripts/browser-suite.mjs，别在 package.json 里再抄一条"九步 &&链"
+npm run test:walk:quick  # 走查快档：矩阵 + 弹窗枚举 + 除"逐页/逐格"横切之外的每条流程，**不比棘轮**
+npm run test:browser:full  # 同样九步、走查换成全档（`verify` 用它，所以发版前覆盖 ≥ 日常）
 npm run test:upgrade   # 升级链路真机自检：搭一个临时安装目录，真升级 / 真回退 / 真让迁移失败再自动退回
                        # 只进 verify，不进 check（它要复制安装目录、重启服务，一分钟起步且有端口风险）
 npm run test:ui        # 单独跑某一条：桌面端全流程 + 截图
@@ -140,13 +143,15 @@ npm run test:walk      # 界面走查：五个角色各从界面登录，验菜�
                        # 每次操作还记"是谁点的"，报告单独列「只有 admin 点过」那一批 ——
                        # 总数一样时，仓管那条动线可能一步没走（有**两条**只许变短的键名基线：
                        # `walk-untouched.json` = 没人点过；`walk-warehouse-untouched.json` = 仓管进得去那页、
-                       # 却没被仓管自己点过。后者按"能不能进那一页"划范围，不按"谁扫到"）
-                       # 调试开关：WALK_ROLES / WALK_FLOW（逗号分隔片段，开启时跳过棘轮比对）
+                       # 却没被仓管自己点过。后者的范围口径是"进不去的页面与被权限收口的页面级按钮不算他的账，
+                       # 但弹窗/抽屉里的控件一律算"——浮层只有打开后才存在，谁扫到它都不代表谁能看见它）
+                       # 调试开关：WALK_ROLES / WALK_FLOW（逗号分隔片段，开启时跳过棘轮比对）；档位：--quick
                        # 它防的不是"改坏了"（那是 test:ui 的活），是"你以为测全了、其实漏了一整个入口"
 npm run test:roam      # 界面随机漫游：固定种子（可复现）先覆盖后随机，禁点名单外的控件逐个点，
                        # 每步之后查"空白页 / 横向溢出 / 错误页 / 5xx / 写请求 4xx / 对账冒新问题"
                        # 探索性跑法：ROAM_SEED=random ROAM_STEPS=400 npm run test:roam
-npm run verify         # 发版前跑这个 = check + test:browser + test:upgrade（三段都自带临时实例；耗时只在 docs/工程门禁.md §一 记一份）
+npm run verify         # 发版前跑这个 = check + test:browser:full + test:upgrade（三段都自带临时实例；
+                       # 走查这一支发版跑**全档**，所以发版前的覆盖面比日常那次只多不少）
 ```
 
 **每条规矩由谁守着、分档可信度、哪些只有注释没有断言**，见 [docs/工程门禁.md](docs/工程门禁.md)
@@ -172,7 +177,7 @@ npm run verify         # 发版前跑这个 = check + test:browser + test:upgrad
 自检脚本的清理段统一走 `scripts/lib/db-url.mjs`：跑临时实例时必须让它跟着 `WMS_DB_FILE` 走，否则前面测得再干净，最后几刀 `deleteMany` 仍砍在默认库上。
 
 界面自检里"等某个元素出现"的超时只用 `scripts/lib/browser.mjs` 的 `WAIT`，**不要写 `timeout: 15000` 这类就地数字**。
-`test:browser` 连着起 7 个临时实例时机器是忙的，固定短超时会表现成"一条红 + 后面全部级联红"
+`test:browser` 连着跑好几支界面自检（每支自建一个临时实例）时机器是忙的，固定短超时会表现成"一条红 + 后面全部级联红"
 （一步点击超时 → 抽屉留在打开状态 → 后续每步点不动），看着像代码坏了，其实只是慢。
 
 ## 五、发布与版本
@@ -186,7 +191,7 @@ npm run verify         # 发版前跑这个 = check + test:browser + test:upgrad
   只想打一个平台用 `--green` / `--linux`（`--green` 会连带出 setup.exe，因为它是同一个 Windows 目标）。
   **别再恢复成"小包 / 含依赖 / 绿色版"三种模式** —— 多一条路只是让"这次发哪些文件"每次都要重新想一遍。
   薄包与整包**从同一份暂存目录生成**，出包前 `node scripts/package-check.mjs upgrade <tar>` 逐文件核对清单与内容。
-- 发版：改 `version` → `npm run verify`（= `check` + `test:browser` + `test:upgrade`）→ `npm run release`
+- 发版：改 `version` → `npm run verify`（= `check` + `test:browser:full` + `test:upgrade`）→ `npm run release`
   → `npm run test:installer`（真装 / 真覆盖 / 真卸载 —— 发版动作的一部分，不是可选的）
   → 提交并打 tag → 五个文件一起传到 Gitee 发行版。
   发版细节与升级/回滚步骤以 [README.md 第九节](README.md) 和 [docs/运维手册.md](docs/运维手册.md) 为准，本文件不复述。

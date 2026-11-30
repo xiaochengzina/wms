@@ -21,6 +21,8 @@ export default function StocktakeList({ s }: { s: StocktakeState }) {
           <Flex align="center" gap={12} wrap>
             <Typography.Text type="secondary">状态</Typography.Text>
             <Select
+              // 左侧「状态」那句是 Typography.Text，不是 label
+              aria-label="盘点状态"
               value={s.statusFilter}
               options={STATUS_OPTIONS}
               style={{ width: 140 }}

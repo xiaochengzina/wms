@@ -107,23 +107,54 @@ export async function inventory(page, within) {
       // （旧的"只数条数"判据对这件事完全是绿的）。取身份一律「静态标识优先」，
       // **下拉与输入框的排序不同**（见下面那段），共同点是都不取可见文本当身份。
       const fiLabel = (el.closest('.ant-form-item')?.querySelector('label')?.textContent || '').replace(/\s+/g, '').replace(/[:：]\s*$/, '');
+      /**
+       * 关联式标签与内层 aria-label。antd 把 `aria-label` / `id` 转到里面的
+       * `input[role=combobox]`，只看外层 `.ant-select` 是读不到的；而 `<label htmlFor>` + `id`
+       * 这套写法（`modelStats/FilterCard.tsx` 里有注释说明为什么用 label 而不是裸 Text）
+       * 台账以前完全看不见，于是那些下拉只能靠"当前显示的占位符"命名 ——
+       * **占位符在选中之后会消失**，同一个控件在台账里就有了两个键（实测 `/inbound` 的仓库下拉：
+       * 加载完是 `下拉|(无名)`、加载前扫到的是 `下拉|选择仓库`），键名基线跟着时序漂。
+       * 读屏拿到的名字和台账用的名字现在是同一份。
+       */
+      // **只认组合框自己的 aria-label**，不能对整个子树 `querySelector('[aria-label]')`：
+      // antd 的下拉后缀那个箭头是 `<span role="img" aria-label="down">`，随便一捞就会把
+      // 图标名当成下拉的名字（实测 `/customers` 的状态筛选被记成 `下拉|down`，
+      // 于是那条流程报"找不到下拉「状态」"—— **把正确界面报成缺陷**，2026-11-30 自己造的雷）
+      const innerAria = el.querySelector('input[aria-label], [role="combobox"][aria-label]')
+        ?.getAttribute('aria-label') || '';
+      const ownId = el.getAttribute('id') || el.querySelector('input[id], [role="combobox"][id]')?.getAttribute('id') || '';
+      const assocLabel = ownId
+        ? (document.querySelector(`label[for="${ownId.replace(/["\\]/g, '')}"]`)?.textContent || '')
+        : '';
+      const anyAria = (el.getAttribute('aria-label') || innerAria || assocLabel).replace(/\s+/g, ' ').trim();
       const phText = (el.querySelector('[class*="placeholder"]')?.textContent || '').replace(/\s+/g, '').trim();
       // **下拉的取值顺序和输入框不同**：输入框要"占位符优先"（`fill()` 靠 `getByPlaceholder` 找它），
       // 下拉却要"Form.Item 标签优先"—— 因为选中一项之后占位符节点会被清空，
       // 按占位符命名的键在**同一次运行里就会变**（实测：选了「系统管理员」之后
       // `下拉|全部角色` 变成 `下拉|角色`，第二条流程再也找不到它，覆盖率也记错）。
       // 标签是这段代码的静态身份，不随选择变化。
+      // 内层查找**只对下拉开**：按钮的可见文本本来就是身份，去子孙里捞 aria-label
+      // 会把"按钮里包了个带 aria 的图标"这种情况改判成图标名叫按钮名
+      const aria = kind === '下拉' ? anyAria : (el.getAttribute('aria-label') || '');
       const staticText = (
         kind === '下拉'
-          ? (el.getAttribute('aria-label') || fiLabel || el.getAttribute('placeholder') || phText)
-          : (el.getAttribute('aria-label') || el.getAttribute('placeholder') || phText || fiLabel)
+          ? (aria || fiLabel || el.getAttribute('placeholder') || phText)
+          : (aria || el.getAttribute('placeholder') || phText || fiLabel)
       ).replace(/\s+/g, ' ').trim();
       const asText = kind === '按钮' || kind === '链接' || kind === '标签页' || kind === '分段' || kind === '菜单项' || kind === '可点格子';
       const text = asText
         ? (el.getAttribute('aria-label') || el.textContent || '').replace(/\s+/g, ' ').trim()
         : (staticText || (kind === '下拉' ? '' : (el.textContent || '').replace(/\s+/g, ' ').trim()));
       if (!text && kind !== '输入框' && kind !== '搜索框' && kind !== '下拉' && kind !== '文本框') continue;
-      const label = text.slice(0, 26) || '(无名)';
+      const inPag = !!el.closest('.ant-pagination');
+      // 分页器里那只「每页 N 条」的下拉**四个静态标识全是空的**（antd 不给它 aria-label，
+      // 也没有 Form.Item 标签和占位符），以前落到 `(无名)`，于是它和页面上任何一只没标签的下拉
+      // **共用一个键** —— 点开一只就把另一只记成"已覆盖"，这是假绿。类名是结构不是文案，
+      // 按它给一个稳定身份（`walk-untouched.json` 2026-11-30 第五次改键名，见 walkthrough 文件头）
+      // 分页器里的下拉**一律叫「每页条数」**，不看它自己渲染出来的文本：
+      // v6 给那只下拉的内部 input 带了 `aria-label="页码"`，照文本命全会让它和
+      // "这一页共有几页"这种话混在一起，而且以后 antd 改文案又是一处会漂的身份
+      const label = ((kind === '下拉' && inPag && '每页条数') || text).slice(0, 26) || '(无名)';
       const n = (seen.get(kind + label) ?? 0) + 1;
       seen.set(kind + label, n);
       // 两个**结构性**标记，让流程不必按文案猜该怎么点（键名不受影响，基线不会漂移）：
@@ -134,7 +165,7 @@ export async function inventory(page, within) {
       out.push({
         kind, label, nth: n, key: `${kind}|${label}`,
         hasOwnText: !!((el.textContent || '').trim()),
-        inPagination: !!el.closest('.ant-pagination'),
+        inPagination: inPag,
         // 这个控件是住在浮层里（弹窗 / 抽屉 / 下拉 / 气泡），还是页面本身的一部分？
         // **按 DOM 位置判，不按"这次是谁、用什么范围扫到的"判**：
         // 仓管动线那条账要用它区分两类控件 —— 页面级的控件如果仓管那一轮没扫到，
@@ -368,7 +399,13 @@ export async function runDialogs({ page, baseUrl, ledger, role, dialogs, forbidd
  * 会让整片格子塌成一个键，台账当场失去意义）。
  */
 export function normKey(key) {
-  return String(key).replace(/\d+(?=\s*(?:台|张|条|个|页|份|次))/g, 'N');
+  return String(key)
+    .replace(/\d+(?=\s*(?:台|张|条|个|页|份|次))/g, 'N')
+    // **页码格也要归一**（`可点格子|页 1` / `页 2` / `页 398` 是同一个组件的不同页码）。
+    // 不归一的后果实测到了：翻页那条流程一造数据，`/query` 的台账里就多出一条 `可点格子|页 2`，
+    // 而"到底出现几页"取决于演示库随机多大 —— 键名基线就会跟着数据漂，红得没道理。
+    // 注意顺序：`5 页` 那种"数字 + 量词"已经被上一条归一过了。
+    .replace(/(页)\s+\d+/g, '$1 N');
 }
 
 /**
@@ -475,6 +512,17 @@ export class Ledger {
   }
 
   /**
+   * 这一轮**登记到过控件**的页面集合（不管点没点）。
+   * 棘轮那句"基线里有这一页、这一轮却一条没记上"必须按这个判，不能按
+   * "未覆盖清单里没这一页"判 —— 后者在**这一页被 100% 覆盖**时也是空的，
+   * 于是"把一整页全点遍了"会被报成"这一页没了"（2026-11-30 实测：`/screen` 每一格都被
+   * 新流程点开之后就这么红了）。**修到满分不能算故障**。
+   */
+  pagesSeen() {
+    return new Set([...this.seen.values()].map((v) => v.pageKey));
+  }
+
+  /**
    * 未覆盖清单按页面分组，**键名已归一**（`seen` 的键就是归一后的）。
    * 键名基线要的是"这一页从没被碰过的是哪几个"，不是"有几个"—— 只数条数的话，
    * 盖掉一个旧控件、冒出一个新控件，条数不变就能溜过去。
@@ -532,7 +580,8 @@ export function makeToolkit({ page, role, ledger, apiCall, apiCallPost, baseUrl,
    * 定位到某个下拉并**握住它的元素**，返回 `{ hit: 台账里那条控件, sel, handle }`（不点开）。
    * 点开的动作在 `openDropdown`，只读当前值的路径（`selectValue`）用不着点。
    *
-   * 定位分两种写法，**先按 Form.Item 的标签、再按下拉自己的文本**：`.ant-select` 的 textContent 里
+   * 定位分**三种**认法，依次兜底：先按 Form.Item 的标签、再按组件自己的 `aria-label`、
+   * 最后才按下拉自身的文本。`.ant-select` 的 textContent 里
    * 只有占位符或**已选中的值**，没有 Form.Item 的标签，而台账的下拉标签现在优先取 Form.Item 标签。
    * 上一版一律 `filter({ hasText: hit.label })`，于是"标签来自 Form.Item 的那类筛选下拉"永远找不到 ——
    * `/customers` 的「状态」就是这么漏的（当时写在流程注释里当"做不了"，现在修的是工装本身）。
@@ -551,12 +600,19 @@ export function makeToolkit({ page, role, ledger, apiCall, apiCallPost, baseUrl,
       .filter({ has: page.locator('label').filter({ hasText: loose(hit.label) }) })
       .locator('.ant-select')
       .first();
+    // 第三种认法：台账的名字来自**组件自己的 aria-label**（2026-11-30 补的那五处，
+    // 如「出库客户」）。这种下拉既不在 `.ant-form-item` 里、自己的文本里也没有这个名字
+    //（文本是占位符「选择客户」或已选中的客户名），只按前两级找就会报
+    // "台账里有下拉「出库客户」，但按两种写法都没找到这个控件"
+    const byAria = page.locator(`.ant-select:has([aria-label*="${hit.label.replace(/["\\]/g, '')}"])`).first();
     const sel =
       (await byItem.count()) > 0
         ? byItem
-        : page.locator('.ant-select').filter({ hasText: hit.label }).first();
+        : (await byAria.count()) > 0
+          ? byAria
+          : page.locator('.ant-select').filter({ hasText: hit.label }).first();
     if ((await sel.count()) === 0) {
-      throw new Error(`[${role}] 台账里有下拉「${hit.label}」，但按 Form.Item 标签和按它自己的文本都没找到这个控件`);
+      throw new Error(`[${role}] 台账里有下拉「${hit.label}」，但按 Form.Item 标签、按 aria-label、按它自己的文本都没找到这个控件`);
     }
     // **先把元素握住，再点开它**：Playwright 的 locator 是懒解析的，选中之后
     // `.ant-select:has-text("全部角色")` 这个条件就不再成立，回头再读它得到的是空字符串 ——
@@ -792,6 +848,75 @@ export function makeToolkit({ page, role, ledger, apiCall, apiCallPost, baseUrl,
       await page.waitForTimeout(500);
       if (!ledger.touch(pageKey, hit.key, role)) throw new Error(`[${role}] 勾了行却记不进台账（键 ${hit.key}）`);
       return hit;
+    },
+
+    /**
+     * 点一个**没有 aria-label** 的 `role="button"` 格子（大屏右侧那批机型格）。
+     * `tapCell()` 走的是 `[aria-label*=…]`，这类格子它点不到 —— 台账记得住它（靠可见文本），
+     * 但按 aria 找会得到"台账里有、按 aria-label 找不到它"那句假故障。
+     * 机型格的文本带台数（数据），所以传台账里那条键的**标签原样**回来匹配（Playwright 匹配文本时
+     * 自己会把空白折叠），不再自己拼文案。
+     */
+    async tapTextCell(pageKey, label) {
+      const items = await inventory(page);
+      ledger.observe(pageKey, role, items);
+      const hit = items.find((i) => i.kind === '可点格子' && norm(i.label) === norm(label));
+      if (!hit) {
+        throw new Error(`[${role}] ${pageKey} 的台账里没有可点格子「${label}」｜现有：`
+          + `${items.filter((i) => i.kind === '可点格子').map((i) => i.label).slice(0, 6).join(' / ')}`);
+      }
+      const cell = page.locator('[role="button"]').filter({ hasText: hit.label }).first();
+      if ((await cell.count()) === 0) throw new Error(`[${role}] 台账里有「${hit.label}」，按文本却找不到这个格子`);
+      await cell.click({ timeout: WAIT });
+      if (!ledger.touch(pageKey, hit.key, role)) throw new Error(`[${role}] 点了格子「${hit.label}」却记不进台账（键 ${hit.key}）`);
+      return hit;
+    },
+
+    /**
+     * 点分页器里的一个按钮（`下一页` / `上一页` / `页 1`）。
+     * 返回 `ok` / `disabled` / `absent`，让调用方**数得出这一页真翻动了没有** ——
+     * 只有"返回成功"一种结果的写法，会把"这一页只有一页、按钮是灰的"混进覆盖里。
+     *
+     * 不用 `tapCell()`：它按 `aria-label*=` 子串匹配，`页 1` 会连「页 10」一起命中；
+     * 这里要的是精确那一个。
+     */
+    async tapPager(pageKey, aria) {
+      const items = await inventory(page);
+      ledger.observe(pageKey, role, items);
+      const hit = items.find((i) => i.kind === '可点格子' && i.inPagination && norm(i.label) === norm(aria));
+      if (!hit) return 'absent';
+      const btn = page.locator(`[role="button"][aria-label="${aria}"]`).first();
+      if ((await btn.count()) === 0) return 'absent';
+      if (await btn.isDisabled().catch(() => false)) return 'disabled';
+      await btn.click({ timeout: WAIT });
+      await page.waitForTimeout(700);
+      if (!ledger.touch(pageKey, hit.key, role)) throw new Error(`[${role}] 点了「${aria}」却记不进台账（键 ${hit.key}）`);
+      return 'ok';
+    },
+    /**
+     * 换掉分页器的「每页 N 条」，返回 `ok` / `absent`。
+     * 只按结构（`.ant-pagination-options .ant-select`）找，不按"条/页"那段文案找 ——
+     * 那是组件渲染出来的当前值，改一次文案判据就瞎。
+     */
+    async setSize(pageKey, size) {
+      const items = await inventory(page);
+      ledger.observe(pageKey, role, items);
+      const sel = page.locator('.ant-pagination-options .ant-select').first();
+      if ((await sel.count()) === 0) return 'absent';
+      const hit = items.find((i) => i.kind === '下拉' && i.inPagination);
+      if (!hit) {
+        throw new Error(`[${role}] ${pageKey} 的分页器里有「每页条数」下拉，台账却没登记它 —— 是 inventory() 的排除名单把它吃掉了，不能算覆盖`);
+      }
+      await sel.click({ timeout: WAIT });
+      const opt = page
+        .locator('.ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option')
+        .filter({ hasText: `${size} 条/页` })
+        .first();
+      await opt.waitFor({ timeout: WAIT });
+      await opt.click();
+      await page.waitForTimeout(700);
+      if (!ledger.touch(pageKey, hit.key, role)) throw new Error(`[${role}] 改了「每页条数」却记不进台账（键 ${hit.key}）`);
+      return 'ok';
     },
 
     async tapModal(scopeKey, label) {

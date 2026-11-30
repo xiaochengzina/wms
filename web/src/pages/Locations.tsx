@@ -40,6 +40,8 @@ export default function Locations() {
             <Typography.Text type="secondary">仓库</Typography.Text>
             <Select
               style={{ width: 220 }}
+              // 左边那句「仓库」是 Typography.Text 不是 label，读屏拿不到名字，台账也一样
+              aria-label="库位分布的仓库"
               value={s.activeWarehouseId}
               onChange={(v) => s.onWarehouseChange(v)}
               placeholder="选择仓库"

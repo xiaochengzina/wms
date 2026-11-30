@@ -147,6 +147,7 @@ export default function RestoreCard({ files, onDone }: Props) {
         {kind === 'existing' ? (
           <Select
             showSearch
+            aria-label="要恢复的备份文件"
             placeholder={files.length ? '选择一份备份' : '备份目录里还没有文件'}
             value={name}
             onChange={setName}

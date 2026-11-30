@@ -101,6 +101,8 @@ export default function ReasonCard({
             </Typography.Text>
             <Select
               style={{ width: '100%', marginTop: 6 }}
+              // 上面那行「*客户」是 Typography.Text 画的，不是 label —— 补 aria-label
+              aria-label="出库客户"
               allowClear
               showSearch
               optionFilterProp="label"

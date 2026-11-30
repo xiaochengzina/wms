@@ -827,6 +827,10 @@ test('走查台账：角色归属与仓管动线集合的算法', async () => {
   // 键要归一："移动 2 台" 与 "移动 5 台" 是同一个控件
   assert.equal(normKey('按钮|移动 2 台'), '按钮|移动 N 台');
   assert.equal(normKey('可点格子|库位 A-01-02 A区，4 台'), '可点格子|库位 A-01-02 A区，N 台', '库位编码里的数字不能被归一掉');
+  // 页码格：`页 1` / `页 2` / `页 398` 是同一个组件的不同页码，**出现几个取决于数据多大**，
+  // 不归一就会让键名基线随演示库规模漂（实测造完 21 张单据后凭空多出一条 `可点格子|页 2`）
+  assert.equal(normKey('可点格子|页 12'), '可点格子|页 N', '页码要归一，否则棘轮跟着数据漂');
+  assert.equal(normKey('可点格子|向后 5 页'), '可点格子|向后 N 页', '折叠箭头那两种写法同样归一');
 
   l.observe('/stocktake', 'ADMIN', btn);
   l.observe('/stocktake', 'WAREHOUSE', other);
@@ -835,7 +839,7 @@ test('走查台账：角色归属与仓管动线集合的算法', async () => {
   const pages = new Set(['/stocktake']);
   const wh = l.untouchedInPages('WAREHOUSE', pages);
   assert.equal([...wh.get('/stocktake')].length, 2, '仓管没点过的两个都要算进去（**不管是谁扫到的**）');
-  assert.ok([...wh.get('/stocktake')].includes('按钮|登记'), 'admin 扫到并点过的控件，仓管没点过 → 必须仍 counted');
+  assert.ok([...wh.get('/stocktake')].includes('按钮|登记'), 'admin 扫到并点过的控件，仓管没点过 → 必须仍然计入仓管那条账');
   assert.deepEqual(l.statsByRole().get('ADMIN'), 1);
   assert.equal(l.statsByRole().has('WAREHOUSE'), false, '仓管一次都没点过 → 不该凭空出现');
 
@@ -855,4 +859,14 @@ test('走查台账：角色归属与仓管动线集合的算法', async () => {
   l.touch('/stocktake', '按钮|刷新', 'WAREHOUSE');
   assert.equal(l.unclaimed().length, 0);
   assert.deepEqual([...l.singleRoleTouched('ADMIN')].map((v) => v.key), ['按钮|登记']);
+
+  // **修到满分不能被报成故障**（2026-11-30 实测：新流程把 `/screen` 每一格都点开之后，
+  // 棘轮反而报"基线里有这一页、这一轮却没登记到任何未覆盖控件 —— 页面被删了？"）：
+  // "未覆盖清单里没有这一页"有两种原因（页面真没了 / 这一页全点遍了），必须用 `pagesSeen()` 分开
+  const l4 = new Ledger();
+  l4.observe('/screen', 'WAREHOUSE', [{ kind: '可点格子', label: '库位 A-01-01', key: '可点格子|库位 A-01-01' }]);
+  l4.touch('/screen', '可点格子|库位 A-01-01', 'WAREHOUSE');
+  assert.equal(l4.untouched().length, 0, '整页都点过 → 未覆盖清单为空');
+  assert.equal(l4.untouchedByPage().has('/screen'), false, '为空意味着这一页不出现在未覆盖分组里');
+  assert.ok(l4.pagesSeen().has('/screen'), '但 pagesSeen 仍然认得这一页 —— 棘轮那句"页面没了"必须按它判');
 });

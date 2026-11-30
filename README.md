@@ -719,7 +719,8 @@ prisma CLI 等约 200MB —— 要么已经打进 `dist`，要么只在开发期
 发版流程：
 
 1. 改 `package.json` 的 `version`，并把 `CHANGELOG.md` 里属于这一轮的段落归到新版本号下
-2. `npm run verify`（= `check` + `test:browser` + `test:upgrade`，全绿才往下走）
+2. `npm run verify`（= `check` + `test:browser:full` + `test:upgrade`，全绿才往下走；
+   走查在发版这一跑是**全档**，比日常 `test:browser` 里的快档多四条逐页 / 逐格流程）
 3. `npm run release`（一次出五个文件：两个整包 `wms-<版本>-green.zip` / `wms-<版本>-linux.tar.gz`，
    两个薄升级包 `wms-<版本>-upgrade-win.tar` / `wms-<版本>-upgrade-linux.tar`，
    以及 Windows 安装程序 `wms-<版本>-setup.exe`）
@@ -746,14 +747,23 @@ npm run check
 #   （见 AGENTS.md 第一节），每条自检多跑一次迁移；换来的是"改 schema 忘写迁移"会当场红，
 #   而且自检环境和绿色包内置库一样**带迁移历史**
 
-npm run test:browser   # 上面那五条之外的 8 条界面自检一次跑完（含最后一支「界面走查」）   （耗时见 docs/工程门禁.md §一，那类数字只在那儿记一份）
-npm run test:walk      # 界面走查：五个角色各从界面登录，验菜单与直达 URL 的权限矩阵；再把每页的
+npm run test:browser   # 九步界面自检一次跑完（桌面全流程 / 手机端 / 标签 3 条 / 相机 / 二维码 / **走查（快档）** / 随机漫游）
+                       # 编排器是 scripts/browser-suite.mjs（清单只有一份，`&&` 链的语义：某步红就停在那里）
+npm run test:browser:full  # 同样九步，但走查跑**全档**（多跑"逐页 / 逐格"那几条横切流程，并比对两条棘轮）
+                       # `npm run verify` 用的就是这一条，所以发版前的覆盖面比日常更大、不是更小
+                       # （耗时见 docs/工程门禁.md §一，那类数字只在那儿记一份）
+npm run test:walk      # 界面走查（全档）：五个角色各从界面登录，验菜单与直达 URL 的权限矩阵；再把每页的
                        # 弹窗 / 抽屉 / 标签页逐个推开看一眼，最后打印「哪些页面的哪些控件我们从来没碰过」
                        # —— 这份未覆盖清单**逐键比对**（scripts/walk-untouched.json）、只许变短，
                        # 且每次操作都记在**哪个角色**名下（报告单列"只有 admin 点过"的那一批）；
                        # 另有第二条基线 walk-warehouse-untouched.json 专管"**仓管进得去那页、却没被仓管自己点过**"
                        # —— 同一个按钮谁点过都算测过（第一段按页面×控件记账），但"从他的动线走没走通"是另一回事；
                        # 它防的是"你以为测全了"，与 test:ui（防"改坏了"）是两件事
+npm run test:walk:quick  # 同一支走查的**快档**（`--quick`）：身份矩阵、弹窗枚举、以及除"逐页 / 逐格"
+                       # 横切之外的每条流程都照跑，只是**不比两条棘轮**（少跑几条流程当然会让"没点过"变多，
+                       # 那是档位的形状不是回归）。流程默认进快档，要挪到只在发版前跑，
+                       # 必须写 `tier:'full'` + 一句 `why`；不写 why 直接抛——"为了让自检快一点而少跑一条"
+                       # 这件事得留下理由，不能靠删覆盖换时间
 npm run test:roam      # 界面随机漫游：**固定种子**（所以红了能原样复现），每页先吃没试过的控件、
                        # 再随机撞组合；每步之后查空白页 / 横向溢出 / 错误页 / 5xx / 写请求被后端拒，
                        # 跑完还要对账 —— 界面点一通不该把账点乱。想探索就 ROAM_SEED=random ROAM_STEPS=400

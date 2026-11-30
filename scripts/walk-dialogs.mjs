@@ -246,7 +246,7 @@ export const POPUP_COVER = [
     src: 'web/src/pages/screen/ScreenModals.tsx',
     n: 1,
     what: ['库位明细弹窗（这一格有哪些机器）'],
-    by: ['DIALOGS:/screen:库位 A-01-01', 'UI:screen-location', 'UI:screen-detail-truth'],
+    by: ['DIALOGS:/screen:库位 A-01-01', 'UI:screen-location', 'UI:screen-detail-truth', 'FLOW:大屏每个格子都点得开'],
   },
 
   // ---------------------------------------------------------------- 外壳

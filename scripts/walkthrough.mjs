@@ -6,8 +6,9 @@
  * 跑完必须能打出一张未覆盖清单，并且这张清单**只许变短**（棘轮，同 SIZE_BASELINE / ANY_BASELINE）。
  *
  * 用法：
- *   node scripts/walkthrough.mjs              跑全部（约 2 分钟，自带临时实例）
+ *   node scripts/walkthrough.mjs              跑全部（自带临时实例；耗时只在 docs/工程门禁.md §一 记一份）
  *   node scripts/walkthrough.mjs --bless      重写 scripts/walk-untouched.json（未覆盖控件的键名基线）
+ *   node scripts/walkthrough.mjs --quick      快档：跳过 `tier:'full'` 的流程、两条棘轮不比对（`test:browser` 用这档）
  *   WALK_ROLES=ADMIN,WAREHOUSE node scripts/walkthrough.mjs   只跑部分角色（调试用）
  */
 import fs from 'node:fs';
@@ -56,6 +57,23 @@ import { namesReferencedElsewhere, referencedElsewhere, isDialogPrimary } from '
  * 新键出现，总数几乎不变），并因为新增七条流程把未覆盖从 228 降到 191。**这类"只改名不涨数"的变化
  * 正是当初从数条数换成比键名的理由**——如果还是数条数，这一笔就绿着过去了。
  *
+ * 2026-11-30 第五次：**`(无名)` 是个会骗人的键**。分页器里那只「每页 N 条」四招身份全空
+ * （antd 不给 aria-label、没有 Form.Item 标签、没有 placeholder 属性），于是它和同一页上
+ * 任何一只没标签的下拉**共用一条键** —— 点开一只，另一只就被记成"已覆盖"。这是假绿，
+ * 比漏报更糟（台账看起来是干净的）。现在按结构（`.ant-pagination` 之内）给它独立身份
+ * `下拉|每页条数`，并由新流程真点过，所以这一族键从两条基线里直接消失。
+ *
+ * 2026-11-30 第六次：同一类问题的另一半 —— **没有静态标签的下拉，键名会随"选中了没有"变**。
+ * `inventory()` 第四招收的是渲染出来的占位符文本，选中之后那层节点被清空，于是
+ * `/inbound` 那只仓库下拉在同一轮里既是 `下拉|(无名)` 又是 `下拉|选择仓库`（第一次跑全档
+ * 就红在"冒出一个没人碰过的控件"）。这不是基线该收的账，是身份定义本身不稳定：
+ * 五处补了 `aria-label`（入库仓库 / 出库客户 / 库位分布的仓库 / 盘点状态 / 要恢复的备份文件），
+ * 同时台账现在会**往组件内部找** `aria-label` 与 `label[for]` 关联 —— antd 把这两个都转到
+ * 里面的 `input[role=combobox]`，只看外层 `.ant-select` 永远读不到。
+ * `/models` 的型号 / CPU / 显卡 / 仓库本来就写了 `<label htmlFor>`（`FilterCard.tsx` 里
+ * 有注释说明是为了读屏），台账以前看不见这层关联，所以那一页的键名也从占位符文本换成了标签名。
+ * 约定记在 DESIGN.md：**没有 Form.Item 标签的下拉必须带 aria-label**。
+ *
  */
 const BASE_FILE = path.join('scripts', 'walk-untouched.json');
 
@@ -88,9 +106,12 @@ function loadBase(file, minKeys, what) {
  * 棘轮的同一套动作跑两遍（键名逐条比对、只许变短、`--bless` 重写）。
  * 抽成一个函数而不是复制两份：**"同一个概念两份实现"正是本项目反复吃亏的那件事**。
  */
-function syncBaseline({ file, byPage, what, minKeys }) {
+function syncBaseline({ file, byPage, what, minKeys, seenPages }) {
   const totalNow = [...byPage.values()].reduce((a, v) => a + v.length, 0);
   if (BLESS) {
+    // 快档 bless 会把"这一档没跑的那批流程的控件"全写进基线 —— 棘轮当场变成一条宽松到没用的线，
+    // 而且**下一次全档跑绿了也看不出基线被谁写坏的**
+    if (QUICK) throw new Error('快档（--quick）不许 --bless：这一档本来就少跑一批流程，写出来的基线会把它们全登记成"欠账"');
     const dump = Object.fromEntries([...byPage.entries()].sort(([a], [b]) => a.localeCompare(b)));
     fs.writeFileSync(file, JSON.stringify(dump, null, 1) + '\n');
     console.log(`\n--bless：已把 ${totalNow} 条${what}键名（${byPage.size} 个页面）写进 ${file}`);
@@ -98,6 +119,11 @@ function syncBaseline({ file, byPage, what, minKeys }) {
   }
   if (FLOW_FILTER) {
     console.log(`\n· 只跑了部分流程（WALK_FLOW），本轮不比${what}棘轮`);
+    return;
+  }
+  if (QUICK) {
+    console.log(`\n· 本轮是快档（--quick），不比${what}棘轮 —— 少跑几条流程当然会让"没点过"变多，`
+      + '那是档位的形状不是回归；要比对基线跑 npm run test:walk');
     return;
   }
   const base = loadBase(file, minKeys, what);
@@ -125,11 +151,16 @@ function syncBaseline({ file, byPage, what, minKeys }) {
       console.log(`  · ${k} ${what}少了 ${gone.length} 个（可以 --bless 收掉基线）`);
     }
   }
-  // 基线里有、这一轮整页扫不到 → 页面被删了或进不去了，同样是信号
+  // 基线里有、这一轮**整页一个控件都没扫到** → 页面被删了或进不去了，同样是信号。
+  // 但"未覆盖清单里没有这一页"不算信号 —— 那一页被 100% 点遍时清单本来就是空的，
+  // 拿它报"页面没了"等于**把修到满分报成故障**（2026-11-30 实测 `/screen` 就这么红过一次）
   for (const k of Object.keys(base)) {
-    if (!byPage.has(k)) {
-      fail(`基线 ${file} 里有页面 ${k}（${base[k].length} 条），这一轮却没登记到任何"${what}"的控件 —— 页面被删了？还是这个角色进不去 / 看不见它了？`);
+    if (byPage.has(k)) continue;
+    if (!seenPages || seenPages.has(k)) {
+      console.log(`  · ${k} 的${what}已清零（这一页每个控件都被点过），基线里那 ${base[k].length} 条可以 --bless 收掉`);
+      continue;
     }
+    fail(`基线 ${file} 里有页面 ${k}（${base[k].length} 条），这一轮却在页面上一个控件都没登记到 —— 页面被删了？还是这个角色进不去 / 看不见它了？`);
   }
   if (!addedTotal && !shrankTotal) console.log(`  · ${what}与基线逐键一致（既不涨也不减）`);
 }
@@ -152,6 +183,20 @@ const ROLES_TO_WALK = (want.length ? want : ['ADMIN', 'WAREHOUSE', 'SALES', 'MAN
 
 const BLESS = process.argv.includes('--bless');
 /**
+ * **档位**。`--quick` 是快档：身份矩阵 + 弹窗枚举 + **除了写明 `tier:'full'` 的那几条之外的每一条流程**，
+ * 给 `npm run test:browser` 日常那一跑用；默认全档（`npm run verify` 与手工 `npm run test:walk`）。
+ *
+ * 为什么这样切：分段计时实测（2026-11-30 晚，`report.md` 的「分段耗时」那一节）——
+ * 五轮身份矩阵 71 秒、弹窗枚举 71 秒、真动作流程 335 秒，而流程里「每一页筛选区」一条就占 147 秒。
+ * 也就是说耗时几乎全在流程那一段，矩阵与弹窗是"每页扫一遍控件 + 权限收口"的地基，拆不得。
+ *
+ * **快档不比两条棘轮**（少跑几条流程当然会有一批控件没被点过，那是档位的形状，不是回归），
+ * 并且会把这句话打在终端与报告里，免得有人拿一次快档运行当"台账门禁绿了"。
+ * 全档仍然跑满 `walk-flows.mjs` 里的每一条流程并比对两条棘轮，`verify` 跑的就是全档 —— 覆盖面一点没少，
+ * 只是从"每次界面自检"挪到"发版前"。
+ */
+const QUICK = process.argv.includes('--quick');
+/**
  * 只跑某几条流程（调试用，和 `WALK_ROLES` 同一类开关）：按标签里的片段筛，
  * **逗号分隔可以一次点几条**（变异测试常常要同时看两条流程各自红在哪里）。
  * 开启时**跳过未覆盖棘轮**——少跑几条流程当然会有一批控件没被点过，
@@ -159,6 +204,24 @@ const BLESS = process.argv.includes('--bless');
  * 免得有人拿一次筛过的运行当成门禁绿了。
  */
 const FLOW_FILTER = (process.env.WALK_FLOW ?? '').trim();
+/**
+ * **档位规则**：默认每条流程都进快档，只有显式写 `tier:'full'` + `why` 的才挪到"只在发版前跑"。
+ * 默认值这样定是有原因的 —— 新加一条流程如果默认不进日常那一跑，"加了门禁"和"跑到了门禁"
+ * 就是两件事，而后者没人会去查。反过来要少跑一条必须留下理由。
+ *
+ * 这两条判定**放在起临时实例之前**：它们只读 `FLOWS` 这个数组，炸得越早越省 ——
+ * 挪到流程段要等两分半钟的矩阵与弹窗跑完才报"你没写 why"，那等于没人会去修。
+ */
+const late = FLOWS.filter((f) => f.tier === 'full' && !String(f.why ?? '').trim());
+if (late.length) {
+  throw new Error(`这 ${late.length} 条流程标了 tier:'full'（只在发版前跑）却没写 why：`
+    + `${late.map((f) => f.label.slice(0, 14)).join(' / ')} —— 不写理由的"为了让自检快一点而少跑一条"就是减覆盖面`);
+}
+const TIER_FLOWS = QUICK ? FLOWS.filter((f) => f.tier !== 'full') : FLOWS;
+if (QUICK && TIER_FLOWS.length * 2 < FLOWS.length) {
+  throw new Error(`快档只剩 ${TIER_FLOWS.length}/${FLOWS.length} 条流程（少于一半）—— 拆档不该把日常那一跑拆空，`
+    + '要么是有人随手给流程贴了 tier，要么这一档已经名存实亡');
+}
 const nz = (v) => String(v ?? '').replace(/\s+/g, '');
 const OUT = path.resolve('.artifacts', 'walkthrough');
 fs.mkdirSync(OUT, { recursive: true });
@@ -168,6 +231,20 @@ const { inst, problems } = walk;
 const ledger = new Ledger();
 const fails = [];
 const matrix = [];
+
+/**
+ * 分段与逐条流程计时。加它的原因很具体：`test:browser` 的大头在这一支，
+ * 而"该拆哪一段"以前只能猜 —— 猜错过一次（以为弹窗与矩阵占多数，实测是流程那段占 70%：
+ * 矩阵 71 秒 / 弹窗 71 秒 / 流程 335 秒）。档位就按这份数字切，不按感觉。
+ * 数字进 `report.md` 的「分段耗时」一节，`docs/工程门禁.md` §一 从那里取，不再手抄。
+ */
+const phaseMarks = [];
+const flowMarks = [];
+let markAt = Date.now();
+function markPhase(name) {
+  phaseMarks.push([name, (Date.now() - markAt) / 1000]);
+  markAt = Date.now();
+}
 /** 页内权限收口的判定次数（防止整段被静默跳过：一条都没判就等于没测） */
 let permChecks = 0;
 let permAbsentChecks = 0;
@@ -189,6 +266,20 @@ async function apiAs(account, method, p, body) {
 function fail(msg) {
   fails.push(msg);
   console.log('  ✗ ' + msg);
+}
+/**
+ * 直达某一页之后读"这一页到底渲染成什么样了"：有内容 / 明确 403 / 正文几乎是空的。
+ * 单独抽出来是因为矩阵现在要**轮询**它（见主循环那段），一份判据两处写会漂。
+ */
+function readPageState(page) {
+  return page.evaluate(() => {
+    const text = (document.body.innerText || '').replace(/\s+/g, '');
+    return {
+      denied: text.includes('无访问权限'),
+      hasContent: !!document.querySelector('.ant-table, .ant-card, .ant-form, canvas, .ant-statistic'),
+      empty: text.length < 60,
+    };
+  });
 }
 
 async function main() {
@@ -238,16 +329,16 @@ async function main() {
     for (const n of nav) {
       const allowed = expected.includes(n.key);
       await page.goto(`${inst.base}${n.key}`, { waitUntil: 'domcontentloaded' });
-      await page.waitForTimeout(900);
-      const state = await page.evaluate(() => {
-        const text = (document.body.innerText || '').replace(/\s+/g, '');
-        return {
-          denied: text.includes('无访问权限'),
-          hasContent: !!document.querySelector('.ant-table, .ant-card, .ant-form, canvas, .ant-statistic'),
-          empty: text.length < 60,
-          controls: document.querySelectorAll('button, a, input, textarea, .ant-select, .ant-tabs-tab, .ant-switch').length,
-        };
-      });
+      // **轮询到"这一页要么画出内容、要么明说无权限"**，而不是固定等 900 毫秒。
+      // 五轮矩阵 × 13 页 = 65 次等待，光睡就 58 秒（分段计时实测整段 71 秒）；
+      // 而固定等待这个形状在 `test:browser` 整批跑时已经假红过一次（负载下 1.5 秒不够）。
+      // 轮询两头都赢：机器空时 400 毫秒就过，机器忙时最多等 6 秒再按老判据报。
+      let state = await readPageState(page);
+      const settledAt = Date.now() + 6_000;
+      while (!state.denied && !(state.hasContent && !state.empty) && Date.now() < settledAt) {
+        await page.waitForTimeout(250);
+        state = await readPageState(page);
+      }
       if (allowed && state.denied) {
         fail(`[${acc.role}] ${n.key}（${n.label}）有 ${n.perm} 权限却被挡在「无访问权限」—— 菜单与守卫用的是两套判断`);
       }
@@ -296,6 +387,7 @@ async function main() {
         }
       }
     }
+    markPhase(`身份矩阵 ${acc.role}`);
   }
 
   // 笔 2 之一：把每页的门窗推开看一眼。笔 1 的台账只扫"直达页面"时可见的控件，
@@ -311,6 +403,7 @@ async function main() {
   } catch (err) {
     fail(`弹窗枚举段整体失败：${String(err.message).split('\n')[0]}`);
   }
+  markPhase('弹窗枚举');
 
     // 两条真动作，证明这套 API 写得下流程（不是只能看不能动）。
   // 崩在这里也要往下走：身份矩阵与台账已经跑完，直接抛出去就等于把已经拿到的结论一起扔掉
@@ -319,6 +412,7 @@ async function main() {
   } catch (err) {
     fail(`流程段整体失败（前面的矩阵与台账仍然有效）：${String(err.message).split('\n')[0]}`);
   }
+  markPhase('真动作流程');
 
   report();
 }
@@ -330,11 +424,16 @@ async function main() {
 async function flows() {
   const byRole = new Map();
   const frags = FLOW_FILTER.split(',').map((x) => x.trim()).filter(Boolean);
-  const picked = frags.length ? FLOWS.filter((f) => frags.some((x) => f.label.includes(x))) : FLOWS;
+  const picked = frags.length ? TIER_FLOWS.filter((f) => frags.some((x) => f.label.includes(x))) : TIER_FLOWS;
   if (FLOW_FILTER && picked.length === 0) {
-    throw new Error(`WALK_FLOW="${FLOW_FILTER}" 一条流程都没匹配上（现有：${FLOWS.map((f) => f.label.slice(0, 14)).join(' / ')}）`);
+    throw new Error(`WALK_FLOW="${FLOW_FILTER}" 一条流程都没匹配上（本档 ${TIER_FLOWS.length} 条：`
+      + `${TIER_FLOWS.map((f) => f.label.slice(0, 14)).join(' / ')}）`);
   }
-  if (FLOW_FILTER) console.log(`  ! WALK_FLOW 只跑 ${picked.length}/${FLOWS.length} 条流程，本轮的未覆盖棘轮跳过比对`);
+  if (FLOW_FILTER) console.log(`  ! WALK_FLOW 只跑 ${picked.length}/${TIER_FLOWS.length} 条流程，本轮的未覆盖棘轮跳过比对`);
+  if (QUICK) {
+    console.log(`  · 快档（--quick）：${picked.length}/${FLOWS.length} 条流程（只在发版前跑的：`
+      + `${FLOWS.filter((f) => f.tier === 'full').map((f) => f.label.split('：')[0].slice(0, 12)).join('、')}）；两条棘轮本轮不比对`);
+  }
   for (const f of picked) {
     const acc = ACCOUNTS.find((a) => a.role === f.role) ?? ACCOUNTS[0];
     if (!ROLES_TO_WALK.some((x) => x.role === acc.role)) continue;
@@ -362,6 +461,7 @@ async function flows() {
       );
     }
     const t = byRole.get(acc.role);
+    const t0 = Date.now();
     try {
       const note = await f.run(t);
       console.log(`  [${acc.role}] ${f.label.split('，')[0]} OK${note ? `（${note}）` : ''}`);
@@ -370,6 +470,8 @@ async function flows() {
       // 后面才是"waiting for locator(...)"与它实际解析到的元素）—— 只印第一行等于
       // 报了一个"点不动"却不说是哪个点不动，每次都得重跑一遍才知道（2026-11-30 就是这样）
       fail(`[${acc.role}] 流程「${f.label}」走不下去：${String(err.message).split('\n').slice(0, 3).join(' ⏎ ').slice(0, 1400)}`);
+    } finally {
+      flowMarks.push([`[${acc.role}] ${f.label.split('，')[0]}`, (Date.now() - t0) / 1000]);
     }
   }
 }
@@ -439,7 +541,9 @@ function report() {
     fail(`${unclaimed.length} 个控件记了"已操作"却不知道被谁点的：${unclaimed.slice(0, 6).join('、')}`
       + '（`ledger.touch()` 少了第三个参数，按角色分列的口径就废了）');
   }
-  syncBaseline({ file: BASE_FILE, byPage, what: '从没被操作过', minKeys: 60 });
+  const seenPages = ledger.pagesSeen();
+  if (seenPages.size < 10) throw new Error(`台账只登记到 ${seenPages.size} 个页面的控件（少于 10）—— 扫描没干活，"页面没了"那条判据会跟着失真`);
+  syncBaseline({ file: BASE_FILE, byPage, what: '从没被操作过', minKeys: 60, seenPages });
   // 第二条棘轮：仓管**进得去的那些页面上、却没被仓管自己点过**的控件。它比总数更能说明问题 ——
   // "点过 103 个"里如果 72 个只有 admin 点过，那仓管日常那条线其实没验完
   const whPages = new Set(pagesForRole('WAREHOUSE').map((n) => n.key).concat('@header'));
@@ -449,15 +553,19 @@ function report() {
   if (!ROLES_TO_WALK.some((a) => a.role === 'WAREHOUSE')) {
     console.log('\n· 本轮没跑 WAREHOUSE 角色（WALK_ROLES 筛掉了），仓管动线棘轮跳过比对');
   } else {
-    syncBaseline({ file: WH_FILE, byPage: byWh, what: '仓管看得见却没点过', minKeys: 10 });
+    syncBaseline({ file: WH_FILE, byPage: byWh, what: '仓管看得见却没点过', minKeys: 10, seenPages });
   }
   fs.writeFileSync(path.join(OUT, 'untouched.txt'), untouched.join('\n') + '\n');
+  // 「只有 ADMIN 点过」以前只在报告里露前 14 条，剩下那几十条要重跑一次才看得到 ——
+  // 清这笔账时要逐条对着界面判断"仓管到底用不用得上"，所以整份落盘
+  fs.writeFileSync(path.join(OUT, 'admin-only.txt'), adminOnlyList.join('\n') + '\n');
   fs.writeFileSync(
     path.join(OUT, 'report.md'),
     [
       '# 界面走查报告',
       '',
-      `临时实例 ${inst.base}｜角色 ${ROLES_TO_WALK.map((a) => a.role).join('/')}｜`,
+      `临时实例 ${inst.base}｜角色 ${ROLES_TO_WALK.map((a) => a.role).join('/')}｜`
+      + `档位 ${QUICK ? '快档（--quick，不比棘轮）' : '全档'}｜`,
       `控件 ${seenTotal} 个（按「页面 × 控件」计，不分角色），本轮被实际点过 ${touchedTotal} 个，未覆盖 ${untouched.length} 个`,
       '',
       '## 身份矩阵',
@@ -496,8 +604,19 @@ function report() {
       '说明从他那条路径从来没验证过（菜单和 403 只证明"进不去"，不证明"进得去的人做得完这件事"）。',
       '',
       `**仓管动线棘轮**：仓管看得见、却从没被仓管自己点过的控件 **${whTotal} 个**，`
-      + `逐键钉在 ${WH_FILE}（只许变短）。口径是保守的：只算"他能进去的页面 + 直达 URL 时扫得到"的控件，`,
-      '弹窗 / 抽屉那一片是 admin 那一轮推开的（`roles` 里没有仓管），天然不在这个数里 —— 所以它只会低估仓管动线的覆盖，不会高估。',
+      + `逐键钉在 ${WH_FILE}（只许变短）。口径写在 \`untouchedInPages()\`：`,
+      '仓管**进不去的页面**与**被权限收口掉的页面级按钮**都不算他的账（那是永远修不掉的一笔），'
+      + '但**弹窗 / 抽屉里的控件一律算** —— 浮层只有打开后才存在，"这一轮是谁推开的"不代表谁能看见它，'
+      + '所以按 roles 排除会把 admin 那几扇弹窗里的按钮从仓管账上抹掉。'
+      + '结果是这个数只会**低估**仓管动线的覆盖、不会高估。',
+      '',
+      '## 分段耗时',
+      '',
+      `阶段：${phaseMarks.map(([n, s]) => `${n} ${s.toFixed(0)}s`).join(' ｜ ')}`
+      + `（这些段之和 ${phaseMarks.reduce((a, [, s]) => a + s, 0).toFixed(0)}s；`
+      + '起临时实例与构建前端另见日志开头）',
+      '',
+      `流程按耗时排序（前 8）：${[...flowMarks].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([n, s]) => `${n} ${s.toFixed(0)}s`).join('、')}`,
       '',
       '## 问题',
       '',
@@ -525,6 +644,10 @@ function report() {
       + `（清单 → .artifacts/walkthrough/warehouse-untouched.txt；棘轮 → ${WH_FILE}，只许变短）`,
   );
   console.log(`角色权限档位对得上：${Object.keys(ROLE_PERMISSIONS).join('/')}（依据 shared/constants.ts）`);
+  console.log(
+    `分段耗时：${phaseMarks.map(([n, s]) => `${n} ${s.toFixed(0)}s`).join(' ｜ ')}`
+    + `；最慢的五条流程 ${[...flowMarks].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([n, s]) => `${n} ${s.toFixed(0)}s`).join('、')}`,
+  );
   if (all.length) {
     console.log(`\n发现 ${all.length} 个问题：`);
     for (const f of all.slice(0, 15)) console.log('  - ' + f);
