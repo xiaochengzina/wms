@@ -63,9 +63,12 @@ export async function checkDemoData(prisma, verify, opts = {}) {
       UNION ALL SELECT confirmedAt, bookedAt, createdAt, bizDate FROM OutboundOrder)
       WHERE a > ${now} OR b > ${now} OR c > ${now} OR d > ${now}`);
   await at('机器上的进/出时刻不在未来', `SELECT COUNT(*) AS n FROM SerialItem WHERE inboundAt > ${now} OR outboundAt > ${now}`);
-  await at('每条流水都指得着一张真单据（假单号会让撤销守卫误判）', `SELECT COUNT(*) AS n FROM StockLedger l
+  // 凭据有两种：单据号（RK/CK…）与**变更批次号**（BG…）。换绑带出来的两条腿不属于任何单据，
+  // 它的凭据在 `SerialEdit` —— 不认这一类的话，演示库一有档案变更就被这条判成坏数据。
+  await at('每条流水都指得着一张真单据或一次真变更（假单号会让撤销守卫误判）', `SELECT COUNT(*) AS n FROM StockLedger l
       WHERE NOT EXISTS (SELECT 1 FROM InboundOrder i WHERE i.orderNo = l.bizNo)
-        AND NOT EXISTS (SELECT 1 FROM OutboundOrder o WHERE o.orderNo = l.bizNo)`);
+        AND NOT EXISTS (SELECT 1 FROM OutboundOrder o WHERE o.orderNo = l.bizNo)
+        AND NOT EXISTS (SELECT 1 FROM SerialEdit e WHERE e.batch = l.bizNo)`);
   await at('每张已确认单据都有流水（确认必然记账）', `SELECT COUNT(*) AS n FROM (
       SELECT orderNo FROM InboundOrder WHERE status = 'CONFIRMED'
       UNION ALL SELECT orderNo FROM OutboundOrder WHERE status = 'CONFIRMED') e
@@ -130,6 +133,20 @@ export async function checkDemoData(prisma, verify, opts = {}) {
       WHERE s.status IN ('SOLD','LOANED','REPAIR','SCRAP')
         AND NOT EXISTS (SELECT 1 FROM OutboundOrder o WHERE o.orderNo = s.outboundOrderNo AND o.status = 'CONFIRMED')`);
 
+  // 换绑的账：腿必须由服务层成对写、同一个业务时间；不在库的机器一条都不许有。
+  // 这两条不是"多写一条断言"——它们各管一种会静默歪掉的形状：少一条腿 = 型号台数与流水不一致
+  // （A 条会报，但报的是对账而不是"这条变更没记账"），多一条腿 = 已售出的机器凭空进了在库数。
+  await at('换绑的两腿成对且同业务时间（缺一腿就是凭空多/少一台）', `SELECT COUNT(*) AS n FROM StockLedger l
+      WHERE l.bizType = 'RESPEC_IN' AND NOT EXISTS (SELECT 1 FROM StockLedger o
+        WHERE o.bizNo = l.bizNo AND o.serialId = l.serialId AND o.bizType = 'RESPEC_OUT'
+          AND o.occurredAt = l.occurredAt)`);
+  await at('档案变更的腿只给**当时在库**的那批改（不在库补腿会把 A 条对账弄反）', `SELECT COUNT(*) AS n FROM (
+      SELECT e.batch, e.serialStatus, e.field,
+        (SELECT COUNT(*) FROM StockLedger l WHERE l.bizNo = e.batch) legs
+      FROM (SELECT DISTINCT batch, serialStatus, field FROM SerialEdit) e) x
+      WHERE (x.serialStatus != 'IN_STOCK' AND x.legs > 0)
+         OR (x.serialStatus = 'IN_STOCK' AND x.field IN ('name','cpu','gpu','ram','disk') AND x.legs != 2)`);
+
   // ---------- 3. 非空断言：造得太少就是没造，上面那些 ✓ 全是空转 ----------
   const DAY = 86400000;
   const counts = {
@@ -160,8 +177,14 @@ export async function checkDemoData(prisma, verify, opts = {}) {
       .then((r) => Number(r[0]?.n ?? 0)),
     设了上限的货架: await prisma.location.count({ where: { capacity: { not: null } } }),
     未归位的在库机器: await prisma.serialItem.count({ where: { status: 'IN_STOCK', locationId: null } }),
+    // 档案变更这三项同样是"演示形状"：没有它们，履历里那条「修改档案」、`edits` 那六个字段、
+    // 以及"看得见改之前的值"这件事在所有自检里都只是**无证据跳过**，不是通过。
+    档案变更批次: await prisma.$queryRawUnsafe('SELECT COUNT(DISTINCT batch) AS n FROM SerialEdit')
+      .then((r) => Number(r[0]?.n ?? 0)),
+    其中换绑类: await prisma.serialEdit.count({ where: { field: { in: ['name', 'cpu', 'gpu', 'ram', 'disk'] } } }),
+    不在库机器的变更: await prisma.serialEdit.count({ where: { serialStatus: { not: 'IN_STOCK' } } }),
   };
-  const MIN = { 机器: 50, 流水: 100, 已作废单据: 1, 草稿单据: 2, 多明细单据: 1, 大批量单据: 1, 库位移动记录: 20, 盘点单: 2, 补录单: 1, 未盘到的盘点明细: 1, 第二个仓库的在库机器: 1, 调拨单: 1, 满位货架: 1, 设了上限的货架: 2, 未归位的在库机器: 1 };
+  const MIN = { 机器: 50, 流水: 100, 已作废单据: 1, 草稿单据: 2, 多明细单据: 1, 大批量单据: 1, 库位移动记录: 20, 盘点单: 2, 补录单: 1, 未盘到的盘点明细: 1, 第二个仓库的在库机器: 1, 调拨单: 1, 满位货架: 1, 设了上限的货架: 2, 未归位的在库机器: 1, 档案变更批次: 4, 其中换绑类: 3, 不在库机器的变更: 1 };
   // 加了 counts 却忘了登记 MIN = 这条"非空断言"根本不跑，而输出的 ✓ 看起来和跑了没两样。
   // 我自己刚踩过一次（大批量单据那条就这么静默消失过），所以这里直接断言两边对齐。
   const orphan = Object.keys(counts).filter((k) => MIN[k] === undefined);

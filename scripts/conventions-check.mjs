@@ -1065,6 +1065,33 @@ const SIZE_BASELINE = {
   } else notes.push(`✓ 文案里的"去某处改"都指得到实物（扫 ${scan.length} 个文件、${found} 处指路）`);
 }
 
+// ---------------------------------------------------------------- 24) 换绑补腿必须同时判"在库"，这条只能静态守
+// `respec.ts` 里那对流水腿的守卫是 `serial.status === 'IN_STOCK' && serial.warehouseId`。
+// 第二个条件今天**顺带**挡住了第一个条件管的事：出库（含借出 / 送修 / 报废）会把机器的
+// `warehouseId` 置空，所以"忘了判状态"这种写法在现在的 schema 下造不出错误数据 ——
+// 于是演示库那条行为断言（"不在库的变更不许有腿"）**红不了**，因为它压根触发不了。
+// 不能因此当"已经有人守了"：这条规矩真正会破的场景很具体 —— 哪天出库改成
+// "借出仍保留归属仓库"（为了让待还清单按仓筛），漏判状态就会给不在库的机器补腿，
+// 表现是已售出的机器凭空进了某个型号的在库数。所以这里用静态判据钉住那半个条件。
+// 已做变异测试：把 `serial.status === 'IN_STOCK' &&` 摘掉 → 红并报出改后的那一行。
+{
+  const rel = 'src/server/services/stock/respec.ts';
+  const src = fs.readFileSync(path.join(ROOT, 'src', 'server', 'services', 'stock', 'respec.ts'), 'utf8');
+  const guard = /if \(serial\.status === 'IN_STOCK' && serial\.warehouseId\) \{/;
+  const line = src.split('\n').find((l) => /warehouseId/.test(l) && /^\s*if \(/.test(l) && !/IN_STOCK/.test(l));
+  if (guard.test(src)) {
+    notes.push('✓ 换绑补腿的守卫同时判「在库」与「有归属仓库」（静态钉住，理由见规则内注释）');
+  } else {
+    fails.push({
+      label: '换绑补流水腿时没判机器状态（不在库的机器不该有腿）',
+      hits: [line ? `${rel}:${line.trim().slice(0, 90)}` : `${rel}: 找不到那条守卫（写法变了要同步这条规则与注释）`],
+      hint: '不在库的机器对该型号净贡献本来就是 0，给它补腿会把 A 条对账弄反。'
+        + '这条是静态判据：它会在"守卫挪了位置"时也红，那种红不是故障，'
+        + '是要你确认新位置仍然同时判状态与仓库，然后把这里的模式一起改掉。',
+    });
+  }
+}
+
 if (fails.length) {
   console.log(`\n✗ 工程约定自检：${fails.length} 条规则不通过`);
   for (const f of fails) {

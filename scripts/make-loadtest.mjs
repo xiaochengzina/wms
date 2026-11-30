@@ -819,6 +819,80 @@ for (let i = 0; i < N_AUDITS; i++) {
 }
 await chunkWrite(prisma.auditLog, audits, 10000);
 
+// ---------- 档案变更（"这台机器入库时录错了"）----------
+/**
+ * 演示库必须留几条**真做过**的档案变更，理由不是"让履历好看"：
+ * `/stock/serial/:sn` 的 `edits`、界面那条「修改档案」、以及"看得见改之前的值"这件事，
+ * 没有数据时在所有自检里都只是**无证据跳过**（`test:dto` 的口径），不表现为失败。
+ * 所以这一族按"演示形状"登记进非空断言，和第二个仓、满位货架同一类。
+ *
+ * 走的是**真服务** `editSerial`：两腿流水与余额的口径归服务层，在生成器里另拼一份就是第四处真相
+ * （而这一族最容易拼错的恰好就是"不在库不许补腿"那条分岔）。
+ *
+ * 一处与"同一颗种子造出同一份库"的偏离要说清：变更的时间用的是真实写入时刻（服务层定的），
+ * 所以这几行的 `at` 每次跑都不一样；机器、单据、流水那些仍然完全由种子决定。
+ */
+{
+  const { editSerial } = await import('../src/server/services/stock/respec.ts');
+  const ctx = { userId: admin.id, username: admin.username };
+  const used = new Set();
+  const take = async (productId, status = 'IN_STOCK') => {
+    const rows = await prisma.serialItem.findMany({ where: { productId, status }, orderBy: { sn: 'asc' }, take: 5 });
+    return rows.find((r) => !used.has(r.sn)) ?? null;
+  };
+  let nRespec = 0;
+  let nAttr = 0;
+  let nAway = 0;
+  // **先按"手上真有在库机器"筛一遍再挑**，不写死下标：小尺度门禁只有 400 台 / 200 个型号
+  // （平均每个型号 2 台，其中还有一部分已经出库），按 `[0,3] [1,4]` 这种固定配对挑会得到
+  // "四笔里只有两笔真落下去"的结果 —— 那既不稳定，也让非空断言的下限变成碰运气。
+  const donors = [];
+  for (const p of products) {
+    const row = await take(p.id);
+    if (row) donors.push({ p, row });
+    if (donors.length >= 8) break;
+  }
+  if (donors.length < 4) {
+    console.error(`演示库只有 ${donors.length} 个型号有可换绑的在库机器，档案变更这一族造不出来`);
+    process.exit(1);
+  }
+  // ① 换绑到**已有**的型号：目标档案必须是本来就有的，否则演示库会长出 0 台却没人能解释的型号
+  for (let i = 0; i < 4; i++) {
+    const { p: src, row } = donors[i];
+    const dst = products.find((x) => x.id !== src.id && (x.ram !== src.ram || x.disk !== src.disk));
+    if (!dst) continue;
+    used.add(row.sn);
+    await editSerial(row.sn, {
+      name: dst.name, cpu: dst.cpu, gpu: dst.gpu, ram: dst.ram, disk: dst.disk,
+      reason: `演示数据：这台实物是 ${dst.ram}/${dst.disk}，入库时录成了 ${src.ram}/${src.disk}`,
+    }, ctx);
+    nRespec += 1;
+  }
+  // ② 只改本机成本与备注：不动型号，所以**不该**有流水腿（结构断言就是钉这一条的）
+  for (const { p: src, row } of donors.slice(4, 7)) {
+    used.add(row.sn);
+    await editSerial(row.sn, {
+      costCents: Math.max(0, row.costCents - 20000),
+      remark: '演示数据：按发票更正了入库成本',
+      reason: `演示数据：入库成本录高了 200 元（型号 ${src.name}）`,
+    }, ctx);
+    nAttr += 1;
+  }
+  // ③ 不在库的机器也改一次：界面上那条"当时是已售出，不计在库台数，所以没有配库存流水"要靠它才看得见
+  {
+    const sold = await prisma.serialItem.findFirst({ where: { status: 'SOLD' }, orderBy: { sn: 'asc' } });
+    const dst = products.find((x) => x.id !== sold?.productId);
+    if (sold && dst) {
+      await editSerial(sold.sn, {
+        name: dst.name, cpu: dst.cpu, gpu: dst.gpu, ram: dst.ram, disk: dst.disk,
+        reason: '演示数据：已售出的机器也要能纠正档案（不补流水腿）',
+      }, ctx);
+      nAway += 1;
+    }
+  }
+  console.log(`  档案变更 ${nRespec + nAttr + nAway} 笔：换绑 ${nRespec}（各带一对流水腿）、只改属性 ${nAttr}（不该有腿）、不在库 ${nAway}（不该有腿）`);
+}
+
 console.log('7/7 余额重算 + 自检…');
 await writeBalances(prisma, wh.id);
 const verify = await verifyBalances();
