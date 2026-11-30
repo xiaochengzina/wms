@@ -6,6 +6,7 @@ import { verifyBalances } from '../services/stock.ts';
 import { summaryHandler, serialsHandler, serialDetailHandler, ledgerHandler, resolveHandler } from './stock/query.ts';
 import { statsHandler, screenHandler } from './stock/screen.ts';
 import { moveLocationHandler } from './stock/movement.ts';
+import { serialEditHandler, serialEditUndoHandler } from './stock/serialEdit.ts';
 import { modelStatsHandler, buildModelSheet } from './stock/modelStats.ts';
 import { optionsHandler } from './stock/options.ts';
 
@@ -39,6 +40,19 @@ export default async function stockRoutes(app: FastifyInstance) {
    * 但必须写审计日志——否则以后谁挪的都查不到。
    */
   app.post('/move-location', { preHandler: requirePermission('stock:adjust') }, moveLocationHandler);
+
+  /**
+   * 修改单台机器的档案（配置换绑到另一个型号 + 这台机器自己的成本/备注）。
+   *
+   * 三条口径决定了它长这样，改动前先读 `services/stock/respec.ts` 的注释：
+   * ① 配置住在型号档案上，所以"改这一台" = **换绑**，绝不原地改共享档案（否则同型号其它机器一起变）；
+   * ② 在库机器换绑必须补一出一进两条流水并同步两侧余额，否则 A 条对账会把它纠回去；
+   * ③ 改前/改后落在 `SerialEdit` 表里（履历要长期读它，不能寄存有保留期的审计日志）。
+   */
+  app.post('/serial/:sn/edit', { preHandler: requirePermission('stock:adjust') }, serialEditHandler);
+
+  /** 退回某一批修改之前的值（带"这批之后有没有被人再改过"的守卫） */
+  app.post('/serial/:sn/edit/:batch/undo', { preHandler: requirePermission('stock:adjust') }, serialEditUndoHandler);
 
   /**
    * 批量解析序列号。

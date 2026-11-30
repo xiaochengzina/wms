@@ -18,7 +18,8 @@ import path from 'node:path';
 import { specLine } from '../src/shared/spec.ts';
 import { specKeyOf } from '../src/server/lib/sku.ts';
 import { handlerFromRemark, orderHandler } from '../src/shared/remark.ts';
-import { yuanToCents, hasPermission, LIMITS, PAGINATION } from '../src/shared/constants.ts';
+import { yuanToCents, hasPermission, LIMITS, PAGINATION, BIZ_TYPE_LABELS } from '../src/shared/constants.ts';
+import { SERIAL_EDIT_FIELDS, SERIAL_EDIT_LABELS, SERIAL_SPEC_FIELDS, serialEditFieldKind } from '../src/shared/serial-edit.ts';
 import { heatColor, heatRange, HEAT_LEGEND } from '../web/src/utils.ts';
 
 // ---------------------------------------------------------------- 配置一行
@@ -869,4 +870,29 @@ test('走查台账：角色归属与仓管动线集合的算法', async () => {
   assert.equal(l4.untouched().length, 0, '整页都点过 → 未覆盖清单为空');
   assert.equal(l4.untouchedByPage().has('/screen'), false, '为空意味着这一页不出现在未覆盖分组里');
   assert.ok(l4.pagesSeen().has('/screen'), '但 pagesSeen 仍然认得这一页 —— 棘轮那句"页面没了"必须按它判');
+});
+
+test('改机器档案：可改字段清单与 specKey 口径必须是同一套', () => {
+  const spec = SERIAL_EDIT_FIELDS.filter((f) => f.kind === 'spec').map((f) => f.key).sort();
+  // 允许改的 spec 字段和参与组合键的字段如果不一致，就会出现"表单让改、后端改了个没用的东西"：
+  // 不进 specKey 的字段改了不会换绑（型号档案是共享的，不能为这一台去改），
+  // 用户点了保存看到的是"成功"，而配置一点没动。
+  assert.deepEqual(spec, [...SERIAL_SPEC_FIELDS].sort(), 'SERIAL_EDIT_FIELDS 里 kind:spec 那几项必须等于 SERIAL_SPEC_FIELDS');
+  // 第一槽是**型号名**而不是 `model` 列 —— 写反过一次：那一列没有写入口，照它算组合键
+  // 永远命中不到已有档案，换绑就变成了"新建一条空型号名的重复档案"（真机测出来的，见 §审查发现）
+  assert.deepEqual([...SERIAL_SPEC_FIELDS].sort(), ['cpu', 'disk', 'gpu', 'name', 'ram'],
+    '可换绑的五项 = 型号名 + CPU + 显卡 + 内存 + 硬盘（底线 5 的那个组合）');
+  // 每个 key 都得有中文名（履历与提示都靠它，缺一个界面上就是一个光秃秃的英文字段名）
+  for (const f of SERIAL_EDIT_FIELDS) {
+    assert.equal(SERIAL_EDIT_LABELS[f.key], f.label, `${f.key} 的中文名要从字段清单派生，不能在界面重抄`);
+  }
+  // 型号档案专属、但不进组合键的那几项必须标成 profile（这个入口拒收，界面显示成只读）
+  const profile = SERIAL_EDIT_FIELDS.filter((f) => f.kind === 'profile').map((f) => f.key).sort();
+  assert.deepEqual(profile, ['brand', 'color', 'model', 'screen'],
+    'profile 类只能有这四项：SN / 状态 / 仓库 / 库位不在清单里（各有自己的单据，不许在这里开第二个入口）');
+  assert.equal(serialEditFieldKind('ram'), 'spec');
+  assert.equal(serialEditFieldKind('remark'), 'serial');
+  // 新流水类型必须两个方向都在（只有一腿就是凭空多/少一台，A 条对账立刻红）
+  assert.equal(BIZ_TYPE_LABELS.RESPEC_IN, '换绑型号（转入）');
+  assert.equal(BIZ_TYPE_LABELS.RESPEC_OUT, '换绑型号（转出）');
 });

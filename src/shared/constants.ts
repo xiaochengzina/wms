@@ -306,7 +306,14 @@ export const OUTBOUND_BIZ_TYPE = {
  */
 type InboundBizValue = (typeof INBOUND_BIZ_TYPE)[keyof typeof INBOUND_BIZ_TYPE];
 type OutboundBizValue = (typeof OUTBOUND_BIZ_TYPE)[keyof typeof OUTBOUND_BIZ_TYPE];
-export type BizTypeValue = InboundBizValue | OutboundBizValue | 'REVERSE_IN' | 'REVERSE_OUT';
+export type BizTypeValue = InboundBizValue | OutboundBizValue | 'REVERSE_IN' | 'REVERSE_OUT'
+  /**
+   * 机器换绑到另一个型号时的那一对腿。它们**不属于任何单据**（改档案不是一个业务单据），
+   * 由 `services/stock/respec.ts` 直接写，bizNo 存的是变更批次号（= `SerialEdit.batch`）。
+   * 只有这台机器当时**在库**才写：不在库的机器对这个型号的净贡献本来就是 0，
+   * 硬补一对反而会把 A 条对账（流水重算 vs 余额）弄错。
+   */
+  | 'RESPEC_IN' | 'RESPEC_OUT';
 
 export const BIZ_TYPE_LABELS: Record<BizTypeValue, string> = {
   ...Object.fromEntries(
@@ -318,6 +325,10 @@ export const BIZ_TYPE_LABELS: Record<BizTypeValue, string> = {
   // 撤销不是一种业务，是对某一笔的反向冲销；名字必须自己说清"撤销了什么"
   REVERSE_IN: '撤销入库',
   REVERSE_OUT: '撤销出库',
+  // 改档案带出来的账：履历里这两条负责"台数为什么从旧型号挪到新型号"，
+  // 「这台机器以前是什么配置」由 SerialEdit 那张表说（字段口径见 shared/serial-edit.ts）
+  RESPEC_IN: '换绑型号（转入）',
+  RESPEC_OUT: '换绑型号（转出）',
 } as Record<BizTypeValue, string>;
 
 // ------------------------------------------------------------------ 工具

@@ -266,8 +266,10 @@ model StockLedger {
   direction String
   /// 取值见 src/shared/constants.ts 的 INBOUND_BIZ_TYPE / OUTBOUND_BIZ_TYPE（那边是唯一出处）：
   /// PURCHASE_IN | RETURN_IN_LOAN | RETURN_IN_SALE | RETURN_IN_REPAIR | RETURN_IN_SCRAP | TRANSFER_IN
+  /// | RESPEC_IN（机器换绑到另一个型号的转入腿，见 SerialEdit）
   /// | SALE_OUT | LOAN_OUT | REPAIR_OUT | SCRAP_OUT | TRANSFER_OUT | ADJUST_IN | ADJUST_OUT
   /// | REVERSE_IN | REVERSE_OUT
+  /// | RESPEC_OUT（同上，转出腿；两腿同时间、同一个 bizNo = 变更批次号）
   /// （注释里以前少了一多半、还留着一个不存在的 `ADJUST`；这行注释是这套口径的出处，写错会误导后来人。
   ///  SQLite 没有 CHECK 约束，所以合法性靠 shared 的清单 + 接口回归断言兜，不靠这里）
   bizType   String
@@ -569,6 +571,61 @@ model LocationMove {
   @@index([batch])
   @@index([sn])
   @@index([warehouseId, at])
+}
+
+// ---------------------------------------------------------------- 机器档案变更
+//
+// 一条 = 一台机器的**一个字段**的一次改动（原子事实）。一次提交改三样就写三行，
+// 共享同一个 batch；履历按 batch 折叠成一条「配置：32G/1T → 16G/512G」。
+//
+// 为什么不直接改 Product：配置住在**型号档案**上，一个型号挂着 N 台机器 —— 改型号记录
+// 会把同型号其它机器一起改掉。所以"改这一台"= 把它换绑到另一个型号（目标配置不存在时
+// 按 specKey 原子补建，见 `src/server/lib/sku.ts` 的 `findOrCreateProduct`，不会裂号），
+// 本表负责说清"从哪个型号改成哪个型号"，流水那一对腿（`RESPEC_OUT` / `RESPEC_IN`）负责账。
+//
+// 为什么单独建表而不是读 AuditLog：同下面 LocationMove 的理由 —— 审计有保留期（默认 730 天），
+// 业务历史只活在审计里，清理之后会**静默消失且不报错**（底线 6，这个坑真踩过）。
+//
+// fromText / toText / operatorName 是**故意的冗余快照**：型号会被删、账号会停用，
+// 但履历必须还能读出当时叫什么。别改成 relation 去 join 实时名字。
+
+model SerialEdit {
+  id   String   @id @default(cuid())
+  /// 同一次提交共享的批次号，同时是流水那一对腿的 bizNo（撤销按它整批退回）
+  batch String
+  at   DateTime @default(now())
+
+  /// SN 全局唯一且不许改，所以冗余一份：履历按 sn 就能查，不必先解出 serialId
+  serialId String
+  sn       String
+
+  /// 改的是哪一项，取值只允许 `src/shared/serial-edit.ts` 的 SERIAL_EDIT_FIELDS 里的 key
+  field String
+  /// 界面直接印这两列，所以存**人读的文本**（型号存「ThinkPad X1（16G/512G）」而不是 id，
+  /// 成本存「¥3,800.00」而不是分）—— 快照要经得起"后来单位改了/型号删了"
+  fromText String
+  toText   String
+  /// 存回去用的**原值**（成本是分、字符串就是去掉首尾空白的原样）。
+  /// 只有 fromText 的话撤销就得反向解析人读文本 —— 那是把展示格式当成数据格式，
+  /// 「¥3,800.00」换个写法就退不回去，而且不会报错。
+  fromValue String
+  toValue   String
+  /// 只有换绑型号那两行带型号 id（用来核对"当时那两个型号后来有没有被删"）
+  fromProductId String?
+  toProductId   String?
+
+  /// 改这台机器时它是什么状态：**在库才会补那对流水腿**（不在库的净贡献本来就是 0，
+  /// 硬补会把账弄错）。见 `src/server/services/stock/respec.ts`
+  serialStatus String
+  warehouseId  String?
+
+  operatorId   String?
+  operatorName String
+  /// 为什么改（选填）：这是履历里唯一能留下动机的地方，界面会把这一格提示得很明确
+  reason String?
+
+  @@index([sn, at])
+  @@index([batch])
 }
 
 // ---------------------------------------------------------------- 盘点

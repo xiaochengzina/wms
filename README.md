@@ -596,7 +596,7 @@ D:\WMS
 │       ├── services\stock.ts ★ 库存引擎（出入库、冲销、对账）
 │       ├── services\         backup / maintenance / autostart / https / stats
 │       ├── lib\              http（错误与分页）/ auth（会话与权限）/ audit / sku / sheet
-│       └── routes\           各模块接口（92 个端点，清单见 docs\接口清单.md）
+│       └── routes\           各模块接口（94 个端点，清单见 docs\接口清单.md）
 ├── web\src\
 │   ├── pages\                Screen / Inbound / Outbound / Query / Loans /
 │   │                         Locations / Stocktake / History / ModelStats /
@@ -613,7 +613,7 @@ D:\WMS
 │                             label-* / docs-drift-check）、打包 package.mjs、运维、数据迁移
 ├── docs\
 │   ├── 架构.md               系统怎么组织的、为什么这样组织
-│   ├── 接口清单.md            全部 92 个接口：参数、请求体、返回字段、错误码
+│   ├── 接口清单.md            全部 94 个接口：参数、请求体、返回字段、错误码
 │   ├── 扩展开发指南.md        以后加功能怎么改
 │   ├── 审查标准.md            ★ 审查怎么做：七个维度、P0-P3 分级、证据要求、量化红线
 │   ├── 审查发现.md            历次审查的结论（按日期追加，带证据与严重度）
@@ -738,7 +738,7 @@ prisma CLI 等约 200MB —— 要么已经打进 `dist`，要么只在开发期
 
 ```bash
 npm run check
-# = 类型检查 + 单元测试63项 + Excel解析41项 + 完整性模糊测试（8 条不变量）
+# = 类型检查 + 单元测试64项 + Excel解析41项 + 完整性模糊测试（8 条不变量）
 #   + 接口回归425项 + DTO契约17个interface + queryKey约定6项
 #   + 并发自检 + 崩溃自愈 + 演示数据自检 + 工程约定15条 + ESLint + 文档漂移自检
 #   耗时只在 docs/工程门禁.md §一 记一份（这里以前抄过"84 秒 / 比上一版涨 29 秒"，

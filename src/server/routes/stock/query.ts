@@ -8,6 +8,7 @@ import { prisma } from '../../db.ts';
 import { dateRange, listQuery, notFound, paged, pageParams, parse } from '../../lib/http.ts';
 import { z } from 'zod';
 import { LIMITS, OUTBOUND_TYPES } from '../../../shared/constants.ts';
+import { SERIAL_EDIT_LABELS, type SerialEditFieldKey } from '../../../shared/serial-edit.ts';
 import { handlerFromRemark, orderHandler } from '../../../shared/remark.ts';
 
 /**
@@ -169,7 +170,7 @@ export async function serialDetailHandler(req: FastifyRequest) {
   // 所以按 id 批量查一次再映射。查不到 = 那个库位后来被删了，
   // 这和"当时没归位"是两回事，必须分开显示，不然历史会被读成"机器乱放"。
   const locIds = [...new Set(serial.ledgers.map((l) => l.locationId).filter(Boolean))] as string[];
-  const [moves, outOrder, locRows] = await Promise.all([
+  const [moves, outOrder, locRows, editRows] = await Promise.all([
     prisma.locationMove.findMany({
       where: { sn },
       orderBy: { at: 'asc' },
@@ -184,6 +185,17 @@ export async function serialDetailHandler(req: FastifyRequest) {
     locIds.length
       ? prisma.location.findMany({ where: { id: { in: locIds } }, select: { id: true, code: true, name: true } })
       : Promise.resolve([]),
+    // 档案变更史（改配置 / 成本 / 备注）。它**不在流水里**：一次换绑确实有两腿流水，
+    // 但"从 32G 改成 16G"这句话只有 SerialEdit 说得出（改前的值在流水里根本不存在）。
+    // 也不在审计日志里——审计有保留期，业务历史不能寄存（见 SerialEdit 的表注释）。
+    prisma.serialEdit.findMany({
+      where: { sn },
+      orderBy: { at: 'asc' },
+      select: {
+        batch: true, at: true, field: true, fromText: true, toText: true,
+        serialStatus: true, operatorName: true, reason: true,
+      },
+    }),
   ]);
   const locById = new Map(locRows.map((l) => [l.id, l]));
 
@@ -249,6 +261,29 @@ export async function serialDetailHandler(req: FastifyRequest) {
       remark: l.remark,
     })),
     moves,
+    /**
+     * 按批次折叠的档案变更（一次提交同时改内存和硬盘，履历上算一条记录）。
+     * 每批带上"当时这台机器是什么状态"，因为它决定那一批有没有配一对流水腿 ——
+     * 没有这个信息，看到"型号变了"却查不到台数为什么跟着变，就只能去翻流水猜。
+     */
+    edits: [...new Set(editRows.map((e) => e.batch))].flatMap((batch) => {
+      const items = editRows.filter((e) => e.batch === batch);
+      const head = items[0];
+      if (!head) return [];
+      return [{
+        batch,
+        at: head.at,
+        operator: head.operatorName,
+        reason: head.reason,
+        serialStatus: head.serialStatus,
+        items: items.map((e) => ({
+          field: e.field,
+          label: SERIAL_EDIT_LABELS[e.field as SerialEditFieldKey] ?? e.field,
+          from: e.fromText,
+          to: e.toText,
+        })),
+      }];
+    }),
   };
 }
 
