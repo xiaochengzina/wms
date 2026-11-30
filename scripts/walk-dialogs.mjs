@@ -130,7 +130,7 @@ export const POPUP_COVER = [
     what: ['作废草稿入库单的确认框'],
     // 界面上没有"只建单不确认"的入口，所以临时实例里默认没有草稿行；
     // ui-check 的 inbound-drafts 先用接口建一张再点这一列的「作废」，取消后断言单据仍是 DRAFT
-    by: ['UI:inbound-drafts'],
+    by: ['UI:inbound-drafts', 'FLOW:草稿那一行'],
   },
 
   // ---------------------------------------------------------------- 出库
@@ -240,7 +240,7 @@ export const POPUP_COVER = [
     src: 'web/src/pages/loans/LoanModals.tsx',
     n: 2,
     what: ['归还机器的弹窗', '续借的弹窗'],
-    by: ['DIALOGS:/loans:归还', 'DIALOGS:/loans:续借', 'UI:loans-flow'],
+    by: ['DIALOGS:/loans:归还', 'DIALOGS:/loans:续借', 'UI:loans-flow', 'FLOW:归还一台'],
   },
   {
     src: 'web/src/pages/screen/ScreenModals.tsx',

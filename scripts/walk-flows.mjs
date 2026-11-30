@@ -1106,6 +1106,243 @@ export const FLOWS = [
       return `${row.sn}：${homeLoc.code} → ${target.code} → 移回（原格 ${fromQty} → ${fAfter} → 回位）`;
     },
   },
+  {
+    page: '/inbound',
+    role: 'WAREHOUSE',
+    label: '入库页草稿那一行的「作废」真点到底：建一张草稿再作废，单据要变已作废并从草稿卡消失',
+    async run(t) {
+      // `ui-check` 的 `inbound-drafts` 只做到"点开确认框 → 看清文案 → 点**取消** → 仍是 DRAFT"，
+      // 真点到底那一半没人走过；台账里这颗 `作废` 也一直算"没人碰过"。
+      // 草稿用接口建：演示库里那 2 张草稿是给人看状态用的，不能拿去消耗掉。
+      const sc = await t.api('/stock/screen');
+      const wh = (sc?.warehouses ?? [])[0];
+      const loc = (sc?.locations ?? []).find((l) => l.warehouseId === wh?.id);
+      const prod = (await t.api('/products?pageSize=1'))?.items?.[0];
+      if (!wh || !loc || !prod) throw new Error('演示数据不够（仓库 / 库位 / 型号），建不出草稿');
+      const stamp = Date.now().toString(36).toUpperCase().slice(-5);
+      const made = await t.apiPost('/inbound', {
+        type: 'PURCHASE',
+        warehouseId: wh.id,
+        locationId: loc.id,
+        lines: [{ productId: prod.id, qty: 1, unitCostCents: 100000, snList: [`WALKD${stamp}A`] }],
+      });
+      if (made?.status !== 'DRAFT') throw new Error(`建草稿失败：${JSON.stringify(made).slice(0, 120)}`);
+
+      await t.goto('/inbound');
+      // 那一列是 `Typography.Link`（没有 href 的 `<a>`），按 `链接` 找才点得到
+      await t.tapInRow('/inbound', made.orderNo, '作废', '链接');
+      const ask = await t.confirm();
+      await ask.waitFor({ timeout: 20_000 });
+      const text = (await ask.innerText()).replace(/\s+/g, ' ');
+      if (!text.includes(made.orderNo)) t.fail(`作废确认框没点出是哪张单：${text.slice(0, 100)}`);
+      if (!text.includes('作废后不能恢复')) t.fail(`确认框没讲清后果（这是一刀不可撤销的操作）：${text.slice(0, 100)}`);
+      await ask.getByRole('button', { name: /确\s*认\s*作\s*废/ }).click({ timeout: 15_000 });
+      await t.page.waitForTimeout(2000);
+      const after = await t.api(`/inbound/${made.id}`);
+      if (after?.status !== 'CANCELLED') t.fail(`界面作废之后接口状态是 ${after?.status}（应为已作废）`);
+      // 已作废的单不能还留在"待确认入库单"那张卡里 —— 留着用户会以为还能确认入库
+      let gone = false;
+      for (let i = 0; i < 12 && !gone; i += 1) {
+        gone = !(await t.page.locator('body').innerText()).includes(made.orderNo);
+        if (!gone) await t.page.waitForTimeout(500);
+      }
+      if (!gone) t.fail(`作废之后界面上还看得到 ${made.orderNo}（草稿卡没跟着失效重取）`);
+      const stillDraft = ((await t.api('/inbound?status=DRAFT&pageSize=50'))?.items ?? [])
+        .some((o) => o.id === made.id);
+      if (stillDraft) t.fail(`接口按"草稿"筛还能查到 ${made.orderNo}（状态没落到库）`);
+      return `${made.orderNo} 建草稿 → 界面作废 → ${after?.status}（草稿卡不再显示它）`;
+    },
+  },
+  {
+    page: '/loans',
+    role: 'WAREHOUSE',
+    label: '待还清单的导出真下载：Excel 走主按钮、CSV 走下拉那一项，文件名/字节数/内容与接口口径都要对得上',
+    async run(t) {
+      // 这颗以前只被断言过"按钮在不在、菜单文案一不一致"（`ui-check` 的 models / loans 两段），
+      // **文件到底下没下来、导的是不是这批数据，没人验过**。
+      const list = await t.api('/loans?pageSize=5');
+      const rows = list?.items ?? [];
+      if (!rows.length) throw new Error('待还清单是空的，导出这条没法验内容');
+      const total = list?.total ?? 0;
+      await t.goto('/loans');
+      const norm = (v) => String(v ?? '').replace(/\s+/g, '');
+      const take = async (open) => {
+        const dp = t.page.waitForEvent('download', { timeout: 30_000 });
+        await open();
+        const dl = await dp;
+        const p = await dl.path();
+        return { name: dl.suggestedFilename(), bytes: p ? fs.statSync(p).size : -1, p };
+      };
+
+      const xls = await take(() => t.tap('/loans', '导出 Excel'));
+      if (!/^待还清单_.*\.xlsx$/.test(xls.name)) t.fail(`Excel 导出的文件名是「${xls.name}」（应是 待还清单_<时间>.xlsx）`);
+      if (xls.bytes <= 0) t.fail(`导出的 xlsx 是 ${xls.bytes} 字节（空文件？）`);
+      // xlsx 是个 zip：头两字节必须是 PK。这一问能把"接口回了个 JSON 错误体、浏览器照样下载"抓出来
+      const head = Buffer.alloc(2);
+      const fd = fs.openSync(xls.p, 'r');
+      fs.readSync(fd, head, 0, 2, 0);
+      fs.closeSync(fd);
+      if (head.toString('latin1') !== 'PK') {
+        t.fail(`「${xls.name}」不是合法的 xlsx（头两字节 ${JSON.stringify(head.toString('latin1'))}，应为 PK）`);
+      }
+      await t.page.waitForTimeout(900);
+      const toast1 = norm(await t.toastText());
+      if (!toast1.includes(`已导出${total}条`)) {
+        t.fail(`导出 Excel 的提示条数与接口 total 不一致：提示「${toast1.slice(0, 40)}」，接口说 ${total} 条`);
+      }
+
+      // CSV 走旁边那个小箭头（`aria-label="选择导出格式"`）—— 用 `openMenu` 才把触发体和菜单项都记进台账
+      const csv = await take(() => t.openMenu('/loans', '选择导出格式', '导出 CSV'));
+      if (!/\.csv$/.test(csv.name)) t.fail(`CSV 导出的文件名是「${csv.name}」（扩展名没对上）`);
+      if (csv.bytes <= 0) t.fail(`导出的 csv 是 ${csv.bytes} 字节（空文件？）`);
+      // CSV 带 UTF-8 BOM（Excel 友好），但它只影响首行首列的字节，不影响这里的两问：
+      // 内容里有没有那台机器、行数对不对得上
+      const body = fs.readFileSync(csv.p, 'utf8');
+      if (!body.includes(rows[0].sn)) t.fail(`导出的 CSV 里没有列表第一行那台 ${rows[0].sn}（导的不是这批数据？）`);
+      const lines = body.split('\n').filter((x) => x.trim() !== '');
+      if (lines.length - 1 !== total) {
+        t.fail(`CSV 有 ${lines.length - 1} 行数据（不含表头），接口 /loans 的 total 是 ${total} —— 导出与列表口径不一致`);
+      }
+      return `xlsx ${xls.bytes} 字节 / csv ${csv.bytes} 字节 ${lines.length - 1} 行（= 接口 total ${total}）`;
+    },
+  },
+  {
+    page: '/loans',
+    role: 'WAREHOUSE',
+    label: '仓管在待还清单归还一台：自动落一张已确认入库单、机器进我选的库位，再撤销这张归还单',
+    async run(t) {
+      // 「归还」不是改一个字段：它**自动生成并确认一张入库单**（`POST /loans/:id/return`）。
+      // `ui-check` 那一支以 admin 身份做，这里换成仓管做一遍，收尾再**撤销归还** ——
+      // 撤销归还这条链此前只在接口层测过，界面上没人走回来。
+      const list = await t.api('/loans?pageSize=5');
+      const loan = (list?.items ?? [])[0];
+      if (!loan) throw new Error('待还清单里没有借出的机器，归还这条没法测');
+      const verb = loan.kind === 'REPAIR' ? '返库' : '归还';
+      const sc = await t.api('/stock/screen');
+      const target = (sc?.locations ?? []).find((l) => l.capacity == null || (l.qty ?? 0) < l.capacity);
+      if (!target) throw new Error('没有还有余位的库位（全仓都满？），归还没法落点');
+      const beforeQty = target.qty ?? 0;
+
+      await t.goto('/loans');
+      await t.tapInRow('/loans', loan.sn, verb);
+      // 下拉的**台账身份**是 Form.Item 标签（`${verb}到的库位`），不是占位符 `选一个归还库位` ——
+      // 占位符在选中之后会消失（见 `walk.mjs` 里那条键漂移的教训），所以按标签找
+      await t.selectOption('/loans', `${verb}到的库位`, target.code);
+      await t.tapModal('/loans', `确认${verb}`);
+      await t.page.waitForTimeout(2600);
+
+      const back = (await t.api(`/stock/serials?sn=${loan.sn}`))?.items?.[0];
+      if (back?.status !== 'IN_STOCK') t.fail(`界面归还之后 ${loan.sn} 的状态是 ${back?.status}（应为在库）`);
+      if (back?.location?.code !== target.code) {
+        t.fail(`归还没落在我选的 ${target.code}，接口给的是 ${back?.location?.code ?? '未归位'}`);
+      }
+      const order = (await t.api('/inbound?pageSize=1'))?.items?.[0];
+      if (!order) throw new Error('归还之后 /inbound 列表是空的（入库单没自动建出来？）');
+      if (order.status !== 'CONFIRMED') t.fail(`归还自动建的入库单是 ${order.status}，应当直接 CONFIRMED（只有已确认才动库存）`);
+      if (order.totalQty !== 1) t.fail(`归还一台，入库单合计却是 ${order.totalQty} 台`);
+      const v = await t.api('/stock/verify');
+      if (!v?.ok) t.fail(`归还之后账实对不上：${JSON.stringify(v?.issues ?? []).slice(0, 170)}`);
+
+      // 界面那半句承诺是"从待还清单里消失"。**这里刻意不 goto / 不 reload**：
+      // 重进页面会让 react-query 全部重新取一遍，于是"写完没失效重取"这个 bug 被自检自己抹掉了
+      // （第一版就是加了 goto，于是拿掉 `refreshStockViews` 的变异照样绿）。
+      // 轮询而不是等固定时长：等的是失效重取，机器忙时它会慢。
+      let vanished = false;
+      for (let i = 0; i < 14 && !vanished; i += 1) {
+        vanished = !(await t.page.locator('body').innerText()).includes(loan.sn);
+        if (!vanished) await t.page.waitForTimeout(600);
+      }
+      if (!vanished) {
+        t.fail(`接口说这台机器已经入库，可它还挂在待还清单第一页上（写完之后没失效重取，用户会再点一次归还）`);
+      }
+
+      const cancelled = await t.apiPost(`/inbound/${order.id}/cancel`, {});
+      if (!(cancelled?.status === 'CANCELLED' || cancelled?.ok)) {
+        t.fail(`撤销归还入库单失败：${JSON.stringify(cancelled).slice(0, 90)}`);
+      }
+      await t.page.waitForTimeout(1800);
+      const undone = (await t.api(`/stock/serials?sn=${loan.sn}`))?.items?.[0];
+      if (undone?.status !== 'LOANED') {
+        t.fail(`撤销归还之后 ${loan.sn} 是 ${undone?.status}（应回到借出）—— 撤销没把它放回待还清单`);
+      }
+      // 撤销之后它必须**重新出现**在待还清单上（这才是"走回来"的证据，只看接口状态不够：
+      // 清单那一页有自己的筛选口径，撤销了却不在列表里，用户就是"找不到那台机器"）
+      // 撤销是**从接口侧**做的，页面那份列表当然是旧的 —— 于是这里必须先点一次「刷新」
+      // （用户的动作）再看列表，而不是直接断言"它回来了"（那会把工具自己的重取当成产品的行为）
+      await t.tap('/loans', '刷新');
+      let reappeared = false;
+      let rowText = '';
+      for (let i = 0; i < 14 && !reappeared; i += 1) {
+        rowText = await t.page.locator('tbody tr').filter({ hasText: loan.sn }).first().innerText().catch(() => '');
+        reappeared = rowText.includes(loan.sn);
+        if (!reappeared) await t.page.waitForTimeout(600);
+      }
+      if (!reappeared) t.fail(`撤销归还之后待还清单里找不到 ${loan.sn}（接口状态回借出了，列表却没回来 —— 用户就是"找不到那台机器"）`);
+      else if (!/还\s*剩|逾\s*期|今\s*天\s*到\s*期/.test(rowText)) {
+        // 那一行的「到期情况」那一格必须又变成一个正常的借出状态（而不是空标签 / 已归还之类）
+        t.fail(`撤销后那一行的到期情况不对：${rowText.replace(/\s+/g, ' ').slice(0, 90)}`);
+      }
+      const afterQty = ((await t.api('/stock/screen'))?.locations ?? []).find((l) => l.id === target.id)?.qty ?? -1;
+      if (afterQty !== beforeQty) t.fail(`一还一撤之后 ${target.code} 是 ${afterQty} 台，开局 ${beforeQty}（没对冲干净）`);
+      const v2 = await t.api('/stock/verify');
+      if (!v2?.ok) t.fail(`撤销归还之后账实对不上：${JSON.stringify(v2?.issues ?? []).slice(0, 170)}`);
+      return `${loan.sn} 借出 → 入回 ${target.code}（单 ${order.orderNo}）→ 撤销 → 回借出；台数 ${beforeQty} → ${beforeQty + 1} → ${afterQty}`;
+    },
+  },
+  {
+    page: '/models',
+    role: 'WAREHOUSE',
+    label: '在库机型页的筛选是即时生效的（没有「查询」按钮）：切仓库必须换接口参数或换列表内容',
+    async run(t) {
+      // 「每一页筛选区」那条只处理**有「查询」按钮**的页。这一页选完就生效、没有提交那一步；
+      // 把它混进通用判据会误伤入库页 —— 那里的下拉是**入库表单的字段**，不是筛选条件。
+      // 所以单独一条，判据仍是同一件事：条件要落到请求或列表上。
+      const urls = [];
+      let mode = 'idle';
+      let hit = null;
+      const onReq = (r) => {
+        if (mode === 'watch' && r.method() === 'GET' && r.url().includes('/api/')) urls.push(r.url());
+      };
+      t.page.on('request', onReq);
+      try {
+        await t.goto('/models');
+        const items = await t.observe('/models');
+        const sel = items.find((i) => i.kind === '下拉' && !i.inPagination && i.label !== '(无名)');
+        if (!sel) throw new Error('在库机型页没找到筛选下拉（页面改版了？这条判据要跟着改）');
+        const rowsOf = async () => (await t.page.locator('tbody').first().innerText().catch(() => '')).replace(/\s+/g, '');
+        const base = await rowsOf();
+        const opts = await t.selectOptions('/models', sel.label);
+        const tried = [];
+        for (let i = 0; i < Math.min(3, opts.length) && !hit; i += 1) {
+          urls.length = 0;
+          mode = 'watch';
+          const want = await t.pickOptionNth('/models', sel.label, i).catch((e) => {
+            tried.push(`选「${opts[i]}」失败：${String(e.message).split('\n')[0].slice(0, 70)}`);
+            return null;
+          });
+          if (want === null) {
+            mode = 'idle';
+            continue;
+          }
+          await t.page.waitForTimeout(1600);
+          mode = 'idle';
+          const req = urls[urls.length - 1];
+          if (req || (await rowsOf()) !== base) hit = { want, req };
+          else tried.push(`选「${want}」之后既没发请求、表格内容也没变`);
+        }
+        if (!hit) {
+          t.fail(`在库机型的筛选下拉「${sel.label}」试了 ${tried.length} 次都没生效：${tried.join('；')}`
+            + '（这一页是即时生效的筛选，没有「查询」那一步兜着）');
+          return '筛选没生效（见上）';
+        }
+        // 切完回到默认那一项，别把演示库的筛选状态留在非默认上
+        await t.pickOptionNth('/models', sel.label, 0).catch(() => undefined);
+        return `筛到「${hit.want}」立即生效（${hit.req ? `打到 ${new URL(hit.req).pathname}` : '列表内容变了'}）`;
+      } finally {
+        t.page.off('request', onReq);
+      }
+    },
+  },
 
 ];
 async function pickInStock(t) {
