@@ -648,7 +648,7 @@ D:\WMS
 
 ## 九、版本与发版
 
-**当前版本：v0.1.7**（2026-12-01，v0.1.6 已出包打 tag，这一版修的是 Linux 更新链路那一遍查出的三条）。版本号只在 `package.json` 的 `version` 里写一次，服务端启动时读它，前端通过 `/api/health` 拿，所以这几处永远一致：
+**当前版本：v0.1.8**（2026-12-01，v0.1.7 已出包打 tag；这一版把发布包收成"只带运行时需要的那一份"，并修掉已发布的那两个坏掉的维护壳。**第一个只出两个文件的版本就是它**）。版本号只在 `package.json` 的 `version` 里写一次，服务端启动时读它，前端通过 `/api/health` 拿，所以这几处永远一致：
 
 - 页面左下角（侧边栏底部）
 - 登录页底部
@@ -718,8 +718,8 @@ PRUNE 清单是手工维护的，删错了不会有任何报错，症状是"部�
 299KB 的完整缺陷清单 —— 而拿到包的人不需要这些。`scripts/` 也不再整目录进包，
 改由 `trimToRuntime()` 从**包内实际引用**算闭包（`src/server/services/relaunch.ts` 在运行时
 spawn `scripts/restart-after.mjs`，这种引用手写清单必漏），读法与出包核对共用
-`scripts/lib/package-refs.mjs` 一份。实测效果：Linux 整包 14,894 → 14,709 个文件、
-59.0 → 57.2 MB；`Setup.exe` 源 14,898 → 14,712 个文件、84.5 → 82.7 MB。
+`scripts/lib/package-refs.mjs` 一份。实测效果（v0.1.8 出包）：Linux 整包 14,894 → 14,712 个文件、59.0 → 57.2 MB；
+Windows 的 staging 14,898 → 14,716、`Setup.exe` 84.5 → 82.7 MB。
 
 **两个包共同的做法**：`node_modules` 里删掉纯前端和开发用的包（antd、react、typescript、vite、
 prisma CLI 等约 200MB —— 要么已经打进 `dist`，要么只在开发期用）；内置一份建好表、建好管理员账号的
@@ -747,7 +747,7 @@ prisma CLI 等约 200MB —— 要么已经打进 `dist`，要么只在开发期
    Windows 安装程序 `wms-<版本>-setup.exe`；Windows 不再有绿色解压 zip）
 4. `npm run test:installer`（真装一次、真覆盖一次、真卸载一次；这一步是发版动作的一部分，
    不是可选的 —— 它验的是"覆盖安装会不会吃掉现场数据"，猜不得）
-5. 提交并打标签：`git tag v0.1.7 && git push --tags`
+5. 提交并打标签：`git tag v0.1.8 && git push --tags`
 6. 把两个文件一起传到 Gitee 的「发行版」，或直接拷给要部署的机器
    （新机器给 `Setup.exe`；已经跑着的机器覆盖安装同一个动作即可；Linux 解 tar 覆盖）
 

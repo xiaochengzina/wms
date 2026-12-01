@@ -72,8 +72,9 @@ if (!pending.length) {
   // 迁移都跑过了，结构却还和代码不一样 —— 这是"改了 schema 忘了生成迁移"的形状，
   // 而它正是 AGENTS 第一节要拦的那件事。这里绝不"顺手补几列"把它盖过去。
   console.error('\n✗ 迁移记录里已经没有待跑的条目，但库结构与代码仍然不一致。');
-  console.error('  这说明有人改了 prisma/schema.prisma 却没生成迁移。请在开发机上：');
-  console.error('  npm run prisma -- migrate dev --name 描述这次改了什么，然后重新发布。');
+  console.error('  这说明有人改了 prisma/schema.prisma 却没生成迁移 —— 这不是现场能修的：');
+  console.error('  回**源码仓库那台机器**补一条迁移（prisma migrate dev --name 描述这次改了什么）再重新出包。');
+  console.error('  发布包里没有 Prisma CLI，现场手写 ALTER 只会把这件事盖过去，下次发版再炸一遍。');
   await prisma.$disconnect();
   process.exit(1);
 }

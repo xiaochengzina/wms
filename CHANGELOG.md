@@ -6,14 +6,14 @@
 
 ---
 
-## 未发布 —— 发布包只带运行时的东西；顺手挖出一个已经发出去的坏壳（2026-12-01，接在"两个文件"之后）
+## v0.1.8 —— 发布包只带运行时的东西；顺手挖出一个已经发出去的坏壳（2026-12-01，接在 v0.1.7 之后）
 
 他起的头："我发现打包里面有不相干的文件夹，和文档"，追一句"这个包是给客户用的，他也不懂技术，
 留下这些没有意义还占空间"。
 
 **先把话说回来：省下来的不是空间。** 收掉的那些合计约 180 个文件 / 3.9MB，占整包 1.8%：
-Linux 整包 14,894 → 14,713 个文件、压缩包 59.0 → 57.2 MB、解压后 202.8 → 199.0 MB；
-Windows 的 staging 14,898 → 14,717、`Setup.exe` 84.5 → 82.7 MB。
+Linux 整包 14,894 → 14,712 个文件、压缩包 59.0 → 57.2 MB、解压后 202.8 → 199.0 MB；
+Windows 的 staging 14,898 → 14,716、`Setup.exe` 84.5 → 82.7 MB。
 真正的理由是查的时候实测到的三件事：包里那份 `CHANGELOG.md` 有 **4 处已销毁云机的公网 IP**
 （`146.56.193.95` 一处、`42.192.46.200` 三处），`AGENTS.md` 第六节把默认口令和没做的加固列成表，
 `docs/审查发现.md` 是一份 299KB 的完整缺陷清单。**会去翻这些的人，恰恰不是那个不懂技术的客户。**
@@ -23,7 +23,7 @@ Windows 的 staging 14,898 → 14,717、`Setup.exe` 84.5 → 82.7 MB。
 `dist/web` 不带 `web/`"）、`README.md` / `AGENTS.md` / `DESIGN.md` / `CHANGELOG.md`（476KB）、
 `package-lock.json` + `tsconfig.json` + `vite.config.ts`（234KB）、`prisma/seed.ts` 与 `clear.ts`
 （造数是打包机上建 `wms-template.db` 时做的事），以及 `scripts/` 里没被运行时引用到的那几十个门禁脚本
-（64 个 → Windows 留 15 个、Linux 留 11 个）。
+（64 个 → Windows 留 14 个、Linux 留 10 个，名单见下面的发版实测）。
 
 **`scripts/` 这一刀不写死清单**，改成从包内实际引用算传递闭包（`trimToRuntime()`）。
 理由是被点名的那种引用根本不在这份清单能看见的地方：`src/server/services/relaunch.ts:88`
@@ -75,18 +75,42 @@ y / n / 无 stdin 三种输入都如实反馈。
 **这条是我自己第一版写漏的**：漏了之后 Windows 包少了 `baseline-migrations.ts`，
 而那句指路恰好出现在"结构落后、必须动手"的那一刻。
 
-### 实测
+### 三条新断言各自的变异验证（不红就说明判据是摆设）
 
-| 验的是什么 | 结果 |
-|---|---|
-| 两个平台重新出包 | `PKG_EXIT=0`；`package-check` 两档各自全绿（"7 个运行时依赖全部解析成功"） |
-| 收口后的包能不能真跑 | 解 tar → `boot.mjs` 从模板建库 → `launch-hidden` 起服务 → `/api/health` `ok:true` `webStale:false` |
-| 写路径 | 建库位 → `POST /inbound/quick` 落 SN `PACKSN0001` → `/api/stock/serials` 看得见 → `/api/stock/verify` `ok:true checked:1` |
-| `更新数据库结构.bat` 答 y | 停的是 `.env` 里的 8099（不是写死 80）、打"结构与代码一致，无需更新"、**退 0** |
-| 同一个壳 无 stdin / 答 n | 都打"已取消。"**退 0**，服务一步没动 |
-| `重置数据.bat` 答 y | 停服 → `data\wms.db.bak`（491,520 字节，就是刚有 1 台机器的那份）→ 套模板 → 重启后序列号 `total:0` |
-| 两个 .sh 走同一条 node 实现 | Git Bash 下 `sh 更新数据库结构.sh` 答 n 退 0、`sh 重置数据.sh` 答 y 走完停服 + 套模板 |
-| 三条新断言 | 各用目标 bug 变异一次：塞 `docs/` → 红；删 `scripts/baseline-migrations.ts` → 红且同时报出两处指路者；.bat 塞中文 → 红 |
+| 断言 | 塞进去的目标 bug | 结果 |
+|---|---|---|
+| 客户包里不许有开发文档 | 在 staging 里 `mkdir docs` | ✗「这个包是给客户的，不该带 docs」 |
+| 包内点名的脚本必须真在包里 | 删掉 `scripts/baseline-migrations.ts` | ✗ 同时报出两处指路者：`src/server/services/schema-check.ts` 与 `scripts/sync-schema.mjs` |
+| 包里的 .bat 必须纯 ASCII | 往 `更新数据库结构.bat` 塞一句中文 | ✗「第 39 个字节是非 ASCII —— cmd.exe 读它会错位，文案请放 .mjs 里」 |
+
+（`更新数据库结构.bat` / `重置数据.bat` / 两个 `.sh` 在**收口后那份包**上的真跑结果 ——
+y / n / 无 stdin 三种输入、停的是哪个端口、重置之后库里还有没有机器 —— 记在下面的发版实测里，
+不在这里抄第二遍。）
+
+### 发版实测（2026-12-01，全部取日志里的原文数字）
+
+| 步骤 | 结果 | 关键数字 |
+|---|---|---|
+| `npm run verify` | `VERIFY_EXIT=0`，全程 0 个 ✗ | 界面九步合计 **970 秒**（`ui 227 / mobile 52 / label 10 / label-pages 12 / label-shot 11 / camera 17 / qr 12 / walk 505 全档 / roam 124`）；解析 41 项、接口回归 **432 项**、入参契约 42 端点 / 286 字段 / 欠账 0、queryKey 6 项、约定 24 条、并发 **p95 48ms**（最大 51ms）、单元 44 项、演示数据 / 版本变化 / 结构同步 / 崩溃自愈全过 |
+| `npm run release` | `RELEASE_EXIT=0` | `wms-0.1.8-linux.tar.gz` **14,712 个条目** / 57.2 MB（解压后 199.0 MB）；`wms-0.1.8-setup.exe` **82.7 MB**（镜像与 ISCC 逐文件数 14,716 / 14,716）；staging **14,716** 个文件 = 0.1.7 那份 14,898 **少 182 个** |
+| `npm run test:installer` | `INSTALLER_EXIT=0` | **17 条断言全过**：首装 **33 秒**；覆盖安装后哨兵在位、库 **491,537 / 491,537 字节**一字未动；"装出来的文件数 == 暂存目录"认到 **应 14,717 / 实 14,717**；**静默卸载那一支这次真跑成了**（0.1.7 下午那轮是 UAC 没人点被自动取消）—— 卸载后 `data\sentinel.txt` 与数据库都保留 |
+| 真跑 0.1.8 那份 staging | 见下 | `boot.mjs` 从模板建库 → `/api/health` 报 `version:0.1.8` `webStale:false` → 登录 → 建库位 → `POST /inbound/quick` 落 SN `REL8SN0001` → 对账 `ok:true checked:1`；`更新数据库结构.bat` 答 `n` 打"已取消"退 0；`重置数据.bat` 答 `y` 停的是 `.env` 里的 **8098**、留 `data\wms.db.bak`、重启后序列号 `total:0`；测完把 staging 复原成出包时那份 14,716 个文件 |
+
+产物（`release/`）：
+
+```
+wms-0.1.8-linux.tar.gz sha256 e00478ad6d28cabcfb076c04047cc8b4a12050ebca46ec78ab5801855c451950
+wms-0.1.8-setup.exe    sha256 818c4921142990c5e7542459b1e60cc94a0424171d21367d95206d7bcc44847e
+```
+
+**收口后包内 `scripts/` 到底留了哪几个**（出包日志原文，Windows 14 个 / Linux 10 个）：
+`db-maint.mjs`、`stop-server.mjs`、`sync-schema.mjs`、`launch-hidden.mjs`、`restart-after.mjs`、
+`baseline-migrations.ts`、`backup.mjs`、`backfill-product-spec.mjs`、`lib/paths.mjs`、`lib/wait-down.mjs`，
+Windows 再加 `autostart-cli.mjs` 与 `install/uninstall-autostart.ps1`、`open-firewall.ps1`。
+第一版还多带一个 **`prisma-cli.mjs`**：`sync-schema.mjs` 与 `baseline-migrations.ts` 里各有一句
+"回开发机跑 `npm run prisma …`"被我那套 `npm run` 翻译当成了现场动作。
+**那是给发版侧看的，不是客户能做的**（发布包里根本没有 Prisma CLI），所以两处文案改成
+"回**源码仓库那台机器**补一条迁移（`prisma migrate dev --name …`）"，它就不进闭包了。
 
 ### 已知边界（别再当成"验过了"）
 
@@ -95,8 +119,8 @@ y / n / 无 stdin 三种输入都如实反馈。
 2. **Linux 上没跑过新的 .sh**：机器已销毁。壳只有三行且逻辑与 Windows 同一份 node 实现，
    但"Linux 的 `mv`/文件锁 + systemd 下停服"这一族现在是**接在旧 .sh 的实测结果上**，
    新实现要在下次开机器时重算归属。
-3. `Setup.exe` 这次没重装（`test:installer` 要弹 UAC）—— 出包链路的镜像与逐文件数比对在
-   上一轮已认到新目录，本轮只多了"包内文件少了 181 个"这一处变化。
+3. ~~`Setup.exe` 这次没重装~~ —— **重装了**：`INSTALLER_EXIT=0`，17 条断言全过，含上一轮没跑成的
+   静默卸载那一支（卸载后 `data\sentinel.txt` 与数据库都保留）。数字见上面的发版实测。
 4. 我把这台开发机上的**正式实例停过一次**：验证 `stop-server.mjs` 时它按默认端口 80 探活，
    打到的是带万台库的那个实例，于是被优雅停掉。已用 `launch-hidden` 拉回，
    `/api/health` 正常、万台库 `/api/stock/verify` `ok:true checked:400` 无新问题。
@@ -104,7 +128,7 @@ y / n / 无 stdin 三种输入都如实反馈。
 
 ---
 
-## 未发布 —— 发版产物从三个文件收到两个：Windows 不再出绿色解压 zip（2026-12-01，接在 v0.1.7 之后）
+## v0.1.8 的前半 —— 发版产物从三个文件收到两个：Windows 不再出绿色解压 zip（2026-12-01）
 
 他定的："以后只用出两个包，一个 linux 包，一个 windows 安装程序"。追问一句之后选了**彻底删掉**，
 不留 `--with-zip` 开关 —— 理由和上午删薄升级包是同一条：多一条路只是让"这次发哪些文件"每次重新想一遍，

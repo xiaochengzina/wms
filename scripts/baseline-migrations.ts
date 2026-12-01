@@ -161,8 +161,9 @@ CREATE TABLE IF NOT EXISTS "_prisma_migrations" (
   }
 
   const skipped = states.length - baseline.length;
-  console.log(`\n基线化完成（新标记 ${inserted} 条，留给 db:migrate 的 ${skipped} 条）。`);
-  console.log('下一步核对：npm run db:migrate 应只执行上面标为"待执行"的那几条，然后 npm run prisma -- migrate status 报已是最新。');
+  console.log(`\n基线化完成（新标记 ${inserted} 条，留给补结构的 ${skipped} 条）。`);
+  console.log('下一步：重新跑一次「更新数据库结构」（.bat / .sh）—— 它应只执行上面没被标记的那几条；');
+  console.log('在源码仓库那台机器上则是 npm run db:migrate，之后 prisma migrate status 应报已是最新。');
 }
 
 try {
