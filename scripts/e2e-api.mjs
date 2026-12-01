@@ -1914,6 +1914,36 @@ async function main() {
     check('关闭后启动项真的没了', !fs.existsSync(keyFile), 'runkey.txt 还在');
   } else if (autoStatus.data?.supported) {
     console.log('  （外部实例：跳过写启动项那几条 —— 真实 HKLM 要管理员授权，不该由自检弹窗口给人点）');
+  } else {
+    /**
+     * 平台不支持时**不许整族跳过**。2026-12-01 第一次在 Debian 13 上跑，这一族直接没了 5 条，
+     * 于是 `test:docs` 那条「文档里抄写的接口回归条数必须等于跑出来的条数」当场红
+     * （Linux 466 vs 文档 471）—— 报的其实是我漏测了 Linux 的行为。
+     * 更根本的是：**"这台机器上这个开关不适用"也是产品行为**，
+     * 它得说得出为什么不适用、出路在哪（systemd / 包里的 wms.service），
+     * 而且开关必须被拒而不是假装能开。跳过就等于这些都没人管。
+     * 条数与 Windows 那一族对齐（5 条），是有意的：让"跑出来的条数"不再跟着平台变。
+     */
+    const d = autoStatus.data ?? {};
+    check('非 Windows 上自启状态仍然可读，并明确说 supported=false', autoStatus.status === 200 && d.supported === false, JSON.stringify(d).slice(0, 120));
+    check('不支持时 mechanism 必须是 null（界面据此把开关那一格收掉，而不是显示一个点了没反应的开关）', d.mechanism === null, String(d.mechanism));
+    check(
+      '「不适用」要说得出出路，不能只说不支持',
+      /systemd|wms\.service/i.test(String(d.detail ?? '')),
+      String(d.detail ?? '').slice(0, 100),
+    );
+    const tryOn = await call('/system/autostart', 'POST', { enable: true });
+    check(
+      '在不支持的平台上点开关必须被拒，且拒的是"平台"而不是权限',
+      tryOn.status === 400 && /Windows/i.test(String(tryOn.data?.message ?? '')),
+      JSON.stringify(tryOn.data ?? tryOn.status),
+    );
+    const afterTry = await call('/system/autostart');
+    check(
+      '被拒之后状态一致：没有半开（enabled 仍是 false、启动项也没有被写出来）',
+      afterTry.status === 200 && afterTry.data?.supported === false && afterTry.data?.enabled === false,
+      JSON.stringify(afterTry.data ?? afterTry.status).slice(0, 120),
+    );
   }
 
   // 恢复成默认的保留份数，别把演示环境改乱
