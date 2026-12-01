@@ -347,7 +347,8 @@ node scripts/stop-server.mjs     # 停止后台服务（优先走优雅关闭端
 
 ## 五、管理页面
 
-左侧菜单「管理」下面这几个页面，日常收发货不需要进去：
+这几页在左侧菜单的「仓储管理」「基础资料」「系统」三组里（菜单分组自 12-01 界面重构起就是这样，
+以前那组叫「管理」），日常收发货不需要进去：
 
 ### 在库机型统计
 
@@ -814,6 +815,9 @@ npm run test:ui     # 界面自检：真实浏览器走一遍并截图
 npm run test:label  # 标签打印自检：尺寸、条码、是否只出一页
 npm run test:label-pages # 标签分页自检：勾 N 台 → N 次串行出纸、每张只占一页
 npm run test:label-shot # 标签版式自检：真入库一次，放大截图并核对 8 项内容与尺寸
+npm run docs:shot     # 重写 README 里那批界面截图（docs/images/*.png）：自带临时实例 + 演示数据，
+                      # 界面动过就重跑一次；跑完仍要逐张看图（规定见 AGENTS 第七节，
+                      # 每屏文字会导出到 .artifacts/docs-shot-text.txt 供对着核）
 npm run test:mobile # 手机端自检：390×844 视口逐页检查横向溢出与报错（页面清单取自 AppShell.tsx 的 NAV，
                       # 有没有漏页由 test:conventions 第 18 条对账，所以这里不写"共 N 页"）
 npm run test:camera # 相机自检：https 下拿到高分辨率轨道、http 有明确提示

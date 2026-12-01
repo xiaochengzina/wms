@@ -68,7 +68,8 @@
     "verify": "npm run check && npm run test:browser:full",
     "test:querykey": "node scripts/querykey-check.mjs",
     "test:concurrency": "node scripts/concurrency-check.mjs",
-    "test:installer": "node scripts/installer-check.mjs"
+    "test:installer": "node scripts/installer-check.mjs",
+    "docs:shot": "node scripts/docs-shot.mjs"
   },
   "dependencies": {
     "@fastify/cookie": "^11.0.2",
