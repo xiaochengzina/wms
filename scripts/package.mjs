@@ -27,12 +27,18 @@
  *      就会把现场库换成空库（Linux 实测：库 md5 变了、服务照常起、日志零告警）。首启由 boot.mjs 建库。
  *   3. **压缩完核对条目数 == 目录文件数** —— 漏文件不会报错，只会在实机上撞到"某个文件不存在"
  *
- * Windows 绿色包额外把当前正在跑的 node.exe 复制进 runtime\，做到零安装。
+ * 还有第四件同样是 2026-12-01 加的：**包外不发开发期文件**（见 RUNTIME_INCLUDE 与 trimToRuntime()）。
+ * 客户拿到手的就是能跑的那一份 —— 以前带 docs/、web/ 源码、README、AGENTS、DESIGN、CHANGELOG，
+ * 加上整份 scripts/（64 个文件里 54 个是门禁自检），既用不上，又把内部缺陷清单、
+ * 未加固项和已销毁云机的公网 IP 一起发了出去。
+ *
+ * Windows 这一侧另外把当前正在跑的 node.exe 复制进 runtime\，做到零安装。
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { webIsStale } from './lib/instance.mjs';
+import { listFiles, stripJsComments, scriptRefs, npmRunRefs, relativeScriptDeps } from './lib/package-refs.mjs';
 import { clientSchemaFreshness, describeClientFreshness } from '../src/server/lib/client-fresh.ts';
 
 const ROOT = process.cwd();
@@ -75,28 +81,36 @@ const TARGETS = process.argv.includes('--win')
     ? ['linux']
     : ['win', 'linux'];
 
-const RELEASE_DIR = path.join(ROOT, 'release');
+/**
+ * 产物目录。默认 `release/`。
+ *
+ * `WMS_RELEASE_DIR` 是给"改完打包脚本想真跑一遍看看"用的：直接跑 `npm run release` 会把
+ * `release/wms-<当前版本>-*` 覆盖掉，而**当前版本的产物 sha256 已经记在 CHANGELOG 里**——
+ * 内容变了、版本没变，那份记录就对不上磁盘了。指到临时目录就能既验打包、又不碰已发出去的那份。
+ * 三处（本脚本、package-installer.mjs、installer-check.mjs）读同一个变量，否则
+ * 一次临时打包会把 Setup.exe 与镜像写回 release/，等于白躲。
+ */
+const RELEASE_DIR = process.env.WMS_RELEASE_DIR ? path.resolve(process.env.WMS_RELEASE_DIR) : path.join(ROOT, 'release');
 const mb = (bytes) => `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 
-/** 两个包都带的东西 */
-const SHARED_INCLUDE = [
-  'src',
-  'web',
-  'prisma',
-  'scripts',
-  'docs',
-  'dist',
-  'package.json',
-  'package-lock.json',
-  'tsconfig.json',
-  'vite.config.ts',
-  '.env.example',
-  'README.md',
-  // 协作规定与设计约定要跟着包走：接手部署的人（或 AI 助手）先看这三份才知道边界
-  'AGENTS.md',
-  'DESIGN.md',
-  'CHANGELOG.md',
-];
+/**
+ * 两个包都带的东西 —— **只有跑起来需要的**。
+ *
+ * 2026-12-01 定：包是发给客户的，而客户不懂技术。以前这里还带 `docs/`、`web/`、
+ * `README.md`、`AGENTS.md`、`DESIGN.md`、`CHANGELOG.md`、`package-lock.json`、`tsconfig.json`、
+ * `vite.config.ts`（合计约 180 个文件 / 3.9MB），在装机目录里全是打不开也用不上的东西。
+ * 理由不是体积（那只占整包的 1.8%），是这三条：
+ *   · `AGENTS.md` 第六节写着"默认口令 admin/123456、防爆破计数器重启清零、TLS 私钥没收紧"——
+ *     那是我们内部的取舍表，不该随包发出去；
+ *   · `docs/审查发现.md`（299KB）是一份完整缺陷清单；
+ *   · 包里的 `CHANGELOG.md` 有已销毁云机的公网 IP（实测 4 处）——内部工程史本来就不该外发。
+ * 这些都留在仓库里（`docs/` 与根目录那几份 md 一个不少），需要时从仓库取，不再随包走。
+ * 原来那条"接手部署的人（或 AI 助手）先看这三份才知道边界"的理由仍然成立，
+ * 但承担它的位置变成了仓库 —— 随包的边界说明收在 `安装说明.txt` 一份里。
+ *
+ * `scripts` 带哪几个文件不在这里写：由下面 `scriptsClosure()` 从包内实际引用算出来。
+ */
+const RUNTIME_INCLUDE = ['src', 'prisma', 'scripts', 'dist', 'package.json', '.env.example'];
 
 /** 只属于 Windows 包的入口 */
 const WINDOWS_ONLY = ['WMS-Tray.exe'];
@@ -194,6 +208,112 @@ function writeSh(file, lines) {
     process.exit(1);
   }
   fs.writeFileSync(file, text, 'utf8');
+}
+
+// ---------------------------------------------------------------- 把包收成"只有运行时用得上的东西"
+//（引用怎么读出来的那份口径在 scripts/lib/package-refs.mjs，出包核对走同一份）
+
+/**
+ * 从**包内的实际引用**算出 `scripts/` 要留哪几个文件，然后删掉其余的。
+ *
+ * 为什么不写死一份清单：`scripts/restart-after.mjs` 是 `src/server/services/relaunch.ts`
+ * 在运行时 spawn 的（恢复数据库之后重新拉起服务），入口既不在启动脚本里也不在《安装说明》里。
+ * 手写清单最容易漏的就是这种，而漏掉的表现是"恢复完数据服务起不来""崩了不自愈"——
+ * 只在客户现场看得见。所以种子从包里扫，再顺着相对 import 做传递闭包。
+ * 反向的兜底在 `scripts/package-check.mjs`：它独立再扫一遍"包内文本点名的脚本在不在包里"，
+ * 所以这份算法写错（漏收）会当场红，而不是静默发出去。
+ */
+function trimToRuntime(stage, linux) {
+  const npmScripts = JSON.parse(fs.readFileSync(path.join(stage, 'package.json'), 'utf8')).scripts ?? {};
+  const seeds = new Set();
+  const scriptsDir = path.join(stage, 'scripts');
+
+  for (const rel of listFiles(path.join(stage, 'src'))) {
+    const body = stripJsComments(fs.readFileSync(path.join(stage, 'src', rel), 'utf8'));
+    for (const f of scriptRefs(body)) seeds.add(f);
+    // `src/server/services/schema-check.ts` 启动横幅那句"老库先跑 npm run db:baseline"是给
+    // 现场看的指路，不是注释：不翻成文件，Windows 包就会少 `baseline-migrations.ts`，
+    // 而那句提示恰好出现在"结构落后、必须动手"的那一刻
+    for (const f of npmRunRefs(body, npmScripts)) seeds.add(f);
+  }
+  // 真正会被执行的壳 + 给客户看的说明（说明里的指路也算引用：脚本删了它就是死指路）
+  for (const rel of [
+    '安装说明.txt', 'start.sh', 'start.bat',
+    '更新数据库结构.sh', '更新数据库结构.bat', '重置数据.sh', '重置数据.bat',
+  ]) {
+    const abs = path.join(stage, rel);
+    if (!fs.existsSync(abs)) continue;
+    const raw = fs.readFileSync(abs, 'utf8');
+    for (const f of scriptRefs(raw)) seeds.add(f);
+    for (const f of npmRunRefs(raw, npmScripts)) seeds.add(f);
+  }
+  // Windows 一侧还要从**仓库**里取两份种子：`installer/wms.iss`（防火墙那步与"停止服务"快捷方式）
+  // 和托盘源码 `scripts/WMS-Tray.cs`（右键菜单里的自启开关）。它们在包里分别是 .iss（不发）和
+  // 编译好的 exe（二进制，扫不动文本），但确实是 autostart-cli.mjs / open-firewall.ps1 的调用方。
+  if (!linux) {
+    for (const abs of [path.join(ROOT, 'installer', 'wms.iss'), path.join(ROOT, 'scripts', 'WMS-Tray.cs')]) {
+      if (!fs.existsSync(abs)) continue;
+      // .iss 的 `;` 注释里写着"编译由 scripts/package-installer.mjs 做"——那是给打包机看的说明，
+      // 不剥就会把打包脚本本身收进客户的包（第一次跑就是这么红的，被 package-check 那条拦住）
+      const raw = abs.endsWith('.iss')
+        ? fs.readFileSync(abs, 'utf8').split(/\r?\n/).filter((l) => !/^\s*;/.test(l)).join('\n')
+        : fs.readFileSync(abs, 'utf8');
+      for (const f of scriptRefs(raw)) seeds.add(f);
+    }
+    /**
+     * 成对收：`install-autostart.ps1` 由 `src/shared/autostart.ts` 的失效提示点名（界面上直接
+     * 显示给客户看的那句话），而"取消自启"是它的另一半，README 里两条写在一起。
+     * 只发一半的表现：现场打电话说"右键跑 uninstall-autostart.ps1"，那个文件不在包里。
+     */
+    if (seeds.has('install-autostart.ps1')) seeds.add('uninstall-autostart.ps1');
+  }
+
+  const keep = new Set();
+  const queue = [...seeds];
+  while (queue.length) {
+    const name = queue.pop();
+    if (keep.has(name)) continue;
+    const abs = path.join(scriptsDir, name);
+    if (!fs.existsSync(abs)) continue; // 注释/文案提到的包外文件，或本就被 LINUX_SKIP_EXT 掉的 .ps1
+    keep.add(name);
+    const body = stripJsComments(fs.readFileSync(abs, 'utf8'));
+    // 留下的脚本自己也可能点名别的脚本（`sync-schema.mjs` 的拒绝文案里就写着"先跑 npm run db:baseline"），
+    // 这一条与出包核对用的是同一份读法，两边口径必须一样，否则一边收一边判红
+    for (const f of scriptRefs(body)) queue.push(f);
+    for (const f of npmRunRefs(body, npmScripts)) queue.push(f);
+    for (const dep of relativeScriptDeps(body)) queue.push(dep);
+  }
+
+  let dropped = 0;
+  for (const rel of listFiles(scriptsDir)) {
+    if (keep.has(rel)) continue;
+    fs.rmSync(path.join(scriptsDir, rel), { force: true });
+    dropped++;
+  }
+  for (const e of fs.readdirSync(scriptsDir, { withFileTypes: true })) {
+    const sub = path.join(scriptsDir, e.name);
+    if (e.isDirectory() && listFiles(sub).length === 0) fs.rmSync(sub, { recursive: true, force: true });
+  }
+
+  /**
+   * `prisma/` 只留结构定义与迁移记录：`seed.ts` / `clear.ts` 是造数和开发期的事，
+   * 出厂那份库由 `data/wms-template.db` 承担（打包机上正是跑 seed 建出它的）。
+   */
+  let prismaDropped = 0;
+  const prismaDir = path.join(stage, 'prisma');
+  for (const rel of listFiles(prismaDir)) {
+    if (rel === 'schema.prisma' || rel.startsWith('migrations/')) continue;
+    fs.rmSync(path.join(prismaDir, rel), { force: true });
+    prismaDropped++;
+  }
+  for (const e of fs.readdirSync(prismaDir, { withFileTypes: true })) {
+    const sub = path.join(prismaDir, e.name);
+    if (e.isDirectory() && e.name !== 'migrations' && listFiles(sub).length === 0) fs.rmSync(sub, { recursive: true, force: true });
+  }
+
+  console.log(`  scripts/ 按运行时引用收口：留 ${keep.size} 个、删 ${dropped} 个；prisma/ 删 ${prismaDropped} 个造数脚本`);
+  console.log(`    留下的脚本：${[...keep].sort().join('、')}`);
+  return keep;
 }
 
 // ---------------------------------------------------------------- 准备一个干净的数据库
@@ -297,80 +417,34 @@ function buildWindows(stage) {
   fs.writeFileSync(
     path.join(stage, '重置数据.bat'),
     [
+      // **这个文件里不许出现中文**：cmd.exe 在 chcp 65001 下读带中文的批处理会按字节错位，
+      // 实测把确认后的那句执行成了 `t`（'t' is not recognized），整个壳就此停摆 ——
+      // 已发布的 v0.1.6 / v0.1.7 的 .bat 就是这么坏的。文案一律由 scripts/db-maint.mjs 打（UTF-8）。
       '@echo off',
       'chcp 65001 >nul',
       'cd /d "%~dp0"',
-      'echo 这会把数据库恢复成刚装好的样子（账号 admin/123456，业务数据清空）。',
-      'echo 如果只是想清空业务数据、保留自己建的账号，请改用「系统设置」里的备份/或在系统内操作。',
-      'echo.',
-      'set /p ok=确定要继续吗？输入 y 回车：',
-      'if /i not "%ok%"=="y" ( echo 已取消。& pause & exit /b 0 )',
-      // 必须先停服务：WAL 模式下服务还在写的话，覆盖 .db 之后活动连接的 WAL 会回放到新库上，
-      // 得到的是一个"模板 + 半截旧数据"的混合体。同文件里的恢复说明都写了"停服务→复制→删 wal"，
-      // 这个脚本原来却没停，等于把最危险的一步留给了不知情的人。
-      // 停法同「更新数据库结构.bat」：走 stop-server.mjs，它知道实际端口（原来 curl 写死 80）。
       'set "NODE=node"',
       'if exist "runtime\\node.exe" set "NODE=%~dp0runtime\\node.exe"',
-      'echo 正在停止服务…（按 .env 里的实际端口）',
-      '"%NODE%" scripts\\stop-server.mjs',
-      'ping -n 3 127.0.0.1 >nul',
-      'move /y "data\\wms.db" "data\\wms.db.bak" >nul 2>&1',
-      'if errorlevel 1 (',
-      '  echo 数据库文件仍被占用，说明服务没停下来。',
-      '  echo 请先用右下角托盘右键「停止服务」，再重新运行本脚本。',
-      '  pause',
-      '  exit /b 1',
-      ')',
-      'copy /y "data\\wms-template.db" "data\\wms.db" >nul',
-      'del /q "data\\wms.db-wal" "data\\wms.db-shm" 2>nul',
-      'echo 已重置。原数据库另存为 data\\wms.db.bak',
-      'pause',
+      '"%NODE%" scripts\\db-maint.mjs reset',
+      'exit /b %ERRORLEVEL%',
       '',
     ].join('\r\n'),
     'utf8',
   );
 
-  // 结构同步：绿色包把 Prisma CLI 剪掉了，`db push` 在这种部署里根本跑不了，
-  // 而"发版后旧库少一列"恰恰是它最容易撞上的问题。给用户一个双击就能做的加法。
+  // 结构同步：发布包把 Prisma CLI 剪掉了，`db push` / `db:migrate` 在这种部署里根本跑不了，
+  // 而"换新版本后旧库少一列"恰恰是它最容易撞上的问题。给用户一个双击就能做的入口。
   fs.writeFileSync(
     path.join(stage, '更新数据库结构.bat'),
     [
+      // 同上：纯 ASCII，中文在 scripts/db-maint.mjs 里
       '@echo off',
       'chcp 65001 >nul',
       'cd /d "%~dp0"',
-      'echo 这一步按发布包里的迁移记录，把数据库结构补齐到当前程序版本（可能加表、加列，也可能改列）。',
-      'echo 执行前会自动备份一次到 backups 目录，出问题就用界面「系统设置 → 数据备份」恢复那一份。',
-      'echo 只在启动时看到"数据库结构落后于代码"的提示时才需要运行。',
-      'echo.',
-      'set /p ok=确定要继续吗？输入 y 回车：',
-      'if /i not "%ok%"=="y" ( echo 已取消。& pause & exit /b 0 )',
-      // 停服走 stop-server.mjs：它按 readPort() 打**实际端口**的优雅停服端点，PID 文件丢了再按端口找。
-      // 这里原来是 curl 写死的 127.0.0.1（80）—— 装在别的端口时那句打空，然后照样改结构。
       'set "NODE=node"',
       'if exist "runtime\\node.exe" set "NODE=%~dp0runtime\\node.exe"',
-      'echo 正在停止服务…（按 .env 里的实际端口）',
-      '"%NODE%" scripts\\stop-server.mjs',
-      'if errorlevel 1 (',
-      '  echo 服务没停下来，因此没有改动数据库结构。',
-      '  pause',
-      '  exit /b 1',
-      ')',
-      'ping -n 3 127.0.0.1 >nul',
-      // 裸 node 跑 .ts（Node 22.18+ 自带类型剥离）。这里以前写的是
-      // `node_modules\\tsx\\dist\\cli.mjs scripts\\sync-schema.mjs` —— 而 `package-check.mjs`
-      // 正是**断言包里不许有 tsx** 的那一条，于是这个 bat 指着一个必然不存在的文件：
-      // 绿色包用户唯一的结构升级手段一执行就 "Cannot find module"。
-      // 两条规定互相掩蔽，谁都没发现，因为没有任何一方检查"bat 引用的东西在不在包里"。
-      '"%NODE%" scripts\\sync-schema.mjs --yes',
-      'set RC=%ERRORLEVEL%',
-      'echo.',
-      // 退出码必须传出去：上一版末尾只有 echo / pause，于是这个壳**永远返回 0**，
-      // 而它里面的 node 实际退 1（2026-12-01 在 Linux 上实测到同一形状：sh 退 0 / node 退 1）。
-      // 看退出码判断成败的人会被骗成"补结构成功了"。
-      'if not "%RC%"=="0" echo 结构同步没成功（退出码 %RC%）：先用 backups 里刚才那份备份恢复，再看上面那段。',
-      'if "%RC%"=="0" echo 完成后重新双击 WMS-Tray.exe 启动。',
-      'pause',
-      'exit /b %RC%',
+      '"%NODE%" scripts\\db-maint.mjs sync',
+      'exit /b %ERRORLEVEL%',
       '',
     ].join('\r\n'),
     'utf8',
@@ -425,59 +499,26 @@ function buildLinux(stage) {
     'WantedBy=multi-user.target',
   ]);
 
+  /**
+   * 两个维护壳都只是壳：确认、停服、动手、按退出码收尾这一整套在 `scripts/db-maint.mjs` 一份里，
+   * Windows 的 .bat 调的是同一段。原来两边各写一遍，于是各写各的端口（Linux 那支 curl 写死 80）、
+   * 各漏各的退出码（两支都曾经永远返回 0）。
+   *
+   * `sleep 2` 原来夹在"停服"与"改结构"中间，现在挪进 db-maint.mjs 的 stop-server 之后没有意义
+   *（stop-server.mjs 自己已经守 10 秒确认没被守护进程拉回来），所以这里不再补等待。
+   */
   writeSh(path.join(stage, '更新数据库结构.sh'), [
     '#!/bin/sh',
-    '# 按发布包里的迁移记录，把数据库结构补齐到当前程序版本（可能加表、加列，也可能改列）。',
-    '# 执行前会自动备份一次到 backups/，出问题就用界面「系统设置 → 数据备份」恢复那一份。',
-    '# 只在启动时看到「数据库结构落后于代码」的提示时才需要跑。',
+    '# 按发布包里的迁移记录，把数据库结构补齐到当前程序版本；文案与流程都在 scripts/db-maint.mjs',
     'cd "$(dirname "$0")" || exit 1',
-    'printf "确定要继续吗？输入 y 回车："',
-    'read ok',
-    '[ "$ok" = "y" ] || { echo "已取消。"; exit 0; }',
-    // 停服一律走 stop-server.mjs：它按 readPort() 打实际端口的优雅停服端点，PID 丢了再按端口找。
-    // 这里原来是自己 curl 写死的 127.0.0.1（80）+ `|| true` —— 服务跑在别的端口时那句打空，
-    // 而 `|| true` 把"没停下来"这件事也一起吞掉，于是它对着**活动连接**改结构（2026-12-01 实测）。
-    'echo "正在停止服务…（按 .env 里的实际端口，不是写死 80）"',
-    'if ! node scripts/stop-server.mjs; then',
-    '  echo "服务没停下来，因此没有改动数据库结构。请先 systemctl stop wms 再重跑。"',
-    '  exit 1',
-    'fi',
-    'sleep 2',
-    'node scripts/sync-schema.mjs --yes',
-    // 退出码必须原样传出去：上一版末尾那句 echo 是最后一条命令，于是这个壳**永远返回 0**，
-    // 而它里面的 node 实际退 1（实测同一个库：sh 退 0 / node 退 1）—— 看退出码的自动化会被骗成成功。
-    'rc=$?',
-    'if [ "$rc" = "0" ]; then',
-    '  echo "完成后重新 systemctl start wms（或 sh start.sh）。"',
-    'else',
-    '  echo "结构同步没成功（退出码 $rc）：结构可能只改了一半，用 backups/ 里刚才那份备份恢复。"',
-    'fi',
-    'exit $rc',
+    'exec node scripts/db-maint.mjs sync',
   ]);
 
   writeSh(path.join(stage, '重置数据.sh'), [
     '#!/bin/sh',
-    '# 把数据库恢复成刚装好的样子（账号 admin/123456，业务数据清空）。',
+    '# 把数据库恢复成刚装好的样子（账号 admin/123456，业务数据清空）；流程在 scripts/db-maint.mjs',
     'cd "$(dirname "$0")" || exit 1',
-    'printf "确定要继续吗？输入 y 回车："',
-    'read ok',
-    '[ "$ok" = "y" ] || { echo "已取消。"; exit 0; }',
-    // 同「更新数据库结构.sh」：停服走 stop-server.mjs（它知道实际端口），并且停下来才算数。
-    // 原来这里 curl 写死 80 + `|| true`，而 Linux 上 `mv` 一个正被打开的文件是**会成功的**
-    // —— 于是服务继续写那个已改名的 inode，界面上看到的却是刚套上的空模板。
-    'echo "正在停止服务…（按 .env 里的实际端口）"',
-    'if ! node scripts/stop-server.mjs; then',
-    '  echo "服务没停下来，因此没有动数据库。"',
-    '  exit 1',
-    'fi',
-    'sleep 2',
-    'if ! mv data/wms.db data/wms.db.bak 2>/dev/null; then',
-    '  echo "数据库文件搬不动，说明服务没停下来。请先 systemctl stop wms，再重新运行本脚本。"',
-    '  exit 1',
-    'fi',
-    'cp data/wms-template.db data/wms.db',
-    'rm -f data/wms.db-wal data/wms.db-shm',
-    'echo "已重置。原数据库另存为 data/wms.db.bak"',
+    'exec node scripts/db-maint.mjs reset',
   ]);
 }
 
@@ -561,12 +602,12 @@ ${'='.repeat(46)}
   双击 重置数据.bat（会把当前数据库另存为 data\\wms.db.bak，再套用模板）。
 
 【七、这个包里有什么】
-  runtime\\node.exe        这就是 Node 运行时（88MB），系统里不用装
-  WMS-Tray.exe             唯一入口：双击启动，右键管理一切
-  node_modules\\           运行依赖（已删掉前端构建用的包）
+  runtime\\node.exe         这就是 Node 运行时（88MB），系统里不用装
+  WMS-Tray.exe              唯一入口：双击启动，右键管理一切
   dist\\web\\               已经构建好的网页
+  node_modules\\            运行依赖（已删掉前端构建用的包）
   data\\wms-template.db     空库模板：**首次启动自动建成 data\\wms.db**，重置数据也用它
-  src\\ prisma\\ scripts\\   源码和脚本（想改代码的话）
+  src\\ prisma\\ scripts\\   程序本体：服务端代码、数据库结构记录、维护用的几个脚本
 
   包里**没有 data\\wms.db**（2026-12-01 起）。以前带着它，于是"解压覆盖"会把现场数据库换成空库
   —— 服务照样正常启动，一声不响。不带着它，覆盖就不可能碰到你的库；第一次启动时系统自己把
@@ -576,6 +617,8 @@ ${'='.repeat(46)}
   - 不要把这个文件夹放在网盘同步目录里（数据库文件被同步会损坏）
   - 不要在两个地方同时启动同一份数据（会锁库）
   - 想改端口：新建 .env 文件，写一行 PORT=8080（参考 .env.example）
+  - 界面上或日志里若让你"跑 npm run xxx"：这台机器上没有 npm，等价命令是
+    runtime\\node.exe scripts\\<那个脚本>（包里的脚本都是运行时真用得到的，指路提到的都在）
 
 版本：v${VERSION}
 `;
@@ -659,7 +702,7 @@ ${'='.repeat(46)}
   sh 重置数据.sh（当前数据库另存为 data/wms.db.bak，再套用空库模板）
 
 【八、这个包里有什么】
-  src/ prisma/ scripts/   服务端源码与脚本（前端已经构建进 dist/web）
+  src/ prisma/ scripts/   程序本体：服务端代码、数据库结构记录、维护用的几个脚本（网页已构建进 dist/web）
   dist/web/               网页
   node_modules/           运行依赖（已删掉前端与开发用的包）
   data/wms-template.db    空库模板：**首次启动自动建成 data/wms.db**，重置数据也用它
@@ -742,7 +785,7 @@ for (const target of TARGETS) {
   fs.rmSync(path.join(RELEASE_DIR, `wms-${VERSION}-green.zip`), { force: true });
   fs.mkdirSync(stage, { recursive: true });
 
-  for (const item of [...SHARED_INCLUDE, ...(linux ? [] : WINDOWS_ONLY)]) {
+  for (const item of [...RUNTIME_INCLUDE, ...(linux ? [] : WINDOWS_ONLY)]) {
     const src = path.join(ROOT, item);
     if (!fs.existsSync(src)) {
       console.warn(`  跳过（不存在）：${item}`);
@@ -769,6 +812,10 @@ for (const target of TARGETS) {
   else buildWindows(stage);
 
   fs.writeFileSync(path.join(stage, '安装说明.txt'), notes(target), 'utf8');
+
+  // 收口要在《安装说明》写好之后做：说明里的"跑 npm run db:baseline""运行 scripts\open-firewall.ps1"
+  // 就是这个包对外的**引用点**，先收口再写文案就会把它们指向不存在的文件。
+  trimToRuntime(stage, linux);
 
   // 压缩之前先按"部署目标"把包问一遍：裁剪清单删错东西不会在任何地方报错，
   // 只会在服务器上表现为"服务起不来"

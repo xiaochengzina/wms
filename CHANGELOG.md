@@ -6,6 +6,104 @@
 
 ---
 
+## 未发布 —— 发布包只带运行时的东西；顺手挖出一个已经发出去的坏壳（2026-12-01，接在"两个文件"之后）
+
+他起的头："我发现打包里面有不相干的文件夹，和文档"，追一句"这个包是给客户用的，他也不懂技术，
+留下这些没有意义还占空间"。
+
+**先把话说回来：省下来的不是空间。** 收掉的那些合计约 180 个文件 / 3.9MB，占整包 1.8%：
+Linux 整包 14,894 → 14,713 个文件、压缩包 59.0 → 57.2 MB、解压后 202.8 → 199.0 MB；
+Windows 的 staging 14,898 → 14,717、`Setup.exe` 84.5 → 82.7 MB。
+真正的理由是查的时候实测到的三件事：包里那份 `CHANGELOG.md` 有 **4 处已销毁云机的公网 IP**
+（`146.56.193.95` 一处、`42.192.46.200` 三处），`AGENTS.md` 第六节把默认口令和没做的加固列成表，
+`docs/审查发现.md` 是一份 299KB 的完整缺陷清单。**会去翻这些的人，恰恰不是那个不懂技术的客户。**
+
+收掉的：`docs/`（20 个文件 / 1.47MB，含 12 张截图 868KB）、`web/` 前端源码（99 个 / 557KB，
+前端本来就构建进 `dist/web`，而 `src/server/lib/web-fresh.ts` 的头注释早就写明"发布包只带
+`dist/web` 不带 `web/`"）、`README.md` / `AGENTS.md` / `DESIGN.md` / `CHANGELOG.md`（476KB）、
+`package-lock.json` + `tsconfig.json` + `vite.config.ts`（234KB）、`prisma/seed.ts` 与 `clear.ts`
+（造数是打包机上建 `wms-template.db` 时做的事），以及 `scripts/` 里没被运行时引用到的那几十个门禁脚本
+（64 个 → Windows 留 15 个、Linux 留 11 个）。
+
+**`scripts/` 这一刀不写死清单**，改成从包内实际引用算传递闭包（`trimToRuntime()`）。
+理由是被点名的那种引用根本不在这份清单能看见的地方：`src/server/services/relaunch.ts:88`
+是**在运行时** spawn `scripts/restart-after.mjs` 的（恢复完数据库把服务重新拉起来），
+指路既不在启动脚本里也不在《安装说明》里。手写清单漏掉它的表现是"恢复完数据服务起不来"，
+只发生在客户现场。读法（怎么算"点名了一个脚本"）收在 `scripts/lib/package-refs.mjs` 一份，
+打包与出包核对共用 —— 两边各写一遍正是本仓库一再犯的形状。
+配套三条新断言（都用目标 bug 变异过，见下）：客户包里不许有那批文档、
+包内文本点名的脚本必须真在包里、留下的脚本自己的 import 也要能在包内 `node_modules` 解析。
+
+### 然后是他这一问挖出来的那条：已发布的 Windows 包里，两个维护壳在确认那一步就把 cmd 的解析器搞错位
+
+我按客户形态真跑那份收过口的包，双击等价地执行 `更新数据库结构.bat`，输出是：
+
+```
+确定要继续吗？输入 y 回车：'t' is not recognized as an internal or external command,
+operable program or batch file.
+```
+
+**不是我的管道姿势**：`< /dev/null` 一样崩；6 行批处理就能复现，不需要管道。触发条件是
+`chcp 65001` + **括号块里写中文**（`if /i not "%ok%"=="y" ( echo 已取消。& pause & exit /b 0 )`），
+cmd 之后按字节回读就偏了，下一条命令从中间开始执行 —— 偏出来的那个字符正好是 `t`。
+对照实验：同样的块写 ASCII 不崩；保留中文但**去掉 `chcp`** 也不崩；只有中文 `echo` 而没有括号块也不崩。
+**已发布的 v0.1.6 与 v0.1.7 的 Windows 产物都带着这两个坏壳**，而客户唯一的双击结构升级入口就是它。
+为什么没人发现：这两个壳**从来没有一条断言**（`test:sync-schema` 那 21 项测的是服务端 `db:sync` 那条路，
+`test:installer` 测的是装 / 覆盖 / 卸载，都没跑过 .bat），而出包这台机器上"能打印出中文"看着就是正常。
+仓库在 `start.bat` 那处本来就写着这条纪律（".bat 只保留 ASCII，中文提示由脚本打"），
+是我 12-01 写这两个维护壳时把它忘了。
+
+**修法不是把中文挪出括号块**（那只是躲开这一种偏法），而是让壳里根本没有非 ASCII 字节：
+确认 / 停服 / 动手 / 按退出码收尾这一整套搬进新的 `scripts/db-maint.mjs`，
+`更新数据库结构.bat`、`重置数据.bat` 各剩 7 行 ASCII，**Linux 那两个 .sh 也调同一个脚本**
+—— 原来两支各写一份同样的流程，才写得出"Linux 那支把端口写死成 80"和"两支都永远返回 0"。
+`package-check` 加一条：包里那三个 .bat 出现任何非 ASCII 字节即失败（变异：塞一句中文进去，
+报"第 39 个字节是非 ASCII"）。
+
+壳里的 `ask()` 也刻意不用 `readline`：实测 `printf 'y\n' | cmd /c "…db-maint.mjs sync"` 时
+`rl.question` 拿不到那一行，于是把用户明确输入的 `y` 打成"已取消"——
+一个**看起来像用户主动取消**的结果，和"永远返回 0 的壳"是同一类骗人。改成自己读一行之后，
+y / n / 无 stdin 三种输入都如实反馈。
+
+顺带修掉这一轮才看见的两处现场指路：装好的 Windows 机器上**没有 npm**（只有 `runtime\node.exe`），
+所以"先跑 npm run db:baseline"那句在发布包里是打不通的 ——
+`scripts/sync-schema.mjs` 与 `src/server/services/schema-check.ts` 的提示都补上发布包写法，
+`src/server/services/maintenance.ts` 那句"运行 npm run db:backup 保护现场"改成先指界面上的按钮；
+《安装说明》第八节加一行命令行等价（`runtime\node.exe scripts\<脚本>`）。
+`scripts/lib/package-refs.mjs` 因此还要把 `npm run xxx` 翻译成真实脚本名（只翻一层，不递归 ——
+递归会把 `db:migrate → prisma CLI` 那串开发期东西一起请进包）。
+**这条是我自己第一版写漏的**：漏了之后 Windows 包少了 `baseline-migrations.ts`，
+而那句指路恰好出现在"结构落后、必须动手"的那一刻。
+
+### 实测
+
+| 验的是什么 | 结果 |
+|---|---|
+| 两个平台重新出包 | `PKG_EXIT=0`；`package-check` 两档各自全绿（"7 个运行时依赖全部解析成功"） |
+| 收口后的包能不能真跑 | 解 tar → `boot.mjs` 从模板建库 → `launch-hidden` 起服务 → `/api/health` `ok:true` `webStale:false` |
+| 写路径 | 建库位 → `POST /inbound/quick` 落 SN `PACKSN0001` → `/api/stock/serials` 看得见 → `/api/stock/verify` `ok:true checked:1` |
+| `更新数据库结构.bat` 答 y | 停的是 `.env` 里的 8099（不是写死 80）、打"结构与代码一致，无需更新"、**退 0** |
+| 同一个壳 无 stdin / 答 n | 都打"已取消。"**退 0**，服务一步没动 |
+| `重置数据.bat` 答 y | 停服 → `data\wms.db.bak`（491,520 字节，就是刚有 1 台机器的那份）→ 套模板 → 重启后序列号 `total:0` |
+| 两个 .sh 走同一条 node 实现 | Git Bash 下 `sh 更新数据库结构.sh` 答 n 退 0、`sh 重置数据.sh` 答 y 走完停服 + 套模板 |
+| 三条新断言 | 各用目标 bug 变异一次：塞 `docs/` → 红；删 `scripts/baseline-migrations.ts` → 红且同时报出两处指路者；.bat 塞中文 → 红 |
+
+### 已知边界（别再当成"验过了"）
+
+1. **真 TTY 那一格没验到**：客户双击时 stdin 是控制台，我这里全是管道 / 重定向。
+   所以"按回车关闭窗口"这条走的是 `process.stdin.isTTY` 分支，**代码路径没执行过**。
+2. **Linux 上没跑过新的 .sh**：机器已销毁。壳只有三行且逻辑与 Windows 同一份 node 实现，
+   但"Linux 的 `mv`/文件锁 + systemd 下停服"这一族现在是**接在旧 .sh 的实测结果上**，
+   新实现要在下次开机器时重算归属。
+3. `Setup.exe` 这次没重装（`test:installer` 要弹 UAC）—— 出包链路的镜像与逐文件数比对在
+   上一轮已认到新目录，本轮只多了"包内文件少了 181 个"这一处变化。
+4. 我把这台开发机上的**正式实例停过一次**：验证 `stop-server.mjs` 时它按默认端口 80 探活，
+   打到的是带万台库的那个实例，于是被优雅停掉。已用 `launch-hidden` 拉回，
+   `/api/health` 正常、万台库 `/api/stock/verify` `ok:true checked:400` 无新问题。
+   教训：**拿发布包做实测之前，先给它写 `.env` 指到备用端口**，否则第一个停掉的是自己人的库。
+
+---
+
 ## 未发布 —— 发版产物从三个文件收到两个：Windows 不再出绿色解压 zip（2026-12-01，接在 v0.1.7 之后）
 
 他定的："以后只用出两个包，一个 linux 包，一个 windows 安装程序"。追问一句之后选了**彻底删掉**，

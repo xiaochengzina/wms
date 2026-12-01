@@ -197,6 +197,19 @@ npm run verify         # 发版前跑这个 = check + test:browser:full（都自
   Linux 上照字面解压就把现场数据库换掉了，且服务照常启动不报错。
   **别再恢复成"小包 / 含依赖 / 绿色版"三种模式，也别把 Windows 的解压 zip 加回来** ——
   多一条路只是让"这次发哪些文件"每次都要重新想一遍（2026-12-01 一天之内连着删了两条：薄升级包、绿色 zip）。
+- **包里只带运行时需要的那一份**（2026-12-01 定，同一天下午）。收掉的是 `docs/`、`web/` 前端源码、
+  `README.md`、`AGENTS.md`、`DESIGN.md`、`CHANGELOG.md`、`package-lock.json`、`tsconfig.json`、
+  `vite.config.ts`，以及 `scripts/` 里没被运行时引用到的那几十个门禁脚本。
+  理由不是体积（约 180 个文件 / 3.9MB，占整包 1.8%），是**这些东西本就不该外发**：
+  包里那份 `CHANGELOG.md` 实测有 4 处已销毁云机的公网 IP，`AGENTS.md` 第六节写着默认口令和
+  没做的加固，`docs/审查发现.md` 是一份 299KB 的缺陷清单。文件仍在仓库里，需要时从仓库取。
+  以前那句"协作规定与设计约定要跟着包走，接手的人先看这三份"仍然成立，但承担它的位置换成了
+  **仓库 + 随包的《安装说明.txt》**。**别再往 `RUNTIME_INCLUDE` 里加回文档**：
+  `package-check` 有一条"客户用的包里不该有这些文件"的断言顶着，加了会当场红。
+  `scripts/` 留哪几个**不写死清单**，由 `trimToRuntime()` 从包内实际引用算闭包 ——
+  `src/server/services/relaunch.ts` 是在运行时 spawn `scripts/restart-after.mjs` 的，
+  手写清单必漏这种，而漏掉的表现只在客户现场看得见（"恢复完数据服务起不来"）。
+  读法（怎么算"点名了一个脚本"）只有 `scripts/lib/package-refs.mjs` 一份，打包与核对共用。
 
 - 发版：改 `version` → `npm run verify`（= `check` + `test:browser:full`）→ `npm run release`
   → `npm run test:installer`（真装 / 真覆盖 / 真卸载 —— 发版动作的一部分，不是可选的）

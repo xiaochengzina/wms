@@ -37,7 +37,9 @@ if (!fs.existsSync(STAGE)) {
 }
 
 const ISS = path.join(ROOT, 'installer', 'wms.iss');
-const OUT_DIR = path.join(ROOT, 'release');
+// 与 package.mjs / installer-check.mjs 读同一个变量：临时目录打包时，Setup.exe 和镜像
+// 必须一起挪走，否则"验证打包改动"这一步仍会覆盖已发布那份 exe（它的 sha256 记在 CHANGELOG 里）
+const OUT_DIR = process.env.WMS_RELEASE_DIR ? path.resolve(process.env.WMS_RELEASE_DIR) : path.join(ROOT, 'release');
 const OUT_BASE = `wms-${version}-setup`;
 const OUT_EXE = path.join(OUT_DIR, `${OUT_BASE}.exe`);
 

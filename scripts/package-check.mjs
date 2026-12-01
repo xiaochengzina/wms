@@ -3,9 +3,11 @@
  *
  * 为什么值得单独一个脚本：`package.mjs` 的依赖裁剪清单（PRUNE）是手工维护的，
  * 删错了不会有任何报错 —— 症状是"部署到那台机器上服务起不来"，而打包这台机器一切正常。
- * 这里在压缩之前把包当成一部署目标问两件事：
- *   1. 该有的文件在不在（引擎、原生二进制、启动脚本、初始库、前端产物）
- *   2. 服务端源码里每一个裸 import 能否在**这个包的 node_modules** 里解析到
+ * 这里在压缩之前把包当成一个部署目标问四件事：
+ *   1. 该有的文件在不在（引擎、原生二进制、启动脚本、空库模板、前端产物）
+ *   2. 不该有的东西在不在（开发文档、前端源码、门禁自检脚本）—— 包是发给客户的
+ *   3. 包内文本点名的 `scripts/<文件>` 是否都在包里（死指路）
+ *   4. 服务端源码里每一个裸 import 能否在**这个包的 node_modules** 里解析到
  *
  * 用法：
  *   node scripts/package-check.mjs <包目录> <win|linux>   整包
@@ -18,6 +20,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import ts from 'typescript';
+import { listFiles, stripJsComments, scriptRefs, npmRunRefs } from './lib/package-refs.mjs';
 const PKG = path.resolve(process.argv[2] ?? '');
 // 参数名从 green 改成 win（2026-12-01：Windows 不再出解压版，产物是 Setup.exe，
 // 而它的源就是这份 staging）。认不出来的参数一律按 win 处理，与本仓库「宁可默认严格」一致。
@@ -145,18 +148,97 @@ if (TARGET === 'linux') {
   ok(has('scripts', 'stop-server.mjs'), '缺 scripts/stop-server.mjs（Setup 覆盖安装前要先优雅停服）');
 }
 
-// ---------------------------------------------------------------- 服务端 import 能否解析
+// ---------------------------------------------------------------- 客户拿到的包里只该有能用的东西
+/**
+ * 2026-12-01 起发布包只带运行时需要的那一份（`package.mjs` 的 RUNTIME_INCLUDE + trimToRuntime()）。
+ * 两头都要钉，因为两头的失败都是静默的：
+ *
+ *   · **多了**：内部资料随包外发。查这一条时实测到发出去的那份 tar 里，`CHANGELOG.md` 有 4 处
+ *     已销毁云机的公网 IP，`AGENTS.md` 第六节写着默认口令和没做的加固，`docs/审查发现.md`
+ *     是一份 299KB 的完整缺陷清单 —— 客户不懂技术，会翻到的恰恰是替他方运维和别有用心的那个人。
+ *   · **少了**：收口算法漏掉一个运行时真被调用的脚本。`scripts/restart-after.mjs` 由服务在
+ *     恢复数据库之后 spawn，指路既不在《安装说明》也不在启动脚本里，漏掉的表现是
+ *     "恢复完服务起不来"——打包机上全绿。下面那条"包内文本点名的脚本必须在包里"是它的兜底。
+ */
+{
+  for (const f of [
+    'docs', 'web', 'AGENTS.md', 'DESIGN.md', 'CHANGELOG.md', 'README.md',
+    'package-lock.json', 'tsconfig.json', 'vite.config.ts',
+  ]) {
+    ok(!has(f), `这个包是给客户的，不该带 ${f}（仓库里有，需要时从仓库取）`);
+  }
+  const here = fs.existsSync(path.join(PKG, 'scripts')) ? fs.readdirSync(path.join(PKG, 'scripts')) : [];
+  const dev = here.filter((f) => /(-check\.mjs$|\.test\.mjs$|^package\.mjs$|^package-installer|^walk|^browser|e2e-|bench|fuzz|installer|-shot\.mjs$|make-demo|make-loadtest|make-qr|\.py$)/.test(f));
+  ok(dev.length === 0, `scripts/ 里残留开发期脚本：${dev.join('、')}（收口只该留运行时真被调用到的那几个）`);
+  ok(!fs.existsSync(path.join(PKG, 'prisma', 'seed.ts')),
+    'prisma/seed.ts 还在包里 —— 造数是打包机上建 wms-template.db 时做的事，客户机器用不到');
+}
+
+// 包内任何文本点名的 scripts/<文件>，包里就必须真有这个文件（死指路）。
+// 口径与打包时收口用的完全同一份（`scripts/lib/package-refs.mjs`）：两份各写一遍正是本仓库的老坑。
+{
+  const npmScripts = JSON.parse(fs.readFileSync(path.join(PKG, 'package.json'), 'utf8')).scripts ?? {};
+  const texts = [];
+  const push = (rel, strip) => {
+    const abs = path.join(PKG, rel);
+    if (fs.existsSync(abs)) texts.push({ rel, raw: fs.readFileSync(abs, 'utf8'), strip });
+  };
+  for (const rel of listFiles(path.join(PKG, 'src'))) push(path.relative(PKG, path.join(PKG, 'src', rel)).replaceAll('\\', '/'), true);
+  for (const rel of listFiles(path.join(PKG, 'scripts'))) push(`scripts/${rel}`, true);
+  // 会被执行的壳与客户读的说明：里面的中文提示不是注释，不能剥
+  for (const rel of [
+    '安装说明.txt', 'start.sh', 'start.bat', 'wms.service',
+    '更新数据库结构.sh', '更新数据库结构.bat', '重置数据.sh', '重置数据.bat',
+  ]) push(rel, false);
+
+  const missing = [];
+  for (const t of texts) {
+    const body = t.strip ? stripJsComments(t.raw) : t.raw;
+    const refs = scriptRefs(body);
+    // 文案里的 "npm run xxx" 也算指路（`sync-schema.mjs` 的拒绝提示、启动横幅那句都是），
+    // 口径与 package.mjs 的收口完全一致
+    refs.push(...npmRunRefs(body, npmScripts));
+    for (const f of refs) {
+      // Linux 包按设计不收 .ps1/.bat/.cs（LINUX_SKIP_EXT），那几处的指路在 Windows 上才成立
+      if (TARGET === 'linux' && /\.(ps1|bat|cmd|cs|exe)$/i.test(f)) continue;
+      if (!fs.existsSync(path.join(PKG, 'scripts', f))) missing.push(`${t.rel} → scripts/${f}`);
+    }
+  }
+  ok(missing.length === 0, `包里有指路指向不存在的脚本：${missing.join('、')}`);
+}
+
+/**
+ * **.bat 必须纯 ASCII。** cmd.exe 在 `chcp 65001` 下读带中文的批处理会按字节错位：
+ * 括号块里那句中文（`if /i not "%ok%"=="y" ( echo 已取消。& pause & exit /b 0 )`）之后，
+ * 下一条命令被从中间开始执行，实测报 `'t' is not recognized as an internal or external command`
+ * —— 已发布的 v0.1.6 / v0.1.7 的「更新数据库结构.bat」就是这么坏的，而且这两个壳此前
+ * **没有任何断言覆盖**（结构自检只测服务端 `db:sync` 那条路）。6 行批处理就能复现，不需要管道。
+ * 修法是把文案搬进 `scripts/db-maint.mjs`（node 读 UTF-8 没问题），壳只留 ASCII 几行。
+ */
+for (const f of ['更新数据库结构.bat', '重置数据.bat', 'start.bat']) {
+  if (!has(f)) continue;
+  const buf = fs.readFileSync(path.join(PKG, f));
+  const at = buf.findIndex((b) => b > 0x7f);
+  ok(at === -1, `${f} 第 ${at + 1} 个字节是非 ASCII（中文或 BOM）—— cmd.exe 读它会错位，文案请放 .mjs 里`);
+}
+
+// ---------------------------------------------------------------- 包内代码的 import 能否解析
 const tsFiles = [];
-(function walk(dir) {
+function walk(dir) {
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
     const p = path.join(dir, e.name);
     if (e.isDirectory()) walk(p);
-    else if (e.name.endsWith('.ts')) tsFiles.push(p);
+    else if (/\.(ts|mjs)$/.test(e.name)) tsFiles.push(p);
   }
-})(path.join(PKG, 'src'));
+}
+walk(path.join(PKG, 'src'));
+// 收口留下的那几个脚本也一起问：它们同样在被交付的那台机器上跑（`sync-schema.mjs` 里就有
+// `import { prisma } from '../src/server/db.ts'`），而 `ts.preProcessFile` 认得了 .mjs。
+// 少了这一段，"留下的脚本 import 了一个被裁掉的包"就没人管 —— 表现是装机后跑结构同步才崩。
+if (fs.existsSync(path.join(PKG, 'scripts'))) walk(path.join(PKG, 'scripts'));
 
 const specs = new Set();
-for (const f of tsFiles.concat([path.join(PKG, 'prisma', 'seed.ts')])) {
+for (const f of tsFiles) {
   if (!fs.existsSync(f)) continue;
   const text = fs.readFileSync(f, 'utf8');
   // 用 TS 自己的解析器抽说明符：手写正则会把注释里的"import"和中文字符串也算进来，

@@ -46,7 +46,7 @@ if (d.ok) {
   // 这条不是假设：写自检时撞出来的 —— 老库（早期 `db push` 建的）正好就是这个形状。
   if (!(await historyTableExists())) {
     console.warn('⚠ 但这个库里没有 `_prisma_migrations`：下一次结构变更时它没法安全地跑迁移。');
-    console.warn('  请在停服状态下先跑一次 npm run db:baseline（只补迁移历史，不动业务数据）。');
+    console.warn('  请在停服状态下先跑一次基线（源码仓库：npm run db:baseline；发布包里没装 npm，用 node scripts/baseline-migrations.ts）—— 只补迁移历史，不动业务数据。');
   }
   await prisma.$disconnect();
   process.exit(0);
@@ -58,7 +58,8 @@ console.log('\n' + driftMessage(d));
 if (!(await historyTableExists())) {
   console.error('\n✗ 这个库里没有 `_prisma_migrations`（从没按迁移建过 / 老库没基线化）。');
   console.error('  直接跑迁移会去重跑建表语句撞车，而"跑到一半"比"没跑"难恢复得多。');
-  console.error('  请先在停服状态下执行：npm run db:baseline（只补迁移历史，不动业务数据），再回来跑本脚本。');
+  console.error('  请先在停服状态下补齐迁移历史（只补历史、不动业务数据）：源码仓库跑 npm run db:baseline，');
+  console.error('  发布包里没有 npm，用 node scripts/baseline-migrations.ts —— 然后回来跑本脚本。');
   await prisma.$disconnect();
   process.exit(1);
 }

@@ -154,8 +154,8 @@ export function driftMessage(d: SchemaDrift): string {
   const wrapper = process.platform === 'win32' ? '双击「更新数据库结构.bat」' : '跑「更新数据库结构.sh」';
   return (
     `数据库结构落后于代码（${parts.join('；')}）。` +
-    `请停止服务后执行 npm run db:migrate（老库若从没基线化，先 npm run db:baseline）；` +
-    `发布包没有 Prisma CLI，${wrapper}按迁移补齐（含改名 / 改类型，动手前会自动备份）。`
+    `发布包里没有 Prisma CLI，也不保证有 npm：${wrapper}按迁移补齐（含改名 / 改类型，动手前会自动备份）；` +
+    `源码仓库则是停服后执行 npm run db:migrate（老库若从没基线化，先 npm run db:baseline 补历史）。`
   );
 }
 

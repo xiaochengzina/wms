@@ -260,7 +260,7 @@ journalctl -u wms -f                          # 日志走 journald，这里没�
 
 ### 开发者 / 应急（日常用不到）
 
-源码仓库里仍保留命令行方式，供开发调试或极端情况兜底（**绿色包内不含这些脚本**，托盘就是唯一入口）：
+源码仓库里仍保留命令行方式，供开发调试或极端情况兜底（**发布包里根本没有这些脚本**，2026-12-01 起包内只带运行时用得上的那几个，见第九节；托盘就是唯一入口）：
 
 ```bash
 npm start                        # 前台启动（Ctrl+C 停止），开发时用
@@ -539,7 +539,7 @@ Linux 是新整包解压覆盖 ——
 - 恢复：停服务 → 把备份文件复制成 `data\wms.db`（并删掉 `wms.db-wal`、`wms.db-shm`）→ 启动
 - **换新版本后启动提示"数据库结构落后于代码"**：服务每次启动都会把 `schema.prisma` 的列和实际库里的列比一次。
   正规做法是 `npm run db:migrate`（跑迁移）；**从没基线化的老库先跑一次 `npm run db:baseline`**，
-  它只补迁移历史、不动业务数据。绿色包没有 Prisma CLI，双击「更新数据库结构.bat」
+  它只补迁移历史、不动业务数据。发布包没有 Prisma CLI，双击「更新数据库结构.bat」
   （按发布包里的迁移记录逐条执行，会先自动备份；库里没有迁移历史时会拒绝并指路 `db:baseline`）。`npm run db:push` 仍然可用。
 
 > 不要直接复制 `wms.db` 当备份。系统用了 WAL 模式，运行中直接复制可能拿到不完整数据，必须用系统内的备份功能（它用的是 SQLite 一致性快照）。
@@ -681,12 +681,12 @@ npm run release -- --linux     # 只出 Linux：服务器整包
 `wms-<版本>-upgrade-<win|linux>.tar`，配合网页里的「系统升级」卡用；那一族随功能一起移除，
 换新版本只走上面的覆盖安装 + 「更新数据库结构」。
 
-**`wms-<版本>-setup.exe`（Windows 安装程序）** 和绿色包用**同一份暂存目录**生成，区别只在落地方式：
+**`wms-<版本>-setup.exe`（Windows 安装程序）** 和 Linux 整包用**同一份暂存目录**生成，区别只在落地方式：
 
 | | 给谁 | 干什么 |
 |---|---|---|
 | `Setup.exe` | 第一次装、或换机器（不懂技术的人拿这个） | 选目录（默认 `D:\WMS`，数据同目录）→ 放行防火墙 → 勾开机自动启动 → 桌面「打开系统」图标 → 完成时可立即启动 |
-| 绿色 `zip` | 运维手工部署，或公司策略拦安装程序时 | 解压就跑，不需要管理员 |
+| `linux.tar.gz` | 有自己的服务器的机器 | 解压到 `/opt/wms` + 装 `wms.service`，`sh 更新数据库结构.sh` 补结构 |
 
 三条硬边界（`installer/wms.iss` 文件头有完整版）：
 
@@ -704,9 +704,22 @@ ISCC 编译 15 秒、静默首装 34 秒。
 逐项比对"数据没被动过"。它要弹 UAC 且会往本机装东西，所以不在 `check` / `verify` 里
 （`verify` 跑在出包**之前**，那时还没有 Setup.exe 可装）。
 
-出包末尾会跑 `scripts/package-check.mjs <包目录> <green|linux>`：该有的文件在不在、
+出包末尾会跑 `scripts/package-check.mjs <包目录> <win|linux>`：该有的文件在不在、
+**不该有的东西在不在**（下面那段）、包内文本点名的脚本是否真在包里、
 服务端源码里每一个裸 import 能否在这个包的 `node_modules` 里解析到 ——
 PRUNE 清单是手工维护的，删错了不会有任何报错，症状是"部署到那台机器上服务起不来"。
+
+**包里只带运行时需要的那一份**（2026-12-01）。以前整包还带 `docs/`、`web/` 前端源码、
+`README.md`、`AGENTS.md`、`DESIGN.md`、`CHANGELOG.md`、`package-lock.json`、`tsconfig.json`、
+`vite.config.ts` 和**整份 `scripts/`**（64 个文件，实测收口后 Linux 只留 7 个、Windows 留 10 个），
+合计约 180 个文件 / 3.9MB。
+收掉的理由不是体积（那只占整包 1.8%），是查的时候实测到：包里那份 `CHANGELOG.md` 有 4 处
+已销毁云机的公网 IP、`AGENTS.md` 第六节写着默认口令与没做的加固、`docs/审查发现.md` 是一份
+299KB 的完整缺陷清单 —— 而拿到包的人不需要这些。`scripts/` 也不再整目录进包，
+改由 `trimToRuntime()` 从**包内实际引用**算闭包（`src/server/services/relaunch.ts` 在运行时
+spawn `scripts/restart-after.mjs`，这种引用手写清单必漏），读法与出包核对共用
+`scripts/lib/package-refs.mjs` 一份。实测效果：Linux 整包 14,894 → 14,709 个文件、
+59.0 → 57.2 MB；`Setup.exe` 源 14,898 → 14,712 个文件、84.5 → 82.7 MB。
 
 **两个包共同的做法**：`node_modules` 里删掉纯前端和开发用的包（antd、react、typescript、vite、
 prisma CLI 等约 200MB —— 要么已经打进 `dist`，要么只在开发期用）；内置一份建好表、建好管理员账号的
@@ -753,7 +766,7 @@ npm run check
 #   连涨的原因都抄了一遍 —— 两处数字迟早对不上，现在只留指针）。
 #   涨的原因记在那张表里：临时实例建库从 `db push` 改成 `migrate deploy` + `migrate status`
 #   （见 AGENTS.md 第一节），每条自检多跑一次迁移；换来的是"改 schema 忘写迁移"会当场红，
-#   而且自检环境和绿色包内置库一样**带迁移历史**
+#   而且自检环境和发布包内置库一样**带迁移历史**
 
 npm run test:browser   # 九步界面自检一次跑完（桌面全流程 / 手机端 / 标签 3 条 / 相机 / 二维码 / **走查（快档）** / 随机漫游）
                        # 编排器是 scripts/browser-suite.mjs（清单只有一份，`&&` 链的语义：某步红就停在那里）

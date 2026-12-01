@@ -102,7 +102,8 @@ export async function runMaintenance(reason: 'startup' | 'daily'): Promise<Healt
     report.verify = { ok: v.ok, checked: v.checked, issues: v.issues.length };
     if (!v.ok) {
       console.warn(
-        `[maintenance] ⚠️ 对账发现 ${v.issues.length} 处差异（${report.reason}）—— 请到「系统设置」查看，并运行 npm run db:backup 保护现场`,
+        `[maintenance] ⚠️ 对账发现 ${v.issues.length} 处差异（${report.reason}）—— 请到「系统设置 → 数据备份」点「立即备份」保护现场` +
+          `（源码仓库里等价命令 npm run db:backup；发布包里没有 npm，用 runtime\\node.exe scripts\\backup.mjs）`,
       );
     }
   } catch (err) {

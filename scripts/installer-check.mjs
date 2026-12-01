@@ -21,7 +21,8 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const RELEASE = path.join(ROOT, 'release');
+// 同 package.mjs：临时目录打包时这一支要跟着走，否则它去 release/ 找上一版留下的旧 exe
+const RELEASE = process.env.WMS_RELEASE_DIR ? path.resolve(process.env.WMS_RELEASE_DIR) : path.join(ROOT, 'release');
 const VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
 // 第一个不是开关的参数才是 setup.exe 路径（上一版直接把 argv[2] 当路径，
 // 于是 `--with-tasks` 被当成文件名，报的是"找不到安装程序"—— 一句把人往错方向带）
