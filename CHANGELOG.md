@@ -43,6 +43,47 @@
 另外这一轮把 `db push` 建临时实例换成了 `migrate deploy`，所以 `npm run check` 会在
 "改了 schema 忘了生成迁移"这一步直接红，而不是悄悄把表建出来。
 
+### 发版实测（2026-12-01，全部是日志里的原文数字，不是估的）
+
+| 步骤 | 退出码 | 墙钟 | 关键数字 |
+|---|---|---|---|
+| `npm run verify` | 日志末 `VERIFY_EXIT=0` | **1050.1 秒**（12:15:27→12:32:57） | 走查全档自报 **957 秒**（`ui 226 / mobile 49 / label 9 / label-pages 11 / label-shot 10 / camera 16 / qr 11 / walk 501 / roam 123`）；`check` 那一段**不自报总时长**，93 秒是 1050.1 − 957 推出来的 |
+| `npm run release` | `RELEASE_EXIT=0` | **85.3 秒** | 三个文件，见下 |
+| `npm run test:installer` | `INSTALLER_EXIT=0` | **163.2 秒** | 17 项断言全过；首装 34 秒；覆盖安装后临时库 **491,537 / 491,537 字节**一致 |
+
+产物（`release/`）：
+
+```
+wms-0.1.6-green.zip    98.6 MB（解压 295.0 MB，14,899 个文件）
+  sha256 07d22216dee12f52b3074ec3845d94b9c6cb26323d0cf89401544ab9afc8aaf0
+wms-0.1.6-linux.tar.gz 59.0 MB（解压 203.2 MB，14,895 个文件）
+  sha256 439411e39252c6aa805cde0a9e8471928c082eedc7c83a2f55ea8a549ec8f9c3
+wms-0.1.6-setup.exe    84.5 MB（镜像 14,897 个文件，ISCC 编译 15 秒）
+  sha256 a429d265ed26631729ae3c8a302dd42743493876baf145ed602b182498e43891
+```
+
+包内自证：`release/wms-0.1.6-green/package.json` 的 version 是 **0.1.6**、内置库带 **10 条**迁移历史、
+内置 Node **v24.18.0**、Linux 查询引擎 `libquery_engine-debian-openssl-3.0.x.so.node` 在包里、
+`更新数据库结构.bat` 是跑真迁移的那一份。
+
+出包之后把本机正式实例重启到 0.1.6（`shutdown` → `launch-hidden`），万台真库上的结果：
+`/api/health` 报 `version 0.1.6` 且 **`webStale:false`**（服务的是刚构建的前端）；
+上面第 4 条那个"版本变化自动备份"**在真库上打出来了**，`logs/server.log` 的原文是
+`⚠️ 程序版本从 0.1.5 变成 0.1.6，已自动备份 wms-20261201-123910.db（34.7 MB）`；
+重启后再点一次对账：`ok=true`、8 条不变量、6 个哨兵全部 0 命中（`checked:400` 是余额行数，不是台数）。
+
+**发版第 4 步抓到的那条，值得单独记**：`npm run test:installer` 从 **2026-11-29 07:43**（`b93f265`，
+就是加 `--with-tasks` 的那一笔）起一启动就 `ReferenceError: Cannot access 'WITH_TASKS' before
+initialization` —— 开场白在第 50 行读它，`const` 写在第 97 行，ESM 顶层的暂时死区。
+**它已经红了两天，而任何判据都不会红**：这脚本既不进 `check` 也不进 `verify`，
+唯一的入口是发版流程本身，而那两天没有发过版。更要紧的是那一笔的提交说明写着"加 `--with-tasks`
+验装机向导的勾选框"，可它交出去的这个文件当场就跑不起来 —— 那句验证**不可能是跑过这次提交的内容**得出的
+（开发中间态跑没跑过已无从考证，所以这里只能说"提交出去的那份没跑过"，不能说"那件事没验过"）。
+修法是把开关解析并到上面那段 argv 里（顺带修掉的还有文件头两句过时说法：它引用的 `test:upgrade`
+已随小包升级器删掉，而它自己从来不在 `verify` 里 —— 出包在前、`Setup.exe` 在后，`verify` 不可能跑它）。
+**这条不新开门禁**（AGENTS 第六节：判据停在现在这个程度），只是把已经坏掉的判据修回能跑，
+并在 `test:installer` 的文件头把"为什么只有发版才会跑它"写清楚。
+
 ---
 
 ## 未发布 —— 移除小包升级器 · 第②笔：删掉功能本身（2026-12-01）

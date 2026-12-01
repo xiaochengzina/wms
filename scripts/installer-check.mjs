@@ -9,7 +9,8 @@
  * 这条脚本装到一个临时目录里，先放哨兵文件，再走完三步，逐项比对哨兵。
  *
  * 它不进 `npm run check`：要管理员授权（弹一次 UAC）、会往本机写东西、单跑约两分钟。
- * 放法与 `test:upgrade` 同一类 —— 只进 `npm run verify`（发版前那条）。
+ * 也不进 `npm run verify` —— `verify` 跑在出包**之前**，那时还没有 `Setup.exe` 可装。
+ * 所以它是发版动作自己的第 4 步（`release` 之后、打 tag 之前），只能人点着跑。
  *
  * 用法：node scripts/installer-check.mjs [setup.exe 路径]
  */
@@ -26,6 +27,10 @@ const VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf
 // 于是 `--with-tasks` 被当成文件名，报的是"找不到安装程序"—— 一句把人往错方向带）
 const positional = process.argv.slice(2).find((a) => !a.startsWith('--'));
 const SETUP = positional ? path.resolve(positional) : path.join(RELEASE, `wms-${VERSION}-setup.exe`);
+// 开关与路径解析必须写在同一处、且在第一次使用之前。上一版把 WITH_TASKS 声明留在下面，
+// 而开场白就读它 → ESM 顶层 TDZ，脚本一启动就 ReferenceError。`test:installer` 不在 check / verify 里，
+// 于是这个状态从 2026-11-29 一直红到真发版那天才被跑出来。
+const WITH_TASKS = process.argv.includes('--with-tasks');
 
 let failed = 0;
 const ok = (name, cond, extra = '') => {
@@ -94,7 +99,6 @@ function whyFailed(r) {
 // 默认模式刻意排除 autostart/firewall/desktopicon（那三条会改本机全局状态，日常自检不该动）。
 // 带 `--with-tasks` 时会**真的勾上 autostart + firewall** 装一次，用来验装机向导那两条路径
 // 到底生不生效 —— 它必须跑完就把改动的东西撤干净，见下面的回滚段。
-const WITH_TASKS = process.argv.includes('--with-tasks');
 const NO_TASKS = WITH_TASKS ? [] : ['/MERGETASKS=!autostart,!firewall,!desktopicon'];
 if (WITH_TASKS) {
   console.log('  ⚠️ --with-tasks：这次会真写 HKLM 启动项、真加两条防火墙规则（桌面图标仍排除）');
