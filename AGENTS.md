@@ -124,18 +124,19 @@ npm run db:migrate     # 已经包含 generate，见下
 ## 四、自检命令
 
 ```bash
-npm run check          # 类型检查 + 解析 41 项 + 完整性模糊测试 + 接口回归 471 项 + DTO 返回字段契约
+npm run check          # 类型检查 + 解析 41 项 + 完整性模糊测试 + 接口回归 432 项 + DTO 返回字段契约
                        # + 入参契约（zod ↔ 文档那段字段对账）+ queryKey 约定 6 项
                        # + 并发自检（6 个会话同时入库，测 5xx、p95、账实相符）
                        # + 崩溃自愈自检（逼服务自杀，断言它会自己活回来 + PID 落在临时目录）
                        # + 演示数据自检（小尺度造一份库再跑产品对账 + 结构断言，见 §六 那条已结案的 B2）
+                       # + 版本变化自动备份自检 + 结构同步自检（两条都是 2026-12-01 随小包升级移除加的）
                        # + 文档漂移（实测 1 秒；上一版写 75 秒是旧的）
 npm run test:browser   # 界面自检九步（桌面全流程 / 手机端逐页 / 标签 3 条 / 相机 / 二维码 / **界面走查（快档）** / 随机漫游）
                        # 清单只有一份：scripts/browser-suite.mjs，别在 package.json 里再抄一条"九步 &&链"
 npm run test:walk:quick  # 走查快档：矩阵 + 弹窗枚举 + 除"逐页/逐格"横切之外的每条流程，**不比棘轮**
 npm run test:browser:full  # 同样九步、走查换成全档（`verify` 用它，所以发版前覆盖 ≥ 日常）
-npm run test:upgrade   # 升级链路真机自检：搭一个临时安装目录，真升级 / 真回退 / 真让迁移失败再自动退回
-                       # 只进 verify，不进 check（它要复制安装目录、重启服务，一分钟起步且有端口风险）
+npm run test:version-backup # 版本变化自动备份自检：同一个库反复启停，看它该备份时备份、失败时不挡启动
+npm run test:sync-schema    # 结构同步自检：只差一条迁移 / 没有迁移历史 / 忘写迁移 / 备份做不成 四个分支
 npm run test:ui        # 单独跑某一条：桌面端全流程 + 截图
 npm run test:mobile    # 390×844 逐页查横向溢出（页面清单来自 NAV，漏页由 test:conventions 第 18 条抓）
 npm run test:walk      # 界面走查：五个角色各从界面登录，验菜单/直达 URL 的权限矩阵，
@@ -150,7 +151,7 @@ npm run test:walk      # 界面走查：五个角色各从界面登录，验菜�
 npm run test:roam      # 界面随机漫游：固定种子（可复现）先覆盖后随机，禁点名单外的控件逐个点，
                        # 每步之后查"空白页 / 横向溢出 / 错误页 / 5xx / 写请求 4xx / 对账冒新问题"
                        # 探索性跑法：ROAM_SEED=random ROAM_STEPS=400 npm run test:roam
-npm run verify         # 发版前跑这个 = check + test:browser:full + test:upgrade（三段都自带临时实例；
+npm run verify         # 发版前跑这个 = check + test:browser:full（都自带临时实例；
                        # 走查这一支发版跑**全档**，所以发版前的覆盖面比日常那次只多不少）
 ```
 
@@ -183,17 +184,17 @@ npm run verify         # 发版前跑这个 = check + test:browser:full + test:u
 ## 五、发布与版本
 
 - 版本号只在 `package.json` 的 `version` 写一次；服务端运行时读它，前端通过 `/api/health` 拿。**不要在第二处写死版本号。**
-- 发版固定**五个文件**：`npm run release` 一次出整包 `release/wms-<版本>-green.zip`（Windows，零安装）
+- 发版固定**三个文件**：`npm run release` 一次出整包 `release/wms-<版本>-green.zip`（Windows，零安装）
   与 `release/wms-<版本>-linux.tar.gz`（Linux 服务器，机器自己装 Node），
-  外加同平台的薄升级包 `wms-<版本>-upgrade-win.tar` / `wms-<版本>-upgrade-linux.tar`（给已经装好的机器用，
-  不带 node_modules/runtime/data，只带新生成的 Prisma Client），
-  以及 Windows 的 `release/wms-<版本>-setup.exe`（安装程序，给不懂技术的人；源就是绿色包那份暂存目录）。
-  只想打一个平台用 `--green` / `--linux`（`--green` 会连带出 setup.exe，因为它是同一个 Windows 目标）。
+  外加 Windows 的 `release/wms-<版本>-setup.exe`（安装程序，给不懂技术的人；源就是绿色包那份暂存目录）。
+  **2026-12-01 起不再出薄升级包**（原来每平台多两个 `wms-<版本>-upgrade-<win|linux>.tar`）：
+  覆盖安装不动 `data/`、备份恢复兜得住现场、更新本来就不常做，
+  不值得为省一次重装保留一条"换掉正在运行的程序文件"的路径。
   **别再恢复成"小包 / 含依赖 / 绿色版"三种模式** —— 多一条路只是让"这次发哪些文件"每次都要重新想一遍。
-  薄包与整包**从同一份暂存目录生成**，出包前 `node scripts/package-check.mjs upgrade <tar>` 逐文件核对清单与内容。
-- 发版：改 `version` → `npm run verify`（= `check` + `test:browser:full` + `test:upgrade`）→ `npm run release`
+
+- 发版：改 `version` → `npm run verify`（= `check` + `test:browser:full`）→ `npm run release`
   → `npm run test:installer`（真装 / 真覆盖 / 真卸载 —— 发版动作的一部分，不是可选的）
-  → 提交并打 tag → 五个文件一起传到 Gitee 发行版。
+  → 提交并打 tag → 三个文件一起传到 Gitee 发行版。
   发版细节与升级/回滚步骤以 [README.md 第九节](README.md) 和 [docs/运维手册.md](docs/运维手册.md) 为准，本文件不复述。
 - 打包机需要：Git Bash 的 **GNU tar**（Windows 自带的 bsdtar 会段错误并静默少文件）、
   **Inno Setup 6**（打 `Setup.exe` 用的 `ISCC.exe`；`winget install --id JRSoftware.InnoSetup -e` 装的是用户级，
@@ -202,12 +203,6 @@ npm run verify         # 发版前跑这个 = check + test:browser:full + test:u
   （`schema.prisma` 的 `binaryTargets` 里要有 Linux 目标，否则服务器上 PrismaClient 连不上库）。
   **跑 generate 之前必须先停服务**——运行中的进程占着查询引擎 DLL，替换会 `EPERM`，
   结果是"库是新 schema、Client 是旧的"，每个接口 500（见第四节）。
-- 发版固定**五个文件**：整包 `wms-<版本>-green.zip`（Windows）与 `wms-<版本>-linux.tar.gz`（Linux），
-  两个平台的薄升级包 `wms-<版本>-upgrade-win.tar` / `…-upgrade-linux.tar`，
-  外加 Windows 的 **`wms-<版本>-setup.exe`**（给不懂技术的人用的安装程序，见 `installer/wms.iss`）。
-  **`Setup.exe` 与绿色包必须同源**：`package-installer.mjs` 直接吃整包那份暂存目录，
-  所以它只在 `package.mjs` 的 Windows 那一轮末尾被调用；单独手工指一个目录打出来的东西
-  和绿色包不是同一套，而这不会报错。
 - 打完包之后要真验一次安装链路：`npm run test:installer`
   （真装到 `.artifacts\installer-*` → 放哨兵 → 真覆盖安装 → 真静默卸载，
   断言"覆盖安装不动 data\"与"卸载保留 data\"；它要弹一次 UAC，所以不进 `check`，也不进 `verify`
@@ -230,7 +225,7 @@ npm run verify         # 发版前跑这个 = check + test:browser:full + test:u
 | 项 | 现状 | 为什么不修 | 什么情况下要重新评估 |
 |---|---|---|---|
 | **型号档案页（`Product` 的界面入口）** | `Product` 整张表**没有任何界面入口**：`POST /products`、`PUT /products/:id`、`/products/:id/toggle` 三个端点都在，`web/src` 里的调用次数是 0。型号只能由采购入库 / 换绑自动新建，之后它的档案成本 / 售价 / 品牌 / 机型 / 屏幕 / 颜色 / 最低库存**只能在 API / 对接里改** | 他要的只是"改这一台机器"，而那件事已经由「单据中心 → 修改这台机器」覆盖（含这台自己的成本与备注）。做一页档案 CRUD，等于把"改一台"和"改整份档案、影响同型号 N 台"两个后果完全不同的动作摆进同一个界面，误操作面比它解决的问题大 | 出现"要批量纠正型号档案"的真实需求；或者自动新建的档案多到成本 / 售价空缺开始影响报表（**库存金额不受影响**，那一栏算的是每台机器自己的入库成本） |
-| **自动化测试工具不再扩容** | 停在 2026-12-01 这一版：`check`（24 条约定 + 471 项接口回归 + 65 项单元 + 18 项演示数据断言 + 并发 + 崩溃自愈 + 文档漂移 + queryKey / 入参 / DTO 契约）+ 九步界面自检（29 条真动作流程 + 随机漫游 + 两条只许变短的台账棘轮）+ 升级链路 + 安装链路 | 边际收益已经掉到零以下：本轮新加的三条判据里，**两条的第一版自己是错的**（指路词表收了字段名于是放过本次那个错；演示库那条"不在库不许有腿"摘掉半个条件照样全绿）。每加一条判据都要付维护费，而付的人是我，不是他 | 出现一次"他在演示 / 使用时点出来的缺陷，而现有任何判据都没红" —— 那不叫扩容，那叫补一条本来就该有的 |
+| **自动化测试工具不再扩容** | 停在 2026-12-01 这一版：`check`（24 条约定 + 432 项接口回归 + 44 项单元 + 18 项演示数据断言 + 并发 + 崩溃自愈 + 版本变化自动备份 + 结构同步四分支 + 文档漂移 + queryKey / 入参 / DTO 契约）+ 九步界面自检（29 条真动作流程 + 随机漫游 + 两条只许变短的台账棘轮）+ 安装链路（`test:installer`，要弹一次 UAC，只能人点） | 边际收益已经掉到零以下：本轮新加的三条判据里，**两条的第一版自己是错的**（指路词表收了字段名于是放过本次那个错；演示库那条"不在库不许有腿"摘掉半个条件照样全绿）。每加一条判据都要付维护费，而付的人是我，不是他 | 出现一次"他在演示 / 使用时点出来的缺陷，而现有任何判据都没红" —— 那不叫扩容，那叫补一条本来就该有的 |
 
 **"停在现在这个程度"具体是什么意思**：已有判据坏了要修、口径变了要跟着改（改了界面显示口径必须搜一遍谁在拿旧口径做判据），
 但**不要新增"再防一类错"的门禁**。要防的新错误形态，优先靠已有机制自动覆盖：接口层改动由 `test:docs` 与

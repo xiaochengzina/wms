@@ -5,14 +5,16 @@
  *   node scripts/package.mjs --green      只打 Windows 绿色包（内置 Node 运行时，解压即用）
  *   node scripts/package.mjs --linux      只打 Linux 服务器包（目标机器自己装了 Node）
  *
- * 每个平台在整包之外还出一个**薄升级包** `wms-<版本>-upgrade-<win|linux>.tar`：
- * 同一套代码但**不带** node_modules（只带新生成的 Prisma Client）、不带 runtime、不带 data。
- * 它是「系统设置 → 升级」那个入口的输入（见 docs/运维手册.md 的升级一节），
- * 已装好的机器换几个 MB 的文件就完事，不用整目录删了重解压。
- * 依赖变了薄包会被拒绝（清单里的依赖指纹和现场对不上），那时照旧用整包。
+ * 每个平台**只有一个产物**（整包）。Windows 另外多一个 Setup.exe（安装程序，给不懂技术的人），
+ * 它是同一份 staging 的另一种落地方式，不是第三种内容。
  *
- * 以前有三种模式（小包 / 含依赖 / 绿色版）。实际只会用到两个，而多出来那条路让
- * "这次该发哪些文件"变成每次都要重新想一遍的问题，所以收成两个固定产物。
+ * 以前每个平台还会在整包之外多出一个**薄升级包**（几 MB、不带 node_modules，给已装好的机器
+ * 在网页里换文件用），2026-12-01 随「小包升级」功能一起移除：覆盖安装不动 `data/`、
+ * 备份恢复能兜住现场，而更新本来就不是常做的事 —— 不值得为省一次重装，
+ * 保留一条"换掉正在运行的程序文件"的路径。发版清单因此从五个文件变三个。
+ *
+ * 以前有三种打包模式（小包 / 含依赖 / 绿色版）。实际只会用到两个，而多出来那条路让
+ * "这次该发哪些文件"变成每次都要重新想一遍的问题，所以收成固定产物。
  *
  * 两个包共同的三件事：
  *   1. 精简 node_modules：删掉纯前端和开发用的包（antd、react、typescript、vite、prisma CLI…），
@@ -26,15 +28,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { webIsStale } from './lib/instance.mjs';
-import { parseNodeMin } from '../src/shared/upgrade.ts';
 import { clientSchemaFreshness, describeClientFreshness } from '../src/server/lib/client-fresh.ts';
-import { buildUpgradePackage, listMigrations } from '../src/server/services/upgrade-package.ts';
 
 const ROOT = process.cwd();
 const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
 const VERSION = pkg.version;
-/** 薄升级包不带 Node 运行时，所以"这一版要求什么 Node"要写进清单让现场核对 */
-const NODE_MIN = parseNodeMin(pkg.engines?.node);
 
 const KNOWN_FLAGS = ['--green', '--linux', '--help'];
 // 未知参数以前是**静默忽略**的：`node scripts/package.mjs --hepl` 或者打错一个 flag，
@@ -51,10 +49,10 @@ if (process.argv.includes('--help')) {
     [
       '用法：node scripts/package.mjs [--green|--linux]',
       '',
-      '  （无参数）  两个平台各出两个包：整包 wms-<版本>-green.zip / wms-<版本>-linux.tar.gz',
-      '             + 薄升级包 wms-<版本>-upgrade-win.tar / wms-<版本>-upgrade-linux.tar',
-      '  --green     只打 Windows（整包 + 薄升级包；内置 Node 运行时，解压即用）',
-      '  --linux     只打 Linux（整包 + 薄升级包；目标机器自己装了 Node ≥ 22.18）',
+      '  （无参数）  两个平台各一个整包：wms-<版本>-green.zip / wms-<版本>-linux.tar.gz',
+      '             Windows 还多一个 wms-<版本>-setup.exe（安装程序，同一份 staging）',
+      '  --green     只打 Windows（内置 Node 运行时，解压即用；连带出 Setup.exe）',
+      '  --linux     只打 Linux（目标机器自己装了 Node ≥ 22.18）',
       '',
       '打包机需要：Git Bash 的 GNU tar、能访问 npm registry、以及跑过 npm run prisma -- generate',
       '（binaryTargets 里要有 Linux 目标，见 prisma/schema.prisma 的注释）。',
@@ -457,7 +455,8 @@ ${'='.repeat(46)}
     3. 保持这两个勾：「开机自动启动」「允许局域网其它电脑访问」
     4. 中途会弹一次「是否允许应用更改」，点「是」；最后点「完成」
   装完桌面上有「打开系统」图标，右下角有托盘图标，浏览器就能用。
-  **以后换版本不用重装**：网页「系统设置 → 系统升级」上传 wms-${VERSION}-upgrade-win.tar（约 8MB）就行。
+  **以后换版本**：拿新版本的 Setup.exe 直接覆盖安装即可 —— 它只换程序文件，
+    你的 data（数据库）、backups、logs 三处都不会动；装完先双击「更新数据库结构.bat」。
 
   下面【一】起是"绿色版手工解压"那条路 —— 只在两种情况下需要：公司策略拦安装程序，
   或者你想装到非常规位置。两种装法装出来的东西一模一样，之后的日常管理没有区别。
@@ -676,7 +675,6 @@ if (!fs.existsSync(path.join(ROOT, 'node_modules', '.prisma', 'client', 'index.j
 
 fs.mkdirSync(RELEASE_DIR, { recursive: true });
 const built = [];
-const upgradeBuilt = [];
 const setupBuilt = [];
 
 for (const target of TARGETS) {
@@ -776,29 +774,11 @@ for (const target of TARGETS) {
   built.push({ name: path.basename(archive), dir: mb(dirSize(stage)), file: mb(fs.statSync(archive).size), files: stageFiles });
   console.log(`  ✓ ${packed} 个文件全部入包`);
 
-  // ------------------------------------------------------------ 薄升级包
-  // 从**同一份 staging** 出发，只是换一种打包方式：少带 node_modules/runtime/data。
-  // 刻意不复用整包的压缩产物（那是"重装"），也不另起一份文件清单（那会漂移）——
-  // 薄包与整包内容必须同源，否则同一个版本的两条升级路线会给出不一样的东西。
-  console.log('  生成薄升级包（清单 + tar）…');
-  const upArchive = path.join(RELEASE_DIR, `wms-${VERSION}-upgrade-${linux ? 'linux' : 'win'}.tar`);
-  if (fs.existsSync(upArchive)) fs.rmSync(upArchive, { force: true });
-  const up = buildUpgradePackage({
-    stageDir: stage,
-    platform: linux ? 'linux' : 'win32',
-    version: VERSION,
-    migrations: listMigrations(path.join(stage, 'prisma')),
-    nodeMin: NODE_MIN,
-    builtWith: process.version,
-  });
-  fs.writeFileSync(upArchive, up.tar);
-  execFileSync(process.execPath, [path.join(ROOT, 'scripts', 'package-check.mjs'), 'upgrade', upArchive], { stdio: 'inherit' });
-  upgradeBuilt.push({
-    name: path.basename(upArchive),
-    file: mb(fs.statSync(upArchive).size),
-    files: up.manifest.files.length,
-    deps: up.manifest.depsFingerprint.slice(0, 12),
-  });
+  // （这里原来是"薄升级包"：清单 + tar，从同一份 staging 出发，约 8MB，
+  //   给已经装好的机器在网页里换文件用。2026-12-01 随小包升级功能一起移除 ——
+  //   覆盖安装不动 data/、备份恢复能兜住现场、而更新本来不常做，
+  //   不值得为省一次重装保留一条"换掉正在运行的程序文件"的路径。
+  //   结构怎么跟上代码，改由发布包里的「更新数据库结构.bat / .sh」负责，它动手前会先备份。）
 
   // ------------------------------------------------------------ 安装程序（只有 Windows）
   // 同样从**这份 staging** 出发：装出来的东西必须和绿色包逐文件相同，
@@ -815,14 +795,10 @@ console.log('');
 for (const b of built) {
   console.log(`  整包    ${b.name}  解压后 ${b.dir} → 压缩包 ${b.file}（${b.files} 个文件）`);
 }
-for (const u of upgradeBuilt) {
-  console.log(`  升级包  ${u.name}  ${u.file}（${u.files} 个文件，依赖指纹 ${u.deps}…）`);
-}
 for (const s of setupBuilt) {
   console.log(`  安装器  ${s.name}  ${s.file}（给不懂技术的人：双击 → 下一步 ×3 → 完成）`);
 }
 console.log('');
 console.log('  整包不含：data（除初始库）、backups、.env、node_modules 里的前端与开发依赖');
-console.log('  升级包不含：data、node_modules（新生成的 Prisma Client 除外）、runtime、backups、.env');
-console.log('  已装好的机器用升级包（网页「系统设置 → 系统升级」上传）；全新机器优先用 Setup.exe，绿色整包是备用路径');
+console.log('  已装好的机器更新 = 覆盖安装（Setup.exe 或整包解压，data/ 不动）；结构落后就跑「更新数据库结构.bat / .sh」');
 console.log('');

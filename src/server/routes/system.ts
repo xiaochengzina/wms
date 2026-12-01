@@ -6,8 +6,6 @@ import { currentUser, requirePermission, verifyPassword } from '../lib/auth.ts';
 import { prisma } from '../db.ts';
 import { writeAudit } from '../lib/audit.ts';
 import { makeUploadGate, makeUploadHandler, makeUploadParser } from '../lib/upload.ts';
-import { MAX_UPGRADE_BYTES } from '../services/upgrade.ts';
-import { upgradeApplyHandler, upgradeInspectHandler, upgradeRollbackHandler, upgradeStateHandler } from './system/upgrade.ts';
 import { MAX_UPLOAD_BYTES, applyRestoreAndRestart, prepareRestore, RESTORE_PHRASE } from '../services/restore.ts';
 import {
   BACKUP_DIR,
@@ -25,7 +23,7 @@ import { APP_VERSION } from '../version.ts';
 /**
  * 系统设置：自动备份 + 开机自启 + 体检报告。
  * 都是运维动作，权限收紧到 setting:write（管理员/主管）。
- * （升级那一族的 handler 在 `routes/system/upgrade.ts`，上传通道与它共用、实现在 `lib/upload.ts`。）
+ * （上传通道与已移除的升级功能共用过一条实现，现在只剩备份恢复那一族在用。）
  */
 const STARTED_AT = Date.now();
 
@@ -112,33 +110,11 @@ export default async function systemRoutes(app: FastifyInstance) {
     }, 900);
   });
 
-  // ---------------------------------------------------------------- 升级
-  // 判断口径在 `src/shared/upgrade.ts`（纯函数），IO 在 `services/upgrade*.ts`，
-  // handler 在 `routes/system/upgrade.ts` —— 这里只留注册，理由见那个文件的头。
-
-  app.addContentTypeParser('application/x-tar', makeUploadParser('upgrade', MAX_UPGRADE_BYTES, '升级包'));
-
-  /** 上传薄升级包（`.tar`）到临时区，返回 `uploadId`；三道闸与备份上传共用一份实现 */
-  app.post(
-    '/upgrade/upload',
-    {
-      preHandler: requirePermission('setting:write'),
-      preParsing: makeUploadGate(/\.tar$/i, '.tar', MAX_UPGRADE_BYTES, '升级包'),
-    },
-    makeUploadHandler({ action: 'UPGRADE_UPLOAD', targetType: 'System' }),
-  );
-
-  /** 这台机器现在的样子（版本 / 平台 / Node / 依赖指纹 / 迁移历史） */
-  app.get('/upgrade/state', { preHandler: requirePermission('setting:write') }, upgradeStateHandler);
-
-  /** 只读预检：会升到哪版、跑几条迁移、哪里不对劲 —— 什么都不改，所以不要口令 */
-  app.post('/upgrade/inspect', { preHandler: requirePermission('setting:write') }, upgradeInspectHandler);
-
-  /** 下令动手：ADMIN + 本人密码 + 逐字「升级系统」+ 必须刚预检过同一个包 */
-  app.post('/upgrade/apply', { preHandler: requirePermission('setting:write') }, upgradeApplyHandler);
-
-  /** 退到上一版：同一套闸，口令换成「回到上一版」（代码与库快照一起退，缺一就不是回退） */
-  app.post('/upgrade/rollback', { preHandler: requirePermission('setting:write') }, upgradeRollbackHandler);
+  // （这里原来是一整族「薄升级包」端点：upload / state / inspect / apply / rollback。
+  //   2026-12-01 随小包升级功能一起移除 —— 覆盖安装不动 data/、备份恢复能兜住现场，
+  //   而"更新不是常做的事"，不值得为它保留一条能换掉正在运行的程序文件的路径。
+  //   结构怎么跟上代码，改由 `scripts/sync-schema.mjs`（「更新数据库结构.bat / .sh」）承担，
+  //   它动手之前会先备份。接口清单与 AGENTS 第五节同步改了口径。）
 
   // ---------------------------------------------------------------- 备份
 

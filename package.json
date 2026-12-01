@@ -65,10 +65,9 @@
     "test:lint": "node scripts/lint-check.mjs",
     "test:conventions": "node scripts/conventions-check.mjs",
     "test:demo-data": "node scripts/demo-data-check.mjs",
-    "verify": "npm run check && npm run test:browser:full && npm run test:upgrade",
+    "verify": "npm run check && npm run test:browser:full",
     "test:querykey": "node scripts/querykey-check.mjs",
     "test:concurrency": "node scripts/concurrency-check.mjs",
-    "test:upgrade": "node scripts/upgrade-check.mjs",
     "test:installer": "node scripts/installer-check.mjs"
   },
   "dependencies": {

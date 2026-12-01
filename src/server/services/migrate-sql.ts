@@ -3,7 +3,12 @@
  *
  * 为什么必须自己跑：发布包按精简依赖打包，`prisma` CLI 与 schema engine 都被剪掉了
  * （`scripts/package.mjs` 的 PRUNE 清单），所以现场既跑不了 `npm run db:migrate`，
- * 也不该指望用户去开发机上补 —— 升级器停服的这几分钟就是执行结构变更的唯一窗口。
+ * 也不该指望用户去开发机上补。
+ *
+ * 2026-12-01 小包升级器移除之后，**这里是发布路径上唯一能执行完整迁移 SQL 的地方**，
+ * 消费者是 `scripts/sync-schema.mjs`（「更新数据库结构.bat / .sh」）。
+ * 文件名从 `upgrade-migrate.ts` 改成这个：它不属于升级功能，它属于"结构怎么跟上代码"，
+ * 而这件事在移除之后反而更重要 —— 留着 "upgrade" 这个名字，下一个人会以为它跟着一起没用了。
  *
  * 三条口径写在下面，都是有意选择，不是"先这么写着"：
  *
@@ -11,7 +16,7 @@
  *    Prisma 生成的 RedefineTables 形状带 `PRAGMA foreign_keys=OFF` / `defer_foreign_keys=ON`，
  *    而 SQLite **在事务里会忽略这两条 PRAGMA** —— 套上事务反而会让"建新表→删旧表→改名"
  *    在的外键约束下当场失败。不套事务和现在「更新数据库结构.bat」(`sync-schema.mjs`) 的行为一致。
- *    中间断掉的后果由升级器兜：动手前已经 `VACUUM INTO` 了一份库，失败连库一起退回。
+ *    中间断掉的后果由调用方兜：`sync-schema.mjs` 动手之前先 `VACUUM INTO` 备份一份库，失败就整体不往下走。
  *
  * 2. **按引号/注释切分**，不是简单 `split(';')`。
  *    迁移 SQL 里有中文注释、`DEFAULT 'IN_STOCK'` 这样的字符串、以及 `'LEGACY:' || "id"` 这种
@@ -31,6 +36,27 @@ import { prisma } from '../db.ts';
 
 // 抽「这条迁移应该留下什么」是纯逻辑，住在 src/shared/migration-artifacts.ts（那边能被单测直接打）
 export { expectedArtifacts, type MigrationArtifacts } from '../../shared/migration-artifacts.ts';
+
+/**
+ * `prisma/migrations/<时间戳>_<名字>/migration.sql` 的目录名，升序。
+ *
+ * 为什么住在这儿而不是"打包那份清单"里：`sync-schema.mjs` 要知道"哪些迁移还没跑"，
+ * 而判断"什么算一条迁移"（目录里必须有 migration.sql）必须和发版时写进清单的那份**同一个实现**。
+ * 两边各写一遍就会出现"清单认为有 10 条、现场只跑 9 条"那种分叉 ——
+ * 原来它住在 `upgrade-package.ts`，那个文件随小包升级一起删了，就搬到这里来。
+ */
+export function listMigrations(prismaDir: string): string[] {
+  const dir = path.join(prismaDir, 'migrations');
+  try {
+    return fs
+      .readdirSync(dir, { withFileTypes: true })
+      .filter((d) => d.isDirectory() && fs.existsSync(path.join(dir, d.name, 'migration.sql')))
+      .map((d) => d.name)
+      .sort();
+  } catch {
+    return [];
+  }
+}
 
 /** 建历史表 —— 语句与 `scripts/baseline-migrations.ts` 逐字一致 */
 const ENSURE_TABLE = `
@@ -158,7 +184,8 @@ export async function appliedMigrationNames(): Promise<string[]> {
 
 /**
  * 执行待跑迁移。任何一条失败都直接抛，**不做半成品修补** ——
- * 库的现场留给升级器：它手上有动手前的库快照，退回即可。
+ * 现场交给调用方：`sync-schema.mjs` 动手之前已经 `VACUUM INTO` 备份过一份库，
+ * 半成品的恢复办法就是那份备份，而不是在这里猜着补几列。
  */
 export async function runPendingMigrations(migrationsDir: string, pending: string[]): Promise<AppliedMigration[]> {
   if (!pending.length) return [];

@@ -28,10 +28,10 @@ import {
   appliedMigrationNames,
   historyTableExists,
   runPendingMigrations,
-} from '../src/server/services/upgrade-migrate.ts';
-// `listMigrations` 从 upgrade-package 取，而不是自己 readdir：薄包清单、预检、这里必须共用同一份「什么算一条迁移」。
-// 各写一遍就会出现「预检认为有 10 条、这里只跑 9 条」那种分叉。
-import { listMigrations } from '../src/server/services/upgrade-package.ts';
+} from '../src/server/services/migrate-sql.ts';
+// `listMigrations` 也来自同一个模块：什么算一条迁移，必须和登记历史时用的是同一份判断，
+// 各写一遍就会出现「那边认为有 10 条、这里只跑 9 条」那种分叉
+import { listMigrations } from '../src/server/services/migrate-sql.ts';
 import { createBackup } from '../src/server/services/backup.ts';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');

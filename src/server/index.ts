@@ -8,7 +8,7 @@
  * **两个顶层端点的注册必须留在这个文件里**（`/api/health`、`/api/system/shutdown`）：
  * `scripts/docs-drift-check.mjs` 只静态扫 `src/server/index.ts` 的这一层
  * 和 `src/server/routes/**`，挪走就等于把这两个端点从文档门禁里摘掉（见 AGENTS.md 第一节）。
- * 同理，`shutdown()` 也留在这里：`routes/system/upgrade.ts`、`services/relaunch.ts`、
+ * 同理，`shutdown()` 也留在这里：`services/relaunch.ts`、
  * `services/restore.ts` 三处是 `await import('../index.ts')` 动态取它的。
  */
 import Fastify, { type FastifyInstance } from 'fastify';

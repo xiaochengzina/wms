@@ -65,7 +65,8 @@ async function uploadRaw<T>(path: string, file: File, contentType = 'application
     method: 'POST',
     credentials: 'include',
     headers: {
-      // 备份与升级包各自绑定一个 Content-Type（服务端按它选解析器与体积上限），
+      // 每种上传各自绑定一个 Content-Type（服务端按它选解析器与体积上限；
+      // 升级包那一种已于 2026-12-01 移除，参数留着是因为选择器与上限这套机制还在用），
       // 所以这里必须能传，不能两条路都写死 octet-stream
       'Content-Type': contentType,
       'X-File-Name': encodeURIComponent(file.name),

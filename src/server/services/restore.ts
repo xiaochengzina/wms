@@ -52,15 +52,18 @@ export const MAX_UPLOAD_BYTES = (() => {
 })();
 
 /**
- * 落盘上传的两种东西：**备份**（.db）与**升级包**（.tar）。
- * 共用一条流式落盘的路，但前缀和扩展名各管各的：`upgrade-upload-*.tar` 永远不该被
- * 恢复流程当候选库读，反过来也一样，所以 id 的形状里就把这一对绑死（见 resolveUpload）。
+ * 落盘上传的东西：**备份文件**（.db）。
+ *
+ * 这里原来还有第二种 —— 薄升级包（.tar），前缀与扩展名和备份成对绑定，
+ * 拿 `upgrade-*` 去恢复、或拿 `restore-*` 去升级都在门口就挡住。2026-12-01 升级功能移除后
+ * 只剩这一种，那对绑定也就没有对象了；**成对校验的实现留在 `lib/upload.ts` 与它的注释里**，
+ * 将来若再加一种上传物，那段形状约定仍然是要照抄的口径。
  */
-export type UploadKind = 'restore' | 'upgrade';
-const UPLOAD_EXT: Record<UploadKind, string> = { restore: 'db', upgrade: 'tar' };
+export type UploadKind = 'restore';
+const UPLOAD_EXT: Record<UploadKind, string> = { restore: 'db' };
 
 /** 上传落地的临时文件名：`uploadId` 必须整体匹配这个形状，不接受任何调用方拼出来的路径 */
-const UPLOAD_ID = /^(restore|upgrade)-upload-\d{13,}-[0-9a-f]{16}\.(db|tar)$/;
+const UPLOAD_ID = /^restore-upload-\d{13,}-[0-9a-f]{16}\.db$/;
 
 /** 没人来取的上传临时文件留多久（上传完又关掉页面、或中途失败） */
 const UPLOAD_TTL_MS = 30 * 60 * 1000;
@@ -85,7 +88,7 @@ export function newUploadTarget(kind: UploadKind): { file: string; uploadId: str
 /**
  * 清掉过期没人取的上传临时文件。
  *
- * 只认 `restore-upload-*` / `upgrade-upload-*` 这两个前缀，绝不碰 `restore-candidate-*`
+ * 只认 `restore-upload-*`（以及历史遗留的 `upgrade-upload-*`）这两个前缀，绝不碰 `restore-candidate-*`
  * （那是正在换的正式库副本）和正式库本身。
  */
 export function sweepUploads(): number {
@@ -94,6 +97,9 @@ export function sweepUploads(): number {
     const dir = dataDir();
     const cutoff = Date.now() - UPLOAD_TTL_MS;
     for (const f of fs.readdirSync(dir)) {
+      // `upgrade-upload-*` 这个前缀要**继续扫**：升级功能已经移除，但装着的机器上
+      // 可能还留着以前传上来没被取走的包（每个 7MB 左右）。没有别人会清它，
+      // 而"删掉一个功能之后现场留垃圾"是会被下一次磁盘告警翻出来的旧账。
       if (!f.startsWith('restore-upload-') && !f.startsWith('upgrade-upload-')) continue;
       const p = path.join(dir, f);
       try {
@@ -114,10 +120,12 @@ export function sweepUploads(): number {
 
 /** 把 uploadId 解析成磁盘上的路径；形状不对一律拒绝 */
 export function resolveUpload(uploadId: string, kind: UploadKind, label = '备份'): { file: string; size: number } {
-  const m = UPLOAD_ID.exec(uploadId ?? '');
-  if (!m) throw badRequest('uploadId 不合法（不是本服务生成的上传临时文件）');
-  // 前缀与扩展名必须成对：拿着 upgrade-* 去恢复、或拿着 restore-* 去升级，都该在门口就挡住
-  if (m[1] !== kind || m[2] !== UPLOAD_EXT[kind]) throw badRequest(`uploadId 不是${label}的上传文件`);
+  if (!UPLOAD_ID.test(uploadId ?? '')) throw badRequest('uploadId 不合法（不是本服务生成的上传临时文件）');
+  // 这里原来还有一道"前缀与扩展名成对"的校验（拿 upgrade-* 去恢复、拿 restore-* 去升级都要在门口挡住）。
+  // 上传只剩一种之后那道校验没有对照对象了，**但它防的形状还在**：将来再加第二种上传物时，
+  // 必须把成对校验一起加回来，并且同时恢复接口回归里那两条交叉误用的断言 ——
+  // 否则"用错文件"的表现是拿着一份不是预期的东西继续往下走，而不是被拒。
+  void UPLOAD_EXT; void kind;
   const file = path.join(dataDir(), uploadId);
   if (!file.startsWith(dataDir())) throw badRequest('uploadId 不合法');
   if (!fs.existsSync(file)) throw notFound(`上传的${label}已经不在了（超时被清理或服务重启过），请重新上传`);

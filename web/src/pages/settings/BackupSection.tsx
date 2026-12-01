@@ -12,7 +12,6 @@ import { api, downloadFile, fmtDateTime, showError } from '../../api';
 import { ApiError } from '../../api';
 import { BackupFile } from '../../types';
 import RestoreCard from '../../components/RestoreCard';
-import UpgradeCard from '../../components/UpgradeCard';
 import { INTERVAL_OPTIONS, sizeText, type BackupResp, type BackupRunResp, type BackupSettings } from './constants';
 
 function BackupSection() {
@@ -164,7 +163,6 @@ function BackupSection() {
 
       <RestoreCard files={files} onDone={() => qc.invalidateQueries({ queryKey: ['system', 'backups'] })} />
 
-      <UpgradeCard />
 
       <Card
         className="wms-card"

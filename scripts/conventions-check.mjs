@@ -436,7 +436,7 @@ const SIZE_BASELINE = {
 // `const PHRASE = '恢复数据'` —— 这条规则上线时第一次跑就把它点出来了。）
 {
   const PHRASES = ['恢复数据', '升级系统', '回到上一版'];
-  const ALLOWED = new Set(['src/shared/constants.ts', 'src/shared/upgrade.ts']);
+  const ALLOWED = new Set(['src/shared/constants.ts']);
   const hits = [];
   // 只扫 src（前后端都扫）；scripts/ 里的自检**本来就该把期望口令写出来**，那是断言不是定义
   for (const dir of ['src', 'web']) {
@@ -461,7 +461,7 @@ const SIZE_BASELINE = {
       label: '破坏性操作的确认口令只许在 src/shared 定义一份',
       hits,
       hint:
-        '「恢复数据」在 src/shared/constants.ts，「升级系统」/「回到上一版」在 src/shared/upgrade.ts。'
+        '「恢复数据」在 src/shared/constants.ts。（「升级系统」/「回到上一版」原来在 src/shared/upgrade.ts，随小包升级功能于 2026-12-01 移除。）'
         + '界面提示与后端比对必须是同一个字符串 —— 抄两份时改一处不会报错，只会变成界面写着 A、后端要 B。',
     });
   } else notes.push('✓ 破坏性操作的确认口令只有一份定义');

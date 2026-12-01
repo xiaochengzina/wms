@@ -33,44 +33,5 @@ export interface AuditRow {
   ip?: string | null;
 }
 
-export interface UpgradeState {
-  version: string;
-  platform: 'win32' | 'linux';
-  nodeVersion: string;
-  depsFingerprint: string;
-  appliedMigrations: string[];
-  hasMigrationHistory: boolean;
-  maxUploadBytes: number;
-  /** 上一次升级/回退做到哪了；从没做过是 null */
-  pending: UpgradePending | null;
-  rollback: { canRollback: boolean; prevVersion: string | null; whyNot: string | null };
-}
 
-export interface UpgradePending {
-  mode: 'upgrade' | 'rollback';
-  phase: 'staged' | 'backed-up' | 'swapping' | 'migrating' | 'verifying' | 'done' | 'failed-rolled-back' | 'failed-needs-human';
-  uploadId?: string;
-  from: string;
-  to: string;
-  pendingMigrations: string[];
-  createdAt: string;
-  updatedAt: string;
-  log: string[];
-  error?: string;
-  snapshot?: string;
-}
 
-export interface UpgradeInspect {
-  ok: boolean;
-  problems: string[];
-  warnings: string[];
-  summary: string;
-  from: string;
-  to: string;
-  pendingMigrations: string[];
-  extraMigrations: string[];
-  files: number;
-  bytes: number;
-  manifest: { version: string; builtAt: string; platform: string; migrations: string[]; files: number; bytes: number; nodeMin: [number, number] };
-  source: string;
-}
