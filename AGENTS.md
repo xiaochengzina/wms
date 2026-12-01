@@ -59,7 +59,7 @@ npm run db:migrate     # 已经包含 generate，见下
 **自检的临时实例现在也用 `migrate deploy` 建库**（2026-11-28 起，以前是 `db push`，见 `scripts/lib/instance.mjs`）。
 两个好处：改完 `schema.prisma` 忘了生成迁移，`npm run check` 会在建库这一步直接红，
 而不是"db push 把表建出来了、于是没人发现"；以及临时实例**带着迁移历史**，
-和绿色包内置库一样 —— 薄升级那套判断（哪些迁移还没跑）在自检里才测得到真实现实。
+和发布包的内置库一样 —— 薄升级那套判断（哪些迁移还没跑）在自检里才测得到真实现实。
 代价是每条自检多花一两秒建库（`check` 与各段耗时**只在 `docs/工程门禁.md` §一 记一份**，这里不抄 —— 抄第二次就一定对不上）。
 
 顺带一条已修的判据缺陷（同一天）：`db:baseline` 以前把 RedefineTables 的**中间表名**
@@ -184,21 +184,23 @@ npm run verify         # 发版前跑这个 = check + test:browser:full（都自
 ## 五、发布与版本
 
 - 版本号只在 `package.json` 的 `version` 写一次；服务端运行时读它，前端通过 `/api/health` 拿。**不要在第二处写死版本号。**
-- 发版固定**三个文件**：`npm run release` 一次出整包 `release/wms-<版本>-green.zip`（Windows，零安装）
-  与 `release/wms-<版本>-linux.tar.gz`（Linux 服务器，机器自己装 Node），
-  外加 Windows 的 `release/wms-<版本>-setup.exe`（安装程序，给不懂技术的人；源就是绿色包那份暂存目录）。
+- 发版固定**两个文件**：`npm run release` 一次出 `release/wms-<版本>-linux.tar.gz`
+  （Linux 服务器，机器自己装 Node）与 `release/wms-<版本>-setup.exe`（Windows 安装程序，给不懂技术的人）。
+  **Windows 不再有绿色解压 zip**（2026-12-01 定，在那之前是三个文件）：Setup.exe 的源那份 staging
+  照旧会建（`release/wms-<版本>-win`，安装程序的镜像 = 它去掉 `data/backups/logs`），只是不再压出去。
   **2026-12-01 起不再出薄升级包**（原来每平台多两个 `wms-<版本>-upgrade-<win|linux>.tar`）：
   覆盖安装不动 `data/`、备份恢复兜得住现场、更新本来就不常做，
   不值得为省一次重装保留一条"换掉正在运行的程序文件"的路径。
-  **"覆盖安装不动 `data/`"是谁保证的，别记成"Inno 的属性"**：三个产物都不带 `data/wms.db`，
+  **"覆盖安装不动 `data/`"是谁保证的，别记成"Inno 的属性"**：两个产物都不带 `data/wms.db`，
   首启由 `src/server/boot.mjs` 从 `data/wms-template.db` 建库（`package-check` 断言包里不许有这个文件，
   少模板则当场红）。同一天之前，整包带着建好的空库，而《安装说明》只写了一句"不要覆盖 data/"——
   Linux 上照字面解压就把现场数据库换掉了，且服务照常启动不报错。
-  **别再恢复成"小包 / 含依赖 / 绿色版"三种模式** —— 多一条路只是让"这次发哪些文件"每次都要重新想一遍。
+  **别再恢复成"小包 / 含依赖 / 绿色版"三种模式，也别把 Windows 的解压 zip 加回来** ——
+  多一条路只是让"这次发哪些文件"每次都要重新想一遍（2026-12-01 一天之内连着删了两条：薄升级包、绿色 zip）。
 
 - 发版：改 `version` → `npm run verify`（= `check` + `test:browser:full`）→ `npm run release`
   → `npm run test:installer`（真装 / 真覆盖 / 真卸载 —— 发版动作的一部分，不是可选的）
-  → 提交并打 tag → 三个文件一起传到 Gitee 发行版。
+  → 提交并打 tag → 两个文件一起传到 Gitee 发行版。
   发版细节与升级/回滚步骤以 [README.md 第九节](README.md) 和 [docs/运维手册.md](docs/运维手册.md) 为准，本文件不复述。
 - 打包机需要：Git Bash 的 **GNU tar**（Windows 自带的 bsdtar 会段错误并静默少文件）、
   **Inno Setup 6**（打 `Setup.exe` 用的 `ISCC.exe`；`winget install --id JRSoftware.InnoSetup -e` 装的是用户级，

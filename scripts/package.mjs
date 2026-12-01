@@ -1,17 +1,20 @@
 /**
- * 打包发布 —— 固定两个包：
+ * 打包发布 —— 固定**两个产物**：
  *
- *   node scripts/package.mjs              两个都打（发版就是这条）
- *   node scripts/package.mjs --green      只打 Windows 绿色包（内置 Node 运行时，解压即用）
+ *   node scripts/package.mjs              两个平台都打（发版就是这条）
+ *   node scripts/package.mjs --win        只打 Windows（出 Setup.exe）
  *   node scripts/package.mjs --linux      只打 Linux 服务器包（目标机器自己装了 Node）
  *
- * 每个平台**只有一个产物**（整包）。Windows 另外多一个 Setup.exe（安装程序，给不懂技术的人），
- * 它是同一份 staging 的另一种落地方式，不是第三种内容。
+ * 产物就两个：`wms-<版本>-linux.tar.gz` 与 `wms-<版本>-setup.exe`。
+ * Windows 这一侧**不再压绿色 zip**（2026-12-01 定）：staging 目录照旧要建 —— 它就是
+ * Setup.exe 的源（镜像 = staging 去掉 `data/backups/logs`），删的只是"再压一份 98.6MB 的
+ * 解压版让运维手工摆"这条路径。少一条路就少一次"这次到底发哪几个文件"的重新想。
  *
  * 以前每个平台还会在整包之外多出一个**薄升级包**（几 MB、不带 node_modules，给已装好的机器
  * 在网页里换文件用），2026-12-01 随「小包升级」功能一起移除：覆盖安装不动 `data/`、
  * 备份恢复能兜住现场，而更新本来就不是常做的事 —— 不值得为省一次重装，
- * 保留一条"换掉正在运行的程序文件"的路径。发版清单因此从五个文件变三个。
+ * 保留一条"换掉正在运行的程序文件"的路径。发版清单因此从五个文件变三个，
+ * 同一天的第二笔又把 Windows 的解压版去掉，于是变成现在这两个。
  *
  * 以前有三种打包模式（小包 / 含依赖 / 绿色版）。实际只会用到两个，而多出来那条路让
  * "这次该发哪些文件"变成每次都要重新想一遍的问题，所以收成固定产物。
@@ -36,25 +39,27 @@ const ROOT = process.cwd();
 const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
 const VERSION = pkg.version;
 
-const KNOWN_FLAGS = ['--green', '--linux', '--help'];
+const KNOWN_FLAGS = ['--win', '--linux', '--help'];
 // 未知参数以前是**静默忽略**的：`node scripts/package.mjs --hepl` 或者打错一个 flag，
 // 不会报任何问题，而是闷头把两个包都打一遍（robocopy + tar，几分钟，还覆盖 release/）。
 // 发版脚本的默认行为不该是"看不懂的参数就当没看见"。
 const unknown = process.argv.slice(2).filter((a) => !KNOWN_FLAGS.includes(a));
 if (unknown.length) {
   console.error(`✗ 不认识的参数：${unknown.join(' ')}`);
-  console.error('  可用：（无参数=两个包都打）--green 只打 Windows 绿色包，--linux 只打 Linux 服务器包');
+  console.error('  可用：（无参数=两个平台都打）--win 只出 Windows 的 Setup.exe，--linux 只打 Linux 服务器包');
   process.exit(1);
 }
 if (process.argv.includes('--help')) {
   console.log(
     [
-      '用法：node scripts/package.mjs [--green|--linux]',
+      '用法：node scripts/package.mjs [--win|--linux]',
       '',
-      '  （无参数）  两个平台各一个整包：wms-<版本>-green.zip / wms-<版本>-linux.tar.gz',
-      '             Windows 还多一个 wms-<版本>-setup.exe（安装程序，同一份 staging）',
-      '  --green     只打 Windows（内置 Node 运行时，解压即用；连带出 Setup.exe）',
+      '  （无参数）  两个产物：wms-<版本>-linux.tar.gz + wms-<版本>-setup.exe',
+      '  --win       只出 Windows 安装程序（内置 Node 运行时；staging 目录是它的源，照旧会建）',
       '  --linux     只打 Linux（目标机器自己装了 Node ≥ 22.18）',
+      '',
+      'Windows 不再有解压版：2026-12-01 定为发版只出两个文件。真要一份免管理员的目录树，',
+      '出包后 release\\wms-<版本>-win 那份 staging 就在盘上，自己压一个即可（它不是发版产物）。',
       '',
       '打包机需要：Git Bash 的 GNU tar、能访问 npm registry、以及跑过 npm run prisma -- generate',
       '（binaryTargets 里要有 Linux 目标，见 prisma/schema.prisma 的注释）。',
@@ -64,11 +69,11 @@ if (process.argv.includes('--help')) {
   process.exit(0);
 }
 
-const TARGETS = process.argv.includes('--green')
-  ? ['green']
+const TARGETS = process.argv.includes('--win')
+  ? ['win']
   : process.argv.includes('--linux')
     ? ['linux']
-    : ['green', 'linux'];
+    : ['win', 'linux'];
 
 const RELEASE_DIR = path.join(ROOT, 'release');
 const mb = (bytes) => `${(bytes / 1024 / 1024).toFixed(1)} MB`;
@@ -478,14 +483,14 @@ function buildLinux(stage) {
 
 // ---------------------------------------------------------------- 安装说明
 function notes(target) {
-  if (target === 'green') {
+  if (target === 'win') {
     return `笔记本电脑仓库管理系统 v${VERSION} —— Windows 部署与日常管理
 ${'='.repeat(46)}
 
-不用装任何东西：Node 运行时、依赖、数据库都在包里。
+不用装任何东西：Node 运行时、依赖、数据库模板都在包里，首次启动自动建库。
 
-【〇、推荐装法：双击 Setup.exe】
-  同一个版本还出一个 wms-${VERSION}-setup.exe（发版包里的第五个文件），给不懂技术的人用：
+【〇、怎么装：双击 Setup.exe】
+  **Windows 这一侧只发一个产物**：wms-${VERSION}-setup.exe（2026-12-01 起不再有绿色解压 zip）。
     1. 双击 Setup.exe
     2. 一路「下一步」——默认装到 D:\\WMS，数据也在同一个目录的 data\\ 里
     3. 保持这两个勾：「开机自动启动」「允许局域网其它电脑访问」
@@ -494,11 +499,14 @@ ${'='.repeat(46)}
   **以后换版本**：拿新版本的 Setup.exe 直接覆盖安装即可 —— 它只换程序文件，
     你的 data（数据库）、backups、logs 三处都不会动；装完先双击「更新数据库结构.bat」。
 
-  下面【一】起是"绿色版手工解压"那条路 —— 只在两种情况下需要：公司策略拦安装程序，
-  或者你想装到非常规位置。两种装法装出来的东西一模一样，之后的日常管理没有区别。
+  下面【一】起是**装好之后**的日常管理（安装程序把这一套摆进 D:\\WMS 就是这个样子）。
+  如果你拿到的是别人直接拷过来的整个目录（没走安装程序），做法相同：把文件夹放到
+  比如 D:\\WMS（路径建议用英文，别放在网盘同步目录里），然后双击 WMS-Tray.exe。
+  注意那条隐形区别：**目录不是安装程序放的，就没有卸载项、也不会自动开机启动**，
+  需要自启的话在托盘右键里勾一下（它调的是同一个开关）。
 
 【一、开始用（三步）】
-  1. 把整个文件夹解压到比如 D:\\WMS
+  1. 装到比如 D:\\WMS（Setup.exe 默认就是这个位置）
      （路径建议用英文，别放桌面或压缩包里直接双击）
   2. 双击 WMS-Tray.exe —— 任务栏右下角出现一个小图标，服务已在后台跑起来了。
      **以后所有操作都在这个图标上完成，不需要任何命令行。**
@@ -672,7 +680,7 @@ ${'='.repeat(46)}
 }
 
 // ---------------------------------------------------------------- 主流程
-console.log(`\n打包 v${VERSION}：${TARGETS.map((t) => (t === 'green' ? 'Windows 绿色包' : 'Linux 服务器包')).join(' + ')}\n`);
+console.log(`\n打包 v${VERSION}：${TARGETS.map((t) => (t === 'win' ? 'Windows（Setup.exe）' : 'Linux 服务器包')).join(' + ')}\n`);
 
 if (!fs.existsSync(path.join(ROOT, 'dist', 'web', 'index.html'))) {
   console.error('dist/web 不存在，先跑 npm run build');
@@ -723,11 +731,15 @@ const setupBuilt = [];
 for (const target of TARGETS) {
   const linux = target === 'linux';
   const stage = path.join(RELEASE_DIR, `wms-${VERSION}-${target}`);
-  const archive = path.join(RELEASE_DIR, `wms-${VERSION}-${target}${linux ? '.tar.gz' : '.zip'}`);
-  console.log(`\n—— ${linux ? 'Linux 服务器包' : 'Windows 绿色包'} ——`);
+  // Windows 这一侧没有压缩包：它的产物是 Setup.exe（下面从**这份 staging** 生成），
+  // 所以 archive 只对 Linux 存在。以前这里还会压一个 wms-<版本>-green.zip。
+  const archive = linux ? path.join(RELEASE_DIR, `wms-${VERSION}-linux.tar.gz`) : null;
+  console.log(`\n—— ${linux ? 'Linux 服务器包' : 'Windows（Setup.exe）'} ——`);
 
   fs.rmSync(stage, { recursive: true, force: true });
-  if (fs.existsSync(archive)) fs.rmSync(archive, { force: true });
+  if (archive && fs.existsSync(archive)) fs.rmSync(archive, { force: true });
+  // 上一版（改名之前）留下的解压包要清掉：留在 release/ 里会被当成"本轮产物"数一遍
+  fs.rmSync(path.join(RELEASE_DIR, `wms-${VERSION}-green.zip`), { force: true });
   fs.mkdirSync(stage, { recursive: true });
 
   for (const item of [...SHARED_INCLUDE, ...(linux ? [] : WINDOWS_ONLY)]) {
@@ -765,14 +777,14 @@ for (const target of TARGETS) {
   });
 
   // ------------------------------------------------------------ 压缩
-  // 打包机制两个包共用一套断言：条目数必须等于目录里的文件数。
+  // 压缩这一步只有 Linux 有：条目数必须等于目录里的文件数。
   // 试过系统自带的 bsdtar：在这套 node_modules 上会段错误（0xC0000005），
   // 产物少 300~1500 个文件却仍然"看着像成功" —— 这类静默少文件比直接报错危险得多。
   const stageFiles = countFiles(stage);
-  console.log('  压缩中…');
-  // 不写初值：两条分支各自都会赋值，而下面那句比较才是判据 ——
+  // 不写初值：赋值与判据都在下面 `if (linux)` 那一支里 ——
   // 留个 -1 当哨兵反而会让"哪条分支没跑"这种问题被哨兵值掩盖成"少了一个文件"
   let packed;
+  if (linux) console.log('  压缩中…');
   if (linux) {
     const tar = gnuTar();
     // 全部用相对路径 + cwd：GNU tar 在 Git Bash 下拿到 `D:\...` 这种绝对路径会写失败
@@ -790,42 +802,22 @@ for (const target of TARGETS) {
         .split('\n').filter((l) => l && !l.endsWith('/')).length,
     );
   } else {
-    // 不用 `Compress-Archive`：它把条目名写成**反斜杠**，而 zip 规范（APPNOTE 4.6）要求正斜杠。
-    // 资源管理器和 7-Zip 认反斜杠，换别的解压器（unzip、Python zipfile、Mac 归档工具）解出来
-    // 就是一堆乱码文件名 —— 现象是"这个包坏了"，而打包这台机器上验过一切正常，最难联想到原因。
-    const zipPs = [
-      `$ErrorActionPreference='Stop'`,
-      'Add-Type -AssemblyName System.IO.Compression; Add-Type -AssemblyName System.IO.Compression.FileSystem',
-      `$root=(Resolve-Path -LiteralPath '${stage}').Path.TrimEnd('\\')`,
-      `$pre=(Split-Path -Leaf $root)+'/'`,
-      `$dst='${archive}'`,
-      'if (Test-Path -LiteralPath $dst) { Remove-Item -LiteralPath $dst -Force }',
-      '$fs=[IO.File]::Open($dst,[IO.FileMode]::Create)',
-      'try {',
-      '  $arc=New-Object IO.Compression.ZipArchive($fs,[IO.Compression.ZipArchiveMode]::Create)',
-      '  try {',
-      '    $n=0',
-      "    foreach ($f in [IO.Directory]::GetFiles($root,'*',[IO.SearchOption]::AllDirectories)) {",
-      "      $rel=$pre+$f.Substring($root.Length+1).Replace('\\','/')",
-      '      [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($arc,$f,$rel,[IO.Compression.CompressionLevel]::Optimal) | Out-Null',
-      '      $n++',
-      '    }',
-      '    Write-Output "entries=$n"',
-      '  } finally { $arc.Dispose() }',
-      '} finally { $fs.Dispose() }',
-    ].join('; ');
-    const zipOut = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', zipPs], {
-      encoding: 'utf8',
-    });
-    packed = Number((String(zipOut).match(/entries=(\d+)/) ?? [])[1] ?? -1);
+    // 这里原来压 wms-<版本>-green.zip（PowerShell 的 ZipFileExtensions，
+    // 刻意不用 Compress-Archive —— 它把条目名写成反斜杠，unzip / Python zipfile /
+    // Mac 归档工具解出来就是一堆乱码文件名）。2026-12-01 定为发版只出两个文件，
+    // Windows 这一侧不再压解压包：产物是下面那份 Setup.exe，等价断言换成
+    // 「ISCC 逐文件数 == 镜像文件数」（scripts/package-installer.mjs 里）。
   }
-  if (packed !== stageFiles) {
-    console.error(`✗ 压缩条目数 ${packed} ≠ 目录文件数 ${stageFiles}，这个包不能用`);
-    process.exit(1);
+  if (linux) {
+    if (packed !== stageFiles) {
+      console.error(`✗ 压缩条目数 ${packed} ≠ 目录文件数 ${stageFiles}，这个包不能用`);
+      process.exit(1);
+    }
+    built.push({ name: path.basename(archive), dir: mb(dirSize(stage)), file: mb(fs.statSync(archive).size), files: stageFiles });
+    console.log(`  ✓ ${packed} 个文件全部入包`);
+  } else {
+    console.log(`  staging ${stageFiles} 个文件就位（它就是 Setup.exe 的源，不再另压解压包）`);
   }
-
-  built.push({ name: path.basename(archive), dir: mb(dirSize(stage)), file: mb(fs.statSync(archive).size), files: stageFiles });
-  console.log(`  ✓ ${packed} 个文件全部入包`);
 
   // （这里原来是"薄升级包"：清单 + tar，从同一份 staging 出发，约 8MB，
   //   给已经装好的机器在网页里换文件用。2026-12-01 随小包升级功能一起移除 ——
@@ -852,6 +844,7 @@ for (const s of setupBuilt) {
   console.log(`  安装器  ${s.name}  ${s.file}（给不懂技术的人：双击 → 下一步 ×3 → 完成）`);
 }
 console.log('');
-console.log('  整包不含：data（只带空库模板，首次启动自己建库）、backups、.env、node_modules 里的前端与开发依赖');
-console.log('  已装好的机器更新 = 覆盖安装（Setup.exe 或整包解压）；**包里不带 data/wms.db，所以覆盖不可能吃掉现场库**');
+console.log('  产物就两个：Linux 整包 + Windows 的 Setup.exe（Windows 不再有解压版）');
+console.log('  Linux 整包不含：data（只带空库模板，首次启动自己建库）、backups、.env、node_modules 里的前端与开发依赖');
+console.log('  已装好的机器更新 = 覆盖安装（Windows 覆盖装 Setup.exe，Linux 整包解压覆盖）；**包里不带 data/wms.db，所以覆盖不可能吃掉现场库**');
 console.log('');

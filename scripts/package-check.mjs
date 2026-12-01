@@ -8,7 +8,7 @@
  *   2. 服务端源码里每一个裸 import 能否在**这个包的 node_modules** 里解析到
  *
  * 用法：
- *   node scripts/package-check.mjs <包目录> <green|linux>   整包
+ *   node scripts/package-check.mjs <包目录> <win|linux>   整包
  *
  * （原来还有第二种模式 `upgrade <升级包.tar>`：清单与内容逐条核对，
  *   因为薄升级包的清单是服务端判断"能不能升、跑哪几条迁移"的唯一依据，
@@ -19,7 +19,9 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import ts from 'typescript';
 const PKG = path.resolve(process.argv[2] ?? '');
-const TARGET = process.argv[3] === 'linux' ? 'linux' : 'green';
+// 参数名从 green 改成 win（2026-12-01：Windows 不再出解压版，产物是 Setup.exe，
+// 而它的源就是这份 staging）。认不出来的参数一律按 win 处理，与本仓库「宁可默认严格」一致。
+const TARGET = process.argv[3] === 'linux' ? 'linux' : 'win';
 if (!fs.existsSync(PKG)) {
   console.error(`包目录不存在：${PKG}`);
   process.exit(1);
@@ -182,7 +184,7 @@ for (const s of [...specs].sort()) {
 // 却没人重新编译。二进制是仓库里的产物，当时**没有任何断言**守着它和源码的关系 ——
 // 于是"已修的 bug"被原样发进包里，第一个撞见它的人是实机测试的人，也就是你。
 // 修法就是把这条变成出包前的一问：exe 的时间必须不早于 .cs。
-if (TARGET === 'green') {
+if (TARGET === 'win') {
   const repo = path.resolve(import.meta.dirname, '..');
   const csPath = path.join(repo, 'scripts', 'WMS-Tray.cs');
   const exePath = path.join(PKG, 'WMS-Tray.exe');

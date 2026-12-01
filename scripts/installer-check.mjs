@@ -39,12 +39,13 @@ const ok = (name, cond, extra = '') => {
 };
 
 if (!fs.existsSync(SETUP)) {
-  console.error(`✗ 找不到安装程序：${SETUP}\n  先跑 npm run release（或 node scripts/package.mjs --green）`);
+  console.error(`✗ 找不到安装程序：${SETUP}\n  先跑 npm run release（或 node scripts/package.mjs --win）`);
   process.exit(1);
 }
 // 比对基准是**镜像目录**（安装程序真正吃的那份：整包去掉 data/backups/logs），
 // 再手工加回那两个库文件 —— 拿整包做基准会把"刻意排除 data"也算成缺失
-const MIRROR = path.join(RELEASE, `wms-${VERSION}-green-installer`);
+// staging 目录名跟着 target 一起从 green 改成 win（镜像目录 = staging 名 + -installer）
+const MIRROR = path.join(RELEASE, `wms-${VERSION}-win-installer`);
 const expectFiles = fs.existsSync(MIRROR) ? listFiles(MIRROR).length + 2 : 0;
 
 const workDir = path.join(ROOT, '.artifacts', `installer-${Date.now()}`);
