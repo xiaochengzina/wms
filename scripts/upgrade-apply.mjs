@@ -170,12 +170,29 @@ function launchServer() {
   return new Promise((resolve) => {
     let child;
     try {
+      // 拉起那一步的输出**必须进 apply.log**。2026-12-01 在 Linux 机器上实测到这件事的价值：
+      // 那台机器的 /tmp 是 987MB 的 tmpfs，被自检的临时目录填满之后服务起不来，
+      // 而日志里只剩一句「起来了但 /api/health 报的版本是 无响应」—— 原因全在黑洞里，
+      // 我最后是靠手工把 `launch-hidden` 拿到前台跑了一遍才看见真错。
+      // 运维不在机器前时，apply.log 是唯一线索（这句话就是它自己的断言写的），所以这里接上。
+      // 用 pipe 而不是把 fd 直接交给子进程：那样只能看到输出了什么，看不到**它退没退、退成几**，
+      // 而"子进程还在慢慢构建"与"子进程一秒就死了"是两种完全不同的现场。
       child = spawn(process.execPath, [path.join(ROOT, 'scripts', 'launch-hidden.mjs')], {
         cwd: ROOT,
         detached: true,
-        stdio: 'ignore',
+        stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
       });
+      const grab = (which) => (chunk) => {
+        for (const line of String(chunk).split('\n')) {
+          if (line.trim()) say(`拉起${which}｜${line.trim().slice(0, 200)}`);
+        }
+      };
+      child.stdout.setEncoding('utf8');
+      child.stderr.setEncoding('utf8');
+      child.stdout.on('data', grab('stdout'));
+      child.stderr.on('data', grab('stderr'));
+      child.on('exit', (code, sig) => say(`拉起退出｜code=${code} signal=${sig ?? '无'}`));
       child.unref();
     } catch (err) {
       resolve({ ok: false, error: err?.message ?? String(err) });
