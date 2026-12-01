@@ -190,6 +190,10 @@ npm run verify         # 发版前跑这个 = check + test:browser:full（都自
   **2026-12-01 起不再出薄升级包**（原来每平台多两个 `wms-<版本>-upgrade-<win|linux>.tar`）：
   覆盖安装不动 `data/`、备份恢复兜得住现场、更新本来就不常做，
   不值得为省一次重装保留一条"换掉正在运行的程序文件"的路径。
+  **"覆盖安装不动 `data/`"是谁保证的，别记成"Inno 的属性"**：三个产物都不带 `data/wms.db`，
+  首启由 `src/server/boot.mjs` 从 `data/wms-template.db` 建库（`package-check` 断言包里不许有这个文件，
+  少模板则当场红）。同一天之前，整包带着建好的空库，而《安装说明》只写了一句"不要覆盖 data/"——
+  Linux 上照字面解压就把现场数据库换掉了，且服务照常启动不报错。
   **别再恢复成"小包 / 含依赖 / 绿色版"三种模式** —— 多一条路只是让"这次发哪些文件"每次都要重新想一遍。
 
 - 发版：改 `version` → `npm run verify`（= `check` + `test:browser:full`）→ `npm run release`

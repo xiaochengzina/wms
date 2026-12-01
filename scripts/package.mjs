@@ -19,7 +19,9 @@
  * 两个包共同的三件事：
  *   1. 精简 node_modules：删掉纯前端和开发用的包（antd、react、typescript、vite、prisma CLI…），
  *      只留服务端运行时 import 得到的东西
- *   2. 内置一个已建好表和管理员账号的空数据库（SQLite 文件跨平台，两个包共用同一套建库代码）
+ *   2. 内置一份已建好表、建好管理员账号的**空库模板**（SQLite 文件跨平台，两个包共用同一套建库代码）。
+ *      2026-12-01 起包里**不再带 data/wms.db**：带着它，用户照《安装说明》"解压覆盖"字面做
+ *      就会把现场库换成空库（Linux 实测：库 md5 变了、服务照常起、日志零告警）。首启由 boot.mjs 建库。
  *   3. **压缩完核对条目数 == 目录文件数** —— 漏文件不会报错，只会在实机上撞到"某个文件不存在"
  *
  * Windows 绿色包额外把当前正在跑的 node.exe 复制进 runtime\，做到零安装。
@@ -301,9 +303,12 @@ function buildWindows(stage) {
       // 必须先停服务：WAL 模式下服务还在写的话，覆盖 .db 之后活动连接的 WAL 会回放到新库上，
       // 得到的是一个"模板 + 半截旧数据"的混合体。同文件里的恢复说明都写了"停服务→复制→删 wal"，
       // 这个脚本原来却没停，等于把最危险的一步留给了不知情的人。
-      'echo 正在停止服务…',
-      'curl -s -m 3 -X POST http://127.0.0.1/api/system/shutdown >nul 2>&1',
-      'ping -n 6 127.0.0.1 >nul',
+      // 停法同「更新数据库结构.bat」：走 stop-server.mjs，它知道实际端口（原来 curl 写死 80）。
+      'set "NODE=node"',
+      'if exist "runtime\\node.exe" set "NODE=%~dp0runtime\\node.exe"',
+      'echo 正在停止服务…（按 .env 里的实际端口）',
+      '"%NODE%" scripts\\stop-server.mjs',
+      'ping -n 3 127.0.0.1 >nul',
       'move /y "data\\wms.db" "data\\wms.db.bak" >nul 2>&1',
       'if errorlevel 1 (',
       '  echo 数据库文件仍被占用，说明服务没停下来。',
@@ -334,22 +339,33 @@ function buildWindows(stage) {
       'echo.',
       'set /p ok=确定要继续吗？输入 y 回车：',
       'if /i not "%ok%"=="y" ( echo 已取消。& pause & exit /b 0 )',
-      'echo 正在停止服务…',
-      'curl -s -m 3 -X POST http://127.0.0.1/api/system/shutdown >nul 2>&1',
-      'ping -n 6 127.0.0.1 >nul',
+      // 停服走 stop-server.mjs：它按 readPort() 打**实际端口**的优雅停服端点，PID 文件丢了再按端口找。
+      // 这里原来是 curl 写死的 127.0.0.1（80）—— 装在别的端口时那句打空，然后照样改结构。
+      'set "NODE=node"',
+      'if exist "runtime\\node.exe" set "NODE=%~dp0runtime\\node.exe"',
+      'echo 正在停止服务…（按 .env 里的实际端口）',
+      '"%NODE%" scripts\\stop-server.mjs',
+      'if errorlevel 1 (',
+      '  echo 服务没停下来，因此没有改动数据库结构。',
+      '  pause',
+      '  exit /b 1',
+      ')',
+      'ping -n 3 127.0.0.1 >nul',
       // 裸 node 跑 .ts（Node 22.18+ 自带类型剥离）。这里以前写的是
       // `node_modules\\tsx\\dist\\cli.mjs scripts\\sync-schema.mjs` —— 而 `package-check.mjs`
       // 正是**断言包里不许有 tsx** 的那一条，于是这个 bat 指着一个必然不存在的文件：
       // 绿色包用户唯一的结构升级手段一执行就 "Cannot find module"。
       // 两条规定互相掩蔽，谁都没发现，因为没有任何一方检查"bat 引用的东西在不在包里"。
-      'if exist "runtime\\node.exe" (',
-      '  "runtime\\node.exe" scripts\\sync-schema.mjs --yes',
-      ') else (',
-      '  node scripts\\sync-schema.mjs --yes',
-      ')',
+      '"%NODE%" scripts\\sync-schema.mjs --yes',
+      'set RC=%ERRORLEVEL%',
       'echo.',
-      'echo 完成后重新双击 WMS-Tray.exe 启动。',
+      // 退出码必须传出去：上一版末尾只有 echo / pause，于是这个壳**永远返回 0**，
+      // 而它里面的 node 实际退 1（2026-12-01 在 Linux 上实测到同一形状：sh 退 0 / node 退 1）。
+      // 看退出码判断成败的人会被骗成"补结构成功了"。
+      'if not "%RC%"=="0" echo 结构同步没成功（退出码 %RC%）：先用 backups 里刚才那份备份恢复，再看上面那段。',
+      'if "%RC%"=="0" echo 完成后重新双击 WMS-Tray.exe 启动。',
       'pause',
+      'exit /b %RC%',
       '',
     ].join('\r\n'),
     'utf8',
@@ -413,11 +429,25 @@ function buildLinux(stage) {
     'printf "确定要继续吗？输入 y 回车："',
     'read ok',
     '[ "$ok" = "y" ] || { echo "已取消。"; exit 0; }',
-    'echo "正在停止服务…"',
-    'curl -s -m 3 -X POST http://127.0.0.1/api/system/shutdown >/dev/null 2>&1 || true',
-    'sleep 5',
+    // 停服一律走 stop-server.mjs：它按 readPort() 打实际端口的优雅停服端点，PID 丢了再按端口找。
+    // 这里原来是自己 curl 写死的 127.0.0.1（80）+ `|| true` —— 服务跑在别的端口时那句打空，
+    // 而 `|| true` 把"没停下来"这件事也一起吞掉，于是它对着**活动连接**改结构（2026-12-01 实测）。
+    'echo "正在停止服务…（按 .env 里的实际端口，不是写死 80）"',
+    'if ! node scripts/stop-server.mjs; then',
+    '  echo "服务没停下来，因此没有改动数据库结构。请先 systemctl stop wms 再重跑。"',
+    '  exit 1',
+    'fi',
+    'sleep 2',
     'node scripts/sync-schema.mjs --yes',
-    'echo "完成后重新 systemctl start wms（或 sh start.sh）。"',
+    // 退出码必须原样传出去：上一版末尾那句 echo 是最后一条命令，于是这个壳**永远返回 0**，
+    // 而它里面的 node 实际退 1（实测同一个库：sh 退 0 / node 退 1）—— 看退出码的自动化会被骗成成功。
+    'rc=$?',
+    'if [ "$rc" = "0" ]; then',
+    '  echo "完成后重新 systemctl start wms（或 sh start.sh）。"',
+    'else',
+    '  echo "结构同步没成功（退出码 $rc）：结构可能只改了一半，用 backups/ 里刚才那份备份恢复。"',
+    'fi',
+    'exit $rc',
   ]);
 
   writeSh(path.join(stage, '重置数据.sh'), [
@@ -427,9 +457,15 @@ function buildLinux(stage) {
     'printf "确定要继续吗？输入 y 回车："',
     'read ok',
     '[ "$ok" = "y" ] || { echo "已取消。"; exit 0; }',
-    'echo "正在停止服务…"',
-    'curl -s -m 3 -X POST http://127.0.0.1/api/system/shutdown >/dev/null 2>&1 || true',
-    'sleep 5',
+    // 同「更新数据库结构.sh」：停服走 stop-server.mjs（它知道实际端口），并且停下来才算数。
+    // 原来这里 curl 写死 80 + `|| true`，而 Linux 上 `mv` 一个正被打开的文件是**会成功的**
+    // —— 于是服务继续写那个已改名的 inode，界面上看到的却是刚套上的空模板。
+    'echo "正在停止服务…（按 .env 里的实际端口）"',
+    'if ! node scripts/stop-server.mjs; then',
+    '  echo "服务没停下来，因此没有动数据库。"',
+    '  exit 1',
+    'fi',
+    'sleep 2',
     'if ! mv data/wms.db data/wms.db.bak 2>/dev/null; then',
     '  echo "数据库文件搬不动，说明服务没停下来。请先 systemctl stop wms，再重新运行本脚本。"',
     '  exit 1',
@@ -521,9 +557,12 @@ ${'='.repeat(46)}
   WMS-Tray.exe             唯一入口：双击启动，右键管理一切
   node_modules\\           运行依赖（已删掉前端构建用的包）
   dist\\web\\               已经构建好的网页
-  data\\wms.db              数据库（已建好表和管理员账号）
-  data\\wms-template.db     空库模板，重置时用
+  data\\wms-template.db     空库模板：**首次启动自动建成 data\\wms.db**，重置数据也用它
   src\\ prisma\\ scripts\\   源码和脚本（想改代码的话）
+
+  包里**没有 data\\wms.db**（2026-12-01 起）。以前带着它，于是"解压覆盖"会把现场数据库换成空库
+  —— 服务照样正常启动，一声不响。不带着它，覆盖就不可能碰到你的库；第一次启动时系统自己把
+  模板落成正式库。
 
 【八、注意】
   - 不要把这个文件夹放在网盘同步目录里（数据库文件被同步会损坏）
@@ -599,9 +638,13 @@ ${'='.repeat(46)}
 【六、升级】
   1. 先在网页「系统设置 → 数据备份」点一次「立即备份」
   2. sudo systemctl stop wms
-  3. 解压新版本覆盖，**不要覆盖 data/ 和 backups/**
-  4. sh 更新数据库结构.sh   ← 按发布包里的迁移逐条补齐并登记，动手前自动备份。库里没有迁移历史时它会拒绝并说明原因：那种库要先跑
-     跑 npm run db:migrate（本包按精简依赖打包，不含 Prisma CLI）
+  3. 解压新版本覆盖 —— **包里已经没有 data/wms.db**（2026-12-01 起），所以这一步不可能碰到你的库：
+     以前整包带着建好的库，照"解压覆盖"字面做会把现场数据库换成空库，而且服务照样起来不报错。
+     backups/ 不在包里；data/ 里只带一份空库模板（wms-template.db），覆盖它不影响你的业务数据。
+  4. sh 更新数据库结构.sh   ← 按发布包里的迁移逐条补齐并登记，动手前自动备份；结构没落后它直接说"无需更新"。
+     库里没有迁移历史时它会**拒绝**并说明原因（那种库要先跑 npm run db:baseline），
+     并且**原样返回退出码**（以前末尾一句 echo 把它吞了，永远返回 0）。
+     本包按精简依赖打包，不含 Prisma CLI，所以这一族迁移只能在系统内跑，别去别处找「npx prisma」。
   5. sudo systemctl start wms
 
 【七、想恢复成刚装好的样子】
@@ -611,8 +654,8 @@ ${'='.repeat(46)}
   src/ prisma/ scripts/   服务端源码与脚本（前端已经构建进 dist/web）
   dist/web/               网页
   node_modules/           运行依赖（已删掉前端与开发用的包）
-  data/wms.db             数据库（已建好表和管理员账号）
-  data/wms-template.db    空库模板，重置时用
+  data/wms-template.db    空库模板：**首次启动自动建成 data/wms.db**，重置数据也用它
+                          （整包刻意不带 data/wms.db，见第六节第 3 步）
   start.sh                前台启动
   wms.service             systemd 服务单元（开机常驻、崩溃自动重启）
   更新数据库结构.sh        按迁移补齐结构（先自动备份）
@@ -697,8 +740,18 @@ for (const target of TARGETS) {
   }
 
   copyNodeModules(path.join(stage, 'node_modules'), linux);
-  buildDatabase(path.join(stage, 'data', 'wms.db'));
-  fs.copyFileSync(path.join(stage, 'data', 'wms.db'), path.join(stage, 'data', 'wms-template.db'));
+  /**
+   * 只打一份空库模板，**不再打 `data/wms.db`**。
+   *
+   * 2026-12-01 在 Linux 上实测到的静默丢数据：包里带着建好的 `data/wms.db`，而《安装说明》
+   * 第六节只写了"解压新版本覆盖，不要覆盖 data/" —— 那是靠人自己加 `--exclude`。
+   * 照字面做（不加 exclude）实测结果：库的 md5 从 `a93802e7…` 变成包内空库的 `2c256845…`、
+   * 哨兵行没了、**服务照样正常起来一声不响**，而哨兵文件还在（tar 不删多余文件），
+   * 看上去就像"目录没被动过"。Windows 的 Setup.exe 一直有 `onlyifdoesntexist` 兜着，
+   * 绿色包和 Linux 包没有 —— 所以修法不是补一句文档，而是**让任何产物都没有可被覆盖的库**。
+   * 首启由 `src/server/boot.mjs` 从模板建库（覆盖 Windows 托盘 / Linux start.sh / systemd 全入口）。
+   */
+  buildDatabase(path.join(stage, 'data', 'wms-template.db'));
 
   if (linux) buildLinux(stage);
   else buildWindows(stage);
@@ -799,6 +852,6 @@ for (const s of setupBuilt) {
   console.log(`  安装器  ${s.name}  ${s.file}（给不懂技术的人：双击 → 下一步 ×3 → 完成）`);
 }
 console.log('');
-console.log('  整包不含：data（除初始库）、backups、.env、node_modules 里的前端与开发依赖');
-console.log('  已装好的机器更新 = 覆盖安装（Setup.exe 或整包解压，data/ 不动）；结构落后就跑「更新数据库结构.bat / .sh」');
+console.log('  整包不含：data（只带空库模板，首次启动自己建库）、backups、.env、node_modules 里的前端与开发依赖');
+console.log('  已装好的机器更新 = 覆盖安装（Setup.exe 或整包解压）；**包里不带 data/wms.db，所以覆盖不可能吃掉现场库**');
 console.log('');

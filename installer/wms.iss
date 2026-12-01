@@ -81,7 +81,11 @@ Source: "{#SrcDir}\*"; DestDir: "{app}"; \
 ; 内置库只在"这台机器还没有库"时才放（第一次安装），而且 **uninsneveruninstall**：
 ; 不加这个 flag 的话，卸载会把这份 .db 当成"自己装的文件"删掉 —— 而客户可能就在用它，
 ; 覆盖安装后它是唯一的数据文件。真机自检第一次跑就抓到了这条（哨兵文件留着、库没了）。
-Source: "{#DbDir}\wms.db"; DestDir: "{app}\data"; Flags: onlyifdoesntexist uninsneveruninstall
+; 源改成模板（2026-12-01）：整包暂存目录里已经不再有 data\wms.db 了 —— 那个文件在包里的时候，
+; 用户照《安装说明》"解压覆盖"字面做就会把现场库换成空库（Linux 实测到的静默丢数据），
+; 而绿色包没有 Inno 的 onlyifdoesntexist 可依靠。所以包里只留模板，装机时由模板落成正式库。
+Source: "{#DbDir}\wms-template.db"; DestName: "wms.db"; DestDir: "{app}\data"; \
+  Flags: onlyifdoesntexist uninsneveruninstall
 ; 模板库给「重置数据」用，可以安全覆盖、也可以随卸载一起走
 Source: "{#DbDir}\wms-template.db"; DestDir: "{app}\data"; Flags: ignoreversion
 

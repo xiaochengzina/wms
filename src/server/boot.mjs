@@ -10,6 +10,9 @@
  * 屏幕上留下的还是那句"未知文件扩展名"。检查必须放在 `.mjs` 里：
  * 放在 `.ts` 里会跟业务代码一起炸，永远轮不到它说话。
  */
+import fs from 'node:fs';
+import path from 'node:path';
+
 const MIN_MAJOR = 22;
 const MIN_MINOR = 18;
 
@@ -43,6 +46,22 @@ if (major < MIN_MAJOR || (major === MIN_MAJOR && minor < MIN_MINOR)) {
 // 才能接住"加载阶段就抛错"这一类；装在之后，那种情况连一句人话都留不下。
 const { installCrashHandlers } = await import('./services/relaunch.ts');
 installCrashHandlers();
+
+/**
+ * 首次运行：把空库模板落成正式库。
+ *
+ * 发布包里**不再放 `data/wms.db`**（2026-12-01 Linux 实测：整包带着它，用户照《安装说明》
+ * "解压新版本覆盖"字面做，现场库就被静默换成空库 —— 服务照样正常起来，一声不响；
+ * Windows 的 Setup.exe 一直有 `onlyifdoesntexist` 兜着，绿色包和 Linux 包没有）。
+ * 不在任何产物里放这个文件，覆盖就无从伤害；代价是首启要自己把库建出来。
+ * 只动"库不存在 **且** 同目录有模板"那一种情况，所以自检的临时实例（库由迁移现建）不会被碰。
+ */
+const { config } = await import('./env.ts');
+const templateFile = path.join(path.dirname(config.dbFile), 'wms-template.db');
+if (!fs.existsSync(config.dbFile) && fs.existsSync(templateFile)) {
+  fs.copyFileSync(templateFile, config.dbFile);
+  console.log(`· 首次运行：已从空库模板建出 ${config.dbFile}`);
+}
 
 // 交给真正的服务端入口
 await import('./index.ts');

@@ -1,6 +1,6 @@
 {
   "name": "wms-laptop",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "private": true,
   "description": "笔记本电脑仓库管理系统 (Warehouse Management System for Laptops)",
   "type": "module",

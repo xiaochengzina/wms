@@ -40,7 +40,6 @@ for (const f of [
   'src/server/index.ts',
   'src/server/boot.mjs',
   'dist/web/index.html',
-  'data/wms.db',
   'data/wms-template.db',
   'prisma/schema.prisma',
   'package.json',
@@ -90,15 +89,29 @@ for (const f of ['node_modules/tsx', 'node_modules/esbuild', 'node_modules/@esbu
   ok(offenders.length === 0, `这些地方还在调用包里必然不存在的 tsx：${offenders.join('、')}`);
 }
 
-// 内置库必须带迁移历史。以前用 `db push` 建库，历史是空的（实测命中 0 次），
-// 于是"包里带着 prisma/migrations"这件事纯属装饰：从包安装的实例一补 db:migrate 就撞
-// `table already exists`，而补救脚本《安装说明》从未提过。
+/**
+ * 空库模板必须带迁移历史，而**包里不许有现场库**。
+ *
+ * 历史那一条的由来：以前用 `db push` 建库，历史是空的（实测命中 0 次），于是"包里带着
+ * prisma/migrations"这件事纯属装饰 —— 从包安装的实例一补 db:migrate 就撞 `table already exists`，
+ * 而补救脚本《安装说明》从未提过。
+ *
+ * 后一条是 2026-12-01 定的：整包原来带着建好的 `data/wms.db`，用户照《安装说明》"解压覆盖"
+ * 字面做（Linux 上没有任何机械保护）就会把现场库换成空库，且服务照常起来不报错。
+ * 现在任何产物都不带这个文件，首启由 `boot.mjs` 从模板建库 —— 这条断言就是把这件事钉住：
+ * 谁哪天"顺手"把 wms.db 加回包里，这里必须红。（原来那版写成 `if (existsSync(db))`，
+ * 文件不在就整段静默跳过 —— 判据空转和判据通过长得一模一样。）
+ */
 {
-  const db = path.join(PKG, 'data', 'wms.db');
-  if (fs.existsSync(db)) {
-    const raw = fs.readFileSync(db);
-    ok(raw.includes('_prisma_migrations'), '内置库没有迁移历史（_prisma_migrations 不存在），装机后 db:migrate 会重跑 init');
+  const tpl = path.join(PKG, 'data', 'wms-template.db');
+  if (!fs.existsSync(tpl)) {
+    ok(false, '包里没有 data/wms-template.db（首启没东西可建库，装机后是"服务起不来"）');
+  } else {
+    const raw = fs.readFileSync(tpl);
+    ok(raw.includes('_prisma_migrations'), '内置模板没有迁移历史（_prisma_migrations 不存在），装机后 db:migrate 会重跑 init');
   }
+  ok(!fs.existsSync(path.join(PKG, 'data', 'wms.db')),
+    '包里不该带 data/wms.db —— 带着它，"解压覆盖"就会把现场数据库换成空库（2026-12-01 Linux 实测）');
 }
 
 // ---------------------------------------------------------------- 各自的原生二进制

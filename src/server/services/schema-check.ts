@@ -149,10 +149,13 @@ export function driftMessage(d: SchemaDrift): string {
   if (d.missingColumns.length) {
     parts.push(`缺列：${d.missingColumns.map((c) => `${c.table}.${c.field.column}`).join('、')}`);
   }
+  // 指路必须按平台说：Linux 上没有"双击 .bat"这回事（2026-12-01 在 Linux 实测时看到的原话），
+  // 而且"补加法列"也过时了 —— 那个脚本从同一天起跑的是发布包里的真迁移（含改名 / 改类型）。
+  const wrapper = process.platform === 'win32' ? '双击「更新数据库结构.bat」' : '跑「更新数据库结构.sh」';
   return (
     `数据库结构落后于代码（${parts.join('；')}）。` +
     `请停止服务后执行 npm run db:migrate（老库若从没基线化，先 npm run db:baseline）；` +
-    `绿色包没有 Prisma CLI，双击「更新数据库结构.bat」补加法列。`
+    `发布包没有 Prisma CLI，${wrapper}按迁移补齐（含改名 / 改类型，动手前会自动备份）。`
   );
 }
 
