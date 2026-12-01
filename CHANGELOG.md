@@ -109,8 +109,29 @@
 改成"先起一次让 boot 建库再动它"。**改动之后必须回头搜谁还在拿旧口径当默认值** —— 这条我已经
 在文档里写过一遍，这轮是它在我自己的工装上第二次应验。
 
-**未做完的**：重出包之后要在同一台 Linux 上复跑第 5 段（非 80 端口 + 无 PID 文件 → 服务必须真被停下来，
-否则壳拒绝继续），Windows 侧重跑 `test:installer`；然后打 tag 推 v0.1.7。
+### 发版实测（2026-12-01，全部取日志里的原文数字）
+
+| 步骤 | 结果 | 关键数字 |
+|---|---|---|
+| `npm run verify` | `VERIFY_EXIT=0` | 走查全档 **964 秒**（`ui 227 / mobile 50 / label 10 / label-pages 12 / label-shot 10 / camera 17 / qr 12 / walk 502 / roam 124`）；接口回归 432 项、约定 24 条、结构同步 / 版本变化 / 并发 / 崩溃自愈全过 |
+| `npm run release` | `RELEASE_EXIT=0` | 文件数各比 v0.1.6 少 1（就是那个 `data/wms.db`）：green.zip **14,898** / 98.6 MB，linux.tar.gz **14,894** / 59.0 MB，setup.exe 84.5 MB（镜像 14,897） |
+| Linux 复验（**最终包**） | `LNX_EXIT=0` / `LNX_SD_EXIT=0` | nohup 形状 22 条、43 秒；真 `wms.service` 单元 13 条。远端 sha256 与本机一致 `5e14e2b009399887…` |
+| `npm run test:installer` | `INSTALLER_EXIT=0` | 17 条断言；首装 **31 秒**；覆盖安装后临时库 **491,537 / 491,537 字节**一字未动；文件数 14,899 与暂存目录逐个数不差（= 镜像 14,897 + 模板 + 装机时由模板落成的 `wms.db`） |
+
+产物（`release/`）：
+
+```
+wms-0.1.7-green.zip    sha256 8494b07bc80896f5ca14571d645cd4800cafa7bb3fe135da62382cf3f8ecab7a
+wms-0.1.7-linux.tar.gz sha256 5e14e2b00939988765bf390f3e59f2bee628c3dc29b624f06611fd1b799b5f37
+wms-0.1.7-setup.exe    sha256 77056827f3b679c906bcabfa6c53869121e6fe5a27280e3b16965e41e665894a
+```
+
+Linux 那两套的要点，一条不复述就看不出"绿"在哪：整包不带现场库、首启从模板建出库（带 10 条迁移历史、
+seed 的 admin 能登录）；**不加任何 `--exclude` 覆盖，库 md5 一字未动**、真数据还在；
+成功时壳退 0、无迁移历史时退非 0；`nohup` 起的停得住；**真 systemd 单元下服务在跑时它拒绝**
+（退 1 + 指路 `systemctl stop` + 结构一字未动 + 不登记），`systemctl stop` 之后才跑通。
+
+**还剩两件**：打 tag `v0.1.7` 并推送，以及 Gitee 发行版（v0.1.0~v0.1.6 都没上传过，本机也没有 token 与脚本）。
 
 ---
 
