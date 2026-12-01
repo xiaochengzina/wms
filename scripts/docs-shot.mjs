@@ -29,27 +29,85 @@ const MOBILE = { width: 390, height: 844 };
 const PAGES = [
   ['screen', '/screen'],
   ['inbound', '/inbound'],
-  ['outbound', '/outbound'],
+  ['outbound', '/outbound', prepOutbound],
   ['query', '/query'],
+  ['machine', '/machine', prepMachine],
   ['loans', '/loans'],
   ['locations', '/locations'],
-  ['stocktake', '/stocktake'],
+  ['stocktake', '/stocktake', prepStocktake],
   ['history', '/history'],
   ['model-stats', '/models'],
+  ['customers', '/customers'],
+  ['users', '/users'],
   ['settings', '/settings'],
 ];
+
+/**
+ * 取几台在库机器的序列号。
+ * 空状态的截图诚实但没用：读者要看的是"扫了之后长什么样"，
+ * 而"等待扫描…"那张在旧文档里已经躺了半年没人发现它没画内容。
+ */
+async function inStockSns(page, n) {
+  return page.evaluate(async (count) => {
+    const d = await (await fetch(`/api/stock/serials?status=IN_STOCK&pageSize=${count}`)).json();
+    return (d.items ?? []).map((i) => i.sn);
+  }, n);
+}
+
+async function prepOutbound(page) {
+  const sns = await inStockSns(page, 2);
+  if (sns.length < 2) throw new Error('演示库里没有在库机器，出库那张截不出"扫了两台"的样子');
+  // 这个框是"粘一行算一台"，不需要按回车（`useSnResolve` 自己防抖解析）
+  await page.getByPlaceholder('把光标放在这里').fill(sns.join('\n'));
+  await page.waitForTimeout(1500);
+  return sns;
+}
+
+async function prepMachine(page) {
+  const [sn] = await inStockSns(page, 1);
+  if (!sn) throw new Error('演示库里没有在库机器，单据中心那张查不出东西');
+  // 顶部那个查询框（`Machine.tsx:141`）。注意别拿走查里那句「逐台扫码，或粘贴多个序列号」——
+  // 那是「补打标签」弹窗里的另一个框，主页面没有它，等下去就是 30 秒超时
+  await page.getByPlaceholder('扫码枪扫一下').fill(sn);
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(1800);
+  return [sn];
+}
+
+/**
+ * 盘点：真建一张**整仓**盘点单（只选仓库、库位留空），然后回到列表拍。
+ * 建单不写库存流水（页面顶上就写着"盘点只做应盘与实盘的比对"），所以这一步没有副作用。
+ */
+async function prepStocktake(page) {
+  await page.getByRole('button', { name: '新建盘点' }).click();
+  const firstSelect = page.locator('.ant-modal-container .ant-select-content').first();
+  await firstSelect.waitFor({ timeout: WAIT });
+  await firstSelect.click();
+  await page.locator('.ant-select-item-option').first().click();
+  await page.getByRole('button', { name: '开始盘点' }).click();
+  await page.getByText('应盘', { exact: true }).first().waitFor({ timeout: WAIT });
+  await page.waitForTimeout(800);
+  // 建完会打开详情抽屉，而 README 这张要的是列表：Esc 关掉它
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(900);
+}
+
+/**
+ * 备份目录钉成一个**不带时间戳**的固定路径，并且**每次跑之前清空**。
+ *
+ * 「系统设置 → 数据备份」把 `备份目录：<路径>` 和备份文件列表都印在界面上：
+ * 默认那个临时目录带一串随机数字（`docs-shot-1796119276597`），放进 README 就像产品坏了；
+ * 而钉成固定路径之后，**每次重跑都会在里面留一份版本变化备份** —— 我第二次跑就看到
+ * "备份文件（4）"，那是我自己跑了四次的堆叠，不是产品的样子。所以要一起清掉。
+ * 也不指到仓库 `backups/`：那边有保留份数，会把人现有的备份顶掉。
+ */
+const SHOT_BACKUP_DIR = path.resolve('.artifacts', 'docs-shot-backups');
+fs.rmSync(SHOT_BACKUP_DIR, { recursive: true, force: true });
 
 const inst = await checkTarget({
   name: 'docs-shot',
   web: true,
-  /**
-   * 备份目录钉成一个**不带时间戳**的固定路径。
-   *
-   * 「系统设置 → 数据备份」把 `备份目录：<路径>` 直接印在界面上，而默认那个临时目录带着
-   * 一串随机数字（`docs-shot-1796119276597`）—— 截进 README 就像产品坏了。
-   * 也不指到仓库 `backups/`：那边的保留份数会把人现有的备份顶掉，自检脚本不该动它。
-   */
-  backupDir: path.resolve('.artifacts', 'docs-shot-backups'),
+  backupDir: SHOT_BACKUP_DIR,
 });
 const BASE = inst.base;
 fs.mkdirSync(OUT, { recursive: true });
@@ -125,8 +183,17 @@ await page.getByText('在库机器', { exact: true }).first().waitFor({ timeout:
   await mctx.close();
 }
 
-for (const [name, route] of PAGES) {
+for (const [name, route, prep] of PAGES) {
   await page.goto(`${BASE}${route}`, { waitUntil: 'load' });
+  if (prep) {
+    try {
+      await prep(page);
+    } catch (err) {
+      // 造状态失败也要把这一屏截下来：否则一张空图混在 13 张里看不出来，
+      // 而整轮重跑要两分钟 —— 问题要说清楚，但不要连着吞掉后面的截图
+      problems.push(`${name}：造状态失败（${String(err?.message ?? err).split('\n')[0]}），这张可能是空状态`);
+    }
+  }
   const text = await settle(page, name);
   await page.screenshot({ path: path.join(OUT, `${name}.png`) });
   const rows = await page.locator('.ant-table-row').count();
