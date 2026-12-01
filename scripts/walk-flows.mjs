@@ -250,7 +250,11 @@ export const FLOWS = [
       if (!askText.includes('拒绝而不是直接覆盖')) {
         t.fail(`「退回这次之前」的确认框没说清"之后又有人改过会拒绝"（这是防悄悄盖掉别人的修改）：${askText.slice(0, 110)}`);
       }
-      await ask.getByRole('button', { name: /确\s*认\s*退\s*回/ }).click({ timeout: 20_000 });
+      // 必须走 `tapModal` 而不是裸 click：裸的那一下**不进台账**，
+      // 于是确认框关掉之后留在 DOM 里的那个（antd 只 display:none）会被后面的观察
+      // 记成"看见过、没人点过" —— 2026-12-01 整批 verify 就是红在这里，
+      // 而红的是工装的记账，不是产品：按钮明明刚被这条流程点过。
+      await t.tapModal('/machine', '确认退回');
       const undone = await until(async () => (await t.toastText()).includes('已退回'), { timeout: 15_000 });
       if (!undone) t.fail(`点「确认退回」之后没有"已退回"提示（当前提示：${(await t.toastText()).slice(0, 90) || '一条都没有'}）`);
       await until(async () => {
