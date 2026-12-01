@@ -91,7 +91,12 @@ scan(
       const near = rawLines.slice(Math.max(0, i - 3), i + 1).join(' ');
       if (/queuedWrite|writeTx|withWriteQueue|deleteExpired/.test(near)) return;
       // 显式豁免：标记写在注释里（"写队列豁免"），所以要回看**原文**而不是剥掉注释的文本。
-      // 目前只有一处该豁免 —— 启动时的"库可写"探针，它跑在 listen 之前、不存在并发，
+      // 该豁免的现有三处，理由同一条：**跑在 `listen()` 之前，不存在并发**，
+      // 而排进队列就等于把它们送进"看门狗超时 → 自杀 → 启动中止"的射程
+      // （崩溃自愈自检把上界压到 1 毫秒时必然撞上）：
+      //   · `startup.ts` 的"库可写"探针
+      //   · `backup.ts` 的 `snapshotIfVersionChanged` 两处写 `app.lastVersion`（第二次还只在版本真变时才写）
+      // 加新豁免时必须能说出"为什么那一刻没有并发"，说不出就该排队。
       // 而且一旦排进队列就会被看门狗超时打挂，导致"压小上界测自愈"的自检连服务都起不来。
       // 有标记才放行，是为了让每一处豁免都在代码里留下可见的理由，而不是靠白名单文件。
       if (rawLines.slice(Math.max(0, i - 6), i).join(' ').includes('写队列豁免')) return;

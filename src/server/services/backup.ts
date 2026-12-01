@@ -66,6 +66,8 @@ const KEY = {
   interval: 'backup.intervalHours',
   keep: 'backup.keep',
   lastRun: 'backup.lastRunAt',
+  /** 上一次启动时看到的程序版本（见 snapshotIfVersionChanged） */
+  lastVersion: 'app.lastVersion',
 };
 
 export interface BackupSettings {
@@ -144,7 +146,7 @@ function stamp(d = new Date()): string {
 }
 
 /** 立刻生成一份备份，并按保留份数清理旧的 */
-export async function createBackup(reason: 'manual' | 'auto' = 'manual') {
+export async function createBackup(reason: 'manual' | 'auto' | 'version' | 'before-migrate' = 'manual') {
   fs.mkdirSync(BACKUP_DIR, { recursive: true });
 
   const now = new Date();
@@ -190,6 +192,45 @@ export async function createBackup(reason: 'manual' | 'auto' = 'manual') {
   }
 
   return { name, size, at: now.toISOString(), reason, removed };
+}
+
+/**
+ * 程序版本变了就先给当前库留一份备份 —— 启动阶段调用，返回要说给用户看的一句话（没变化返回 null）。
+ *
+ * 为什么这件事必须有个承担者：覆盖安装（setup.exe 或绿色包解压）只保证**不动 `data/`**，
+ * 它不会在动手之前保护现场；而自动备份是按天调度的，撞上"新代码把旧库写坏了"的时候，
+ * 最近的一份可能是昨天的。以前这一层由小包升级器做（换文件之前留 `pre-*.db` 快照），
+ * 那个功能因为"更新不是常做的事"被移除，**但它的职责不能跟着一起删**。
+ *
+ * 两个刻意的选择：
+ *   - 第一次安装（没有记录）不备份：那是一份刚建好的空库，备份它只是占一个保留名额。
+ *   - 备份失败时**不记下新版本**：记下就等于"这件事以后不会再提醒"，
+ *     而备份失败恰恰是最需要一直提醒的事。所以失败路径每次启动都会再说一遍。
+ *
+ * 写 `app.lastVersion` 走的是裸 prisma 而不是写队列 —— 和 `selfCheck()` 那条数据库探针同一个理由：
+ * 这一步跑在 `listen()` 之前，不可能有并发写，排进队列只是把它送进
+ * "看门狗超时 → 自杀 → 启动中止"的射程（崩溃自愈自检把上界压到 1 毫秒时就会撞上）。
+ */
+export async function snapshotIfVersionChanged(current: string): Promise<string | null> {
+  const seen = await readSetting(KEY.lastVersion);
+  if (seen === null) {
+    // 写队列豁免：这一步跑在 `listen()` 之前，没有并发可言；排进队列就把它送进
+    // "看门狗超时 → 自杀 → 启动中止"的射程（崩溃自愈自检把上界压到 1 毫秒时必然撞上）。
+    // 与 `selfCheck()` 那条"库可写"探针同一个理由，理由也写在那儿。
+    await prisma.appSetting.upsert({ where: { key: KEY.lastVersion }, create: { key: KEY.lastVersion, value: current }, update: { value: current } });
+    return null;
+  }
+  if (seen === current) return null;
+  try {
+    const b = await createBackup('version');
+    // 写队列豁免：同上，而且这里更窄 —— 只有"版本真的变了"那一次会写（发版后第一次启动），
+    // 那一刻服务还没开始接请求，不存在和谁抢写锁
+    await prisma.appSetting.upsert({ where: { key: KEY.lastVersion }, create: { key: KEY.lastVersion, value: current }, update: { value: current } });
+    return `程序版本从 ${seen} 变成 ${current}，已自动备份 ${b.name}（${(b.size / 1024 / 1024).toFixed(1)} MB）`;
+  } catch (err) {
+    return `程序版本从 ${seen} 变成 ${current}，但自动备份没成功（${errMessage(err)}）—— `
+      + '请立刻手工点一次「立即备份」；在拿到备份之前，这句话每次启动都会再说一遍';
+  }
 }
 
 export function deleteBackup(name: string): void {

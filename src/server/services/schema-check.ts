@@ -12,7 +12,7 @@ import { ROOT_DIR } from '../env.ts';
  *
  *   1. 启动时把 schema 的列和实际库里的列比一次，缺哪列直接说出来（本文件）；
  *   2. `npm run db:migrate`（已基线化的库）—— 正规做法，能处理改名/改类型；
- *   3. `npm run db:sync` 只做 ADD COLUMN —— 绿色包「更新数据库结构.bat」双击执行。
+ *   3. `npm run db:sync` / 绿色包「更新数据库结构.bat」—— 2026-12-01 起按迁移记录逐条执行并登记（以前只做 ADD COLUMN）。
  *
  * 解析用的是最小规则：只认标量字段（跳过关系与 `[]` 列表），认 `@map("列名")`。
  * 这不是 Prisma 官方解析器，因此 sync-schema 只允许"加一列"这种可逆性最高的操作，

@@ -180,7 +180,10 @@ export async function startTempInstance({
   run(['prisma/seed.ts', ...(demo ? ['--demo'] : [])]);
 
   // 走 boot.mjs：它会先检查 Node 版本，版本不够时给一句人话而不是崩在加载器里
-  const server = spawn(process.execPath, ['src/server/boot.mjs'], {
+  // 用 let 而不是 const：`relaunch()` 会换掉当前服务进程，
+  // 而 shutdown/stop 必须杀的是**最新那一个**，不是最初那个（否则野进程留在临时目录上）
+  let server;
+  server = spawn(process.execPath, ['src/server/boot.mjs'], {
     cwd: ROOT,
     env: { ...env, ...serverEnv },
     // 原来两个流都是 'ignore'：起不来时只能报"退出码 未知"，什么线索都没有。
@@ -258,12 +261,25 @@ export async function startTempInstance({
   // 相机自检会报成"页面打不开"而不是"证书没起来"，所以这里确认端口真的在听
   if (httpsPort) await waitForPort(httpsPort);
 
-  async function stop() {
+  /**
+   * 只杀进程、**不删临时目录**。
+   *
+   * 为什么要有它：`stop()` 会把整个 tmpDir 递归删掉（库、备份、日志一起没），
+   * 而"版本变了要不要自动备份"这一族只能靠"同一个库再启动一次"来验 ——
+   * 用 stop() 重启等于每次换一个空库，测出来的全是假结果
+   * （第一版就是这么错的：备份文件"自己消失了"，报的是产品而不是工装）。
+   */
+  async function shutdown() {
     try {
       server.kill();
     } catch {
       /* 已经退了 */
     }
+    await new Promise((r) => setTimeout(r, 900));
+  }
+
+  async function stop() {
+    await shutdown();
     await new Promise((r) => setTimeout(r, 600));
     try {
       fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -292,6 +308,8 @@ export async function startTempInstance({
     tmpDir,
     // 自检要拿它复核"启动项真的落了盘"，而不是只信接口自己的回话
     autostartFake: path.join(tmpDir, 'autostart'),
+    // 版本变化要不要备份这一族要数备份目录里的文件；路径由本函数决定，就别让脚本再拼一遍
+    backupDir: env.WMS_BACKUP_DIR,
     webDist: WEB_DIST,
     // 暴露出去是为了让模糊测试能监听"服务中途崩了"这种失败模式（比一堆 ECONNREFUSED 好读）
     server,
@@ -302,6 +320,34 @@ export async function startTempInstance({
      * 自检脚本失败时把它打出来即可（临时目录跑完就删，日志没有第二个落点）。
      */
     logTail: (n = 20) => (tail.out.join('') + tail.err.join('')).trim().split('\n').slice(-n).join('\n'),
+    /**
+     * 用**同一份库、同一个端口**再启一次服务，返回新的子进程（带 `tail()` 读它的输出）。
+     *
+     * 为什么放在这里而不是让自检脚本自己 spawn：环境那一大坨（WMS_DB_FILE /
+     * WMS_AUTOSTART_FAKE / 日志落点 / 端口）是 startTempInstance 的知识，脚本复制一份
+     * 就会和它慢慢分叉。而"启动阶段的行为"（版本变了要不要备份、结构落后要不要警告）
+     * 只能靠"同一个库再启动一次"来验，没有第二条路。
+     * extra 只用来覆盖个别键（比如把备份目录指到一个不可写的路径）。
+     */
+    relaunch: (extra = {}) => {
+      const child = spawn(process.execPath, ['src/server/boot.mjs'], {
+        cwd: ROOT,
+        env: { ...env, ...serverEnv, WMS_NO_RELAUNCH: '1', ...extra },
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+      });
+      const buf = { out: [], err: [] };
+      const keep2 = (b) => (x) => {
+        b.push(String(x));
+        if (b.length > 40) b.shift();
+      };
+      child.stdout?.on('data', keep2(buf.out));
+      child.stderr?.on('data', keep2(buf.err));
+      child.tail = () => (buf.out.join('') + buf.err.join('')).trim();
+      server = child; // 之后 shutdown/stop 杀的就是这一个
+      return child;
+    },
+    shutdown,
     stop,
   };
 }

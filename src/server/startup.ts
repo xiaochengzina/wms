@@ -13,6 +13,7 @@ import path from 'node:path';
 import { config } from './env.ts';
 import { prisma } from './db.ts';
 import { checkSchemaDrift, driftMessage } from './services/schema-check.ts';
+import { snapshotIfVersionChanged } from './services/backup.ts';
 import { APP_VERSION } from './version.ts';
 import { lanAddresses } from './lan-url.ts';
 import { errMessage } from './lib/http.ts';
@@ -104,6 +105,17 @@ export async function selfCheck(): Promise<string[]> {
     if (fresh) warnings.push(fresh);
   } catch (err) {
     warnings.push(`构建时效自检未能完成（${errMessage(err)}）—— 不影响启动`);
+  }
+
+  // 5. 程序版本变了 → 先给当前库留一份备份。
+  //    覆盖安装只保证"不动 data/"，不会在动手前保护现场；自动备份又是按天调度的。
+  //    小包升级器以前兼着这件事（换文件前留一份库快照），那个功能已移除，职责留在这儿。
+  //    失败不阻塞启动，但会把话说清：没拿到备份之前，这句话每次启动都会重复。
+  try {
+    const note = await snapshotIfVersionChanged(APP_VERSION);
+    if (note) warnings.push(note);
+  } catch (err) {
+    warnings.push(`版本变化的备份检查没跑成（${errMessage(err)}）—— 不影响启动，但请手工点一次「立即备份」`);
   }
 
   return warnings;
