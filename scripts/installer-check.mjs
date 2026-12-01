@@ -56,8 +56,8 @@ fs.mkdirSync(workDir, { recursive: true });
 
 console.log(`\n安装程序真机自检（v${VERSION}）${WITH_TASKS ? ' — 带任务模式' : ''}\n  装到临时目录：${APP}`);
 console.log(WITH_TASKS
-  ? '  本次会**真的**勾上「开机自动启动」与「允许局域网访问」（桌面图标仍排除）\n'
-  : '  排除的任务：自启 / 防火墙 / 桌面图标（那三条都会改这台机器的全局状态）\n');
+  ? '  本次会**真的**勾上「开机自动启动」与「允许局域网访问」\n'
+  : '  排除的任务：自启 / 防火墙（这两条都会改这台机器的全局状态）\n');
 
 /**
  * 跑一次需要提权的进程。
@@ -98,12 +98,14 @@ function whyFailed(r) {
   return `安装程序退出码 ${r.code}${hint ? `（${hint}）` : ''}`;
 }
 
-// 默认模式刻意排除 autostart/firewall/desktopicon（那三条会改本机全局状态，日常自检不该动）。
+// 默认模式刻意排除 autostart/firewall（那两条会改本机全局状态，日常自检不该动）。
+// desktopicon 那一档已随向导一起删掉（2026-12-01）：/MERGETASKS 里点名一个不存在的任务，
+// Inno 的表现是静默忽略 —— 留着只会让下一个人以为"桌面图标还会被排除"。
 // 带 `--with-tasks` 时会**真的勾上 autostart + firewall** 装一次，用来验装机向导那两条路径
 // 到底生不生效 —— 它必须跑完就把改动的东西撤干净，见下面的回滚段。
-const NO_TASKS = WITH_TASKS ? [] : ['/MERGETASKS=!autostart,!firewall,!desktopicon'];
+const NO_TASKS = WITH_TASKS ? [] : ['/MERGETASKS=!autostart,!firewall'];
 if (WITH_TASKS) {
-  console.log('  ⚠️ --with-tasks：这次会真写 HKLM 启动项、真加两条防火墙规则（桌面图标仍排除）');
+  console.log('  ⚠️ --with-tasks：这次会真写 HKLM 启动项、真加两条防火墙规则');
   console.log('     跑完这一段会逐项撤销并复核；中途失败也要手工检查这三样：');
   console.log('       HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run 的 WMS-Tray 值');
   console.log("       防火墙规则 'WMS 仓库管理系统 (TCP 80)' / '(TCP 443)'");

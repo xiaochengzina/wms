@@ -59,14 +59,27 @@ CloseApplications=no
 ; 那种半装状态在下次开机前完全看不出，而现场已经是一个新版的目录配旧版的进程
 RestartIfNeededByRun=no
 
+[Languages]
+; 向导内置那些页面（欢迎、选目录、正在安装、完成、卸载）以前全是英文 —— 只有我们自己
+; 写的任务名与说明是中文，两种语言混在一屏里。
+; 简体中文是 Inno Setup 6.5.0+ 的**官方**翻译，但这台打包机上的 Inno 6.7.3 的
+; Languages\ 目录里还没有它，所以把文件收进仓库、和 .iss 一起编译。
+; 取处：github.com/jrsoftware/issrc 的 Files/Languages/ChineseSimplified.isl
+; （提交 dfb8c9d，sha256 e0b0b350e2245f3c5e65586dfe43d574f6e7f06f2261149aba284954b3fc9a8d，
+; 两条独立下载通道逐字节一致）。以后 Inno 升级若报"缺某条消息"，就去那份文件里补对应键。
+; **刻意不加 BOM**：官方随包的 .isl（如 Japanese.isl）本身就是无 BOM 的 UTF-8，
+; Inno 6 按 UTF-8 读语言文件；BOM 只是 .iss 的硬要求（那条断言在 package-installer.mjs 里）。
+Name: "chinesesimplified"; MessagesFile: "ChineseSimplified.isl"
+
 [Tasks]
-; 三个都默认勾上：办公室那台机器要"重启后还在"，也要"别的电脑能打开"。
+; 两个都默认勾上：办公室那台机器要"重启后还在"，也要"别的电脑能打开"。
 ; 注意 [Tasks] **没有** `checked` 这个 flag（Inno 6.7.3 会直接报"unknown flag"）——
 ; 默认就是勾上的，要默认不勾才写 `unchecked`。卸载那一步的删数据确认在 [Code] 里
 ; （Inno 的卸载向导没有任务勾选页，只能是一个确认框）。
+; 「在桌面创建图标」那一档已删（2026-12-01）：这台机器的主人是双击 WMS-Tray.exe 或点
+; 开始菜单那四项，桌面上多一个 .url 反而没人用；开始菜单的快捷方式照旧建。
 Name: "autostart"; Description: "开机自动启动（登录后右下角出现托盘图标，不用再点一次授权）"; GroupDescription: "启动方式："
 Name: "firewall"; Description: "允许局域网其它电脑访问（放行防火墙 TCP 80 / 443）"; GroupDescription: "网络："
-Name: "desktopicon"; Description: "在桌面创建「打开系统」图标"; GroupDescription: "附加任务："
 
 [Files]
 ; SrcDir 是 package-installer.mjs 准备的**硬链镜像**：整包暂存目录去掉 data/backups/logs 之后的
@@ -98,10 +111,10 @@ Name: "{app}\backups"; Permissions: users-modify
 Name: "{app}\logs"; Permissions: users-modify
 
 [INI]
-; 桌面/开始菜单的"打开系统"是一个 .url（Internet 快捷方式），不是 .lnk：
+; 「打开系统」是一个 .url（Internet 快捷方式），不是 .lnk：
 ; 它直接指向本机地址，双击就是浏览器打开系统，不需要托盘在跑。
 ; 地址里的端口从装好的 .env 读，默认 80（80 时不显示端口，链接更干净）
-Filename: "{autodesktop}\打开系统.url"; Section: "InternetShortcut"; Key: "URL"; String: {code:LocalUrl}; Tasks: desktopicon
+; 只放开始菜单：桌面那一档连同 [Tasks] 里的 desktopicon 一起删了（见那边的注释）
 Filename: "{group}\打开系统.url"; Section: "InternetShortcut"; Key: "URL"; String: {code:LocalUrl}
 
 [Icons]
@@ -118,7 +131,7 @@ Filename: "powershell.exe"; Parameters: "-NoProfile -NonInteractive -ExecutionPo
 ; 自启走同一份实现；Setup 已提权，继承令牌的这一次不需要再点 UAC
 Filename: "{app}\runtime\node.exe"; Parameters: "scripts\autostart-cli.mjs on"; WorkingDir: "{app}"; \
   StatusMsg: "正在设置开机自动启动…"; Check: WizardIsTaskSelected('autostart')
-Filename: "{app}\WMS-Tray.exe"; WorkingDir: "{app}"; Description: "立即启动（右下角出现托盘图标，浏览器会自动能打开 http://localhost）"; \
+Filename: "{app}\WMS-Tray.exe"; WorkingDir: "{app}"; Description: "立即启动服务"; \
   Flags: postinstall nowait skipifsilent
 
 [Code]

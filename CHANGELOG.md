@@ -75,6 +75,30 @@ y / n / 无 stdin 三种输入都如实反馈。
 **这条是我自己第一版写漏的**：漏了之后 Windows 包少了 `baseline-migrations.ts`，
 而那句指路恰好出现在"结构落后、必须动手"的那一刻。
 
+### 他接着提的装机向导三处
+
+1. **内置页面全英文 → 简体中文**（只有我们自己写的任务名是中文，两种语言混在一屏里）。
+   简体中文是 Inno Setup 6.5.0+ 的**官方**翻译（维护者 Zhenghan Yang），但这台打包机上的
+   Inno 6.7.3 的 `Languages\` 里没有它 —— 于是把 `ChineseSimplified.isl`（21,516 字节，
+   sha256 `e0b0b350e2245f3c…`，两条独立下载通道逐字节一致：gh-proxy 与 `git clone jrsoftware/issrc`
+   提交 `dfb8c9d`）收进 `installer/`，`wms.iss` 加一节 `[Languages]` 指它（只有一种语言，
+   所以不会出现选语言那个对话框）。**刻意不加 BOM**：官方随包的那些 .isl（如 `Japanese.isl`）
+   本身就是无 BOM 的 UTF-8，Inno 6 按 UTF-8 读语言文件 —— BOM 只是 `.iss` 的硬要求，
+   两者不一样，别照着 `.iss` 那条断言去"顺手补一个"。
+   可编译性用一次变异证明：**把那份 .isl 藏起来 → `package-installer` 退 1**，
+   所以"文件名打错 / 文件丢了"不会静默发出一个英文包。
+   至于是**不是真显示成中文**——那是他亲眼看到的（"我已经看到中文了"），不是我验的：
+   我试着把向导窗口截图，但 `PrivilegesRequired=admin` 让 setup 一启动就申请提权，
+   没人点 UAC 它自己就退了，连窗口都没有。**这条要记着：向导界面目前没有人眼之外的判据。**
+2. **取消「在桌面创建图标」那一档**：`[Tasks]` 的 `desktopicon` 与 `[INI]` 里
+   `{autodesktop}\打开系统.url` 一起删（开始菜单那四项照旧）。
+   `installer-check` 的 `/MERGETASKS=!autostart,!firewall,!desktopicon` 也去掉 `!desktopicon` ——
+   点名一个**不存在的任务** Inno 是静默忽略，留着只会让下一个人以为"桌面图标还会被排除"。
+   四处文案跟着改：包内《安装说明》、README 两处、运维手册两处。
+3. **完成页那句长文案收成六个字**：「立即启动（右下角出现托盘图标，浏览器会自动能打开
+   http://localhost）」→「立即启动服务」。原来括号里那句解释挪进了包内《安装说明》第一节
+   （那里本来就该写，而且客户装完才需要知道）。
+
 ### 三条新断言各自的变异验证（不红就说明判据是摆设）
 
 | 断言 | 塞进去的目标 bug | 结果 |
@@ -92,15 +116,15 @@ y / n / 无 stdin 三种输入、停的是哪个端口、重置之后库里还�
 | 步骤 | 结果 | 关键数字 |
 |---|---|---|
 | `npm run verify` | `VERIFY_EXIT=0`，全程 0 个 ✗ | 界面九步合计 **970 秒**（`ui 227 / mobile 52 / label 10 / label-pages 12 / label-shot 11 / camera 17 / qr 12 / walk 505 全档 / roam 124`）；解析 41 项、接口回归 **432 项**、入参契约 42 端点 / 286 字段 / 欠账 0、queryKey 6 项、约定 24 条、并发 **p95 48ms**（最大 51ms）、单元 44 项、演示数据 / 版本变化 / 结构同步 / 崩溃自愈全过 |
-| `npm run release` | `RELEASE_EXIT=0` | `wms-0.1.8-linux.tar.gz` **14,712 个条目** / 57.2 MB（解压后 199.0 MB）；`wms-0.1.8-setup.exe` **82.7 MB**（镜像与 ISCC 逐文件数 14,716 / 14,716）；staging **14,716** 个文件 = 0.1.7 那份 14,898 **少 182 个** |
-| `npm run test:installer` | `INSTALLER_EXIT=0` | **17 条断言全过**：首装 **33 秒**；覆盖安装后哨兵在位、库 **491,537 / 491,537 字节**一字未动；"装出来的文件数 == 暂存目录"认到 **应 14,717 / 实 14,717**；**静默卸载那一支这次真跑成了**（0.1.7 下午那轮是 UAC 没人点被自动取消）—— 卸载后 `data\sentinel.txt` 与数据库都保留 |
+| `npm run release` | `RELEASE_EXIT=0` | `wms-0.1.8-linux.tar.gz` **14,712 个条目** / 57.2 MB（解压后 199.0 MB）；`wms-0.1.8-setup.exe` **82.7 MB**（镜像与 ISCC 逐文件数 14,715 / 14,715）；staging **14,716** 个文件 = 0.1.7 那份 14,898 **少 182 个** |
+| `npm run test:installer`（**最终产物，含中文化后的向导**） | `INSTALLER_EXIT=0` | **17 条断言全过**：首装 **35 秒**；覆盖安装后哨兵在位、库 **491,537 / 491,537 字节**一字未动；"装出来的文件数 == 暂存目录"认到 **应 14,717 / 实 14,717**；**静默卸载那一支这次真跑成了**（0.1.7 下午那轮是 UAC 没人点被自动取消）—— 卸载后 `data\sentinel.txt` 与数据库都保留 |
 | 真跑 0.1.8 那份 staging | 见下 | `boot.mjs` 从模板建库 → `/api/health` 报 `version:0.1.8` `webStale:false` → 登录 → 建库位 → `POST /inbound/quick` 落 SN `REL8SN0001` → 对账 `ok:true checked:1`；`更新数据库结构.bat` 答 `n` 打"已取消"退 0；`重置数据.bat` 答 `y` 停的是 `.env` 里的 **8098**、留 `data\wms.db.bak`、重启后序列号 `total:0`；测完把 staging 复原成出包时那份 14,716 个文件 |
 
 产物（`release/`）：
 
 ```
-wms-0.1.8-linux.tar.gz sha256 e00478ad6d28cabcfb076c04047cc8b4a12050ebca46ec78ab5801855c451950
-wms-0.1.8-setup.exe    sha256 818c4921142990c5e7542459b1e60cc94a0424171d21367d95206d7bcc44847e
+wms-0.1.8-linux.tar.gz sha256 037d611691255d0afbd2cb198c48d930693cf61904435d5d666733094e366eff
+wms-0.1.8-setup.exe    sha256 c4794152239f347dfbb0c5ffff11c20619c3b5e08798acdb02a94a6a77d9338f
 ```
 
 **收口后包内 `scripts/` 到底留了哪几个**（出包日志原文，Windows 14 个 / Linux 10 个）：
