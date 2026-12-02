@@ -6,7 +6,7 @@ import {
 } from 'antd';
 import { ReloadOutlined, SearchOutlined, StopOutlined } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, fmtDate, fmtDateTime } from '../../api';
+import { api, fmtDateTime } from '../../api';
 import type { ApiError } from '../../api';
 import { specLine } from '@shared/spec';
 import { useAuth } from '../../auth';
@@ -161,7 +161,11 @@ export function FlowTab() {
               </Form.Item>
             </Col>
             <Col xs={24} md={12} lg={7}>
-              <Form.Item name="range" label="业务日期">
+              <Form.Item
+                name="range"
+                label="业务日期"
+                tooltip="按单据上的业务日期筛（批量导入的历史单只有这个日期可筛）。列表里显示的那一列是操作时间，两者可以不是同一天；要看这张单的业务日期与全部明细，点「详情」或去「单据中心」。"
+              >
                 <DatePicker.RangePicker style={{ width: '100%' }} />
               </Form.Item>
             </Col>
@@ -198,7 +202,7 @@ export function FlowTab() {
             出入库流水
             <Typography.Text type="secondary" style={{ fontSize: 13, marginLeft: 10, fontWeight: 400 }}>
               按「操作时间」倒序，刚做的那一台在最上面；一台机器一行，同一张单拆出来的几行是同一个时刻（精确到秒），
-              「同单」列是这台在该单里的序号。补录/批量导入的那类单子会多一行小字标出业务日期
+              「同单」列是这台在该单里的序号。这一页只显示操作时间，单据上的业务日期点「详情」看
             </Typography.Text>
           </span>
         }
@@ -222,31 +226,23 @@ export function FlowTab() {
                 // 表格横向滚动时锁住第一列：这一列是认单的锚，滚到右边配置列就找不到时间了
                 fixed: 'left',
                 /**
-                 * 只有一列时间 = 这一笔真正做完的时刻（也是本表的排序键）。
+                 * 这一页**只显示一个时间** = 这一笔真正做完的时刻（也是本表的排序键）。
                  *
-                 * 以前这里是两行：业务日期 + 小字操作时刻。同一天作业时两行是同一个日期，
-                 * 那就是纯多余（2026-12-02 定收成一行）。**但补录/批量导入的历史单要留业务日期**：
-                 * 那一整块的操作时刻全都相同（导入的那一秒），能区分它们的只有业务日期，
-                 * 而日期筛选那一格按的也正是业务日期 —— 所以两个日期不是同一天时才补一行小字。
+                 * 2026-12-02 连着收了两步：先是"业务日期 + 小字操作时刻"两行合成一行，
+                 * 然后连业务日期的小字也去掉了（当时留着是因为补录/批量导入的那一整块操作时刻
+                 * 全相同、只有业务日期能区分）。他的判断是：一页上出现两个时间，
+                 * 别人第一反应是"哪个才是真的"，困惑的成本比那点区分力大 ——
+                 * 要看一张单的业务日期与全部明细，去「单据中心」点开那张单。
+                 *
+                 * **代价说清楚**：上面「业务日期」那一格筛的仍然是 `bizDate`（批量导入的历史单
+                 * 只有业务日期可筛，改成按操作时间筛就等于筛不动那批数据），
+                 * 而列表显示的是操作时间 —— 所以那一格带了说明文字，不然"筛出来对不上"看着像坏了。
                  */
-                render: (_, r) => {
-                  const at = r.confirmedAt ?? r.createdAt;
-                  const differs = fmtDate(r.bizDate) !== fmtDate(at);
-                  return (
-                    <Flex vertical gap={0}>
-                      <span className="wms-num" style={{ fontWeight: 600 }}>
-                        {fmtDateTime(at)}
-                      </span>
-                      {differs && (
-                        <Tooltip title="这张单的业务日期与操作日期不是同一天（补录或批量导入的历史单）；上面「业务日期」那一格筛选按的是业务日期">
-                          <Typography.Text type="secondary" className="wms-num" style={{ fontSize: 12 }}>
-                            业务 {fmtDate(r.bizDate)}
-                          </Typography.Text>
-                        </Tooltip>
-                      )}
-                    </Flex>
-                  );
-                },
+                render: (_, r) => (
+                  <span className="wms-num" style={{ fontWeight: 600 }}>
+                    {fmtDateTime(r.confirmedAt ?? r.createdAt)}
+                  </span>
+                ),
               },
               {
                 title: '方向',

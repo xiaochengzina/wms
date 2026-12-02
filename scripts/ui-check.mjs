@@ -2865,14 +2865,10 @@ if (!READONLY) await step('history-truth', async () => {
     const shownAt = (cols[0].match(/\d{4}-\d{2}-\d{2}\s\d{2}:\d{2}:\d{2}/) || [])[0];
     const wantAt = ymdhms(r.confirmedAt ?? r.createdAt);
     if (shownAt === undefined) bad.push(`${r.orderNo} 操作时间那一格读不到"年-月-日 时:分:秒"（少了秒？文案改了？现在是「${cols[0]}」）`);
-    else if (shownAt !== wantAt) bad.push(`${r.orderNo}/${cols[7]} 操作时间「${shownAt}」≠ 接口 ${wantAt}`);
+    // 判据是"整格相等"而不是"包含"：这一页只许出现一个时间，将来谁再把业务日期塞回这一列
+    // （哪怕只在两个日期不同日时塞），这里当场说出来 —— 他要的是"看一眼不会先问哪个时间才是真的"。
+    else if (cols[0].trim() !== wantAt) bad.push(`${r.orderNo}/${cols[7]} 操作时间那一格不止一个时间：「${cols[0]}」（应当只有 ${wantAt}）`);
     shownTimes.push(Date.parse(shownAt?.replace(' ', 'T')) || 0);
-    // 业务日期那一行只在"两个日期不是同一天"时出现：同一天还印两遍，就是他说的那种多余
-    const wantBizLine = ymd(r.bizDate) !== ymd(r.confirmedAt ?? r.createdAt);
-    const hasBizLine = /\s业务\s(\d{4}-\d{2}-\d{2})/.test(cols[0]);
-    if (wantBizLine && !hasBizLine) bad.push(`${r.orderNo} 业务日期 ${ymd(r.bizDate)} 与操作日期不同，格子里却没标出来（补录/导入那一块就没法区分了）`);
-    if (!wantBizLine && hasBizLine) bad.push(`${r.orderNo} 两个日期是同一天却还印着业务日期那一行：「${cols[0]}」（多余）`);
-    if (hasBizLine && !cols[0].includes(ymd(r.bizDate))) bad.push(`${r.orderNo} 小字里的业务日期与接口 ${ymd(r.bizDate)} 不一致：「${cols[0]}」`);
     const dirLabel = r.direction === 'IN' ? '入库' : '出库';
     if (cols[1] !== dirLabel) bad.push(`${r.orderNo} 方向列「${cols[1]}」≠ ${dirLabel}`);
     if (r.status === 'CANCELLED' && !cols[2].includes('作废')) bad.push(`${r.orderNo} 已作废却显示「${cols[2]}」`);
