@@ -768,8 +768,9 @@ prisma CLI 等约 200MB —— 要么已经打进 `dist`，要么只在开发期
 5. 提交并打标签，推到主仓库：`git tag v0.1.9 && git push --tags`
    （主仓库是 GitHub 那个公开仓库，代码、标签、发布都看它；`branch.main.remote` 已经指到它，
    所以**裸 `git push` 就是推主仓库**（`git push --dry-run` 会打「Pushing to https://github.com/…」）。
-   Gitee 那个远端在本地叫 `origin`，是**私人备用仓库、不要求同步** —— 它落后、留着旧标签都是已知状态，
-   要推得显式写 `git push origin …`，也别为它去折腾 2FA 令牌）
+   Gitee 那个远端在本地叫 `origin`，是**私人备用仓库、不要求同步**；要推它得显式写 `git push origin …`，
+   而且**只能走 SSH**（地址已设成 `git@gitee.com:xiaochengzina/wms.git`）——
+   Gitee 对 HTTPS 的密码推送开了 2FA 拦截，走 HTTPS 每次都是 403，别去折腾那个私人令牌）
 6. 把两个文件发到 **GitHub 的 Release**（公开仓库就是发布的地方）：
    `gh release create v0.1.9 release/wms-0.1.9-setup.exe release/wms-0.1.9-linux.tar.gz --title "v0.1.9" --notes-file …`
    （新机器给 `Setup.exe`；已经跑着的机器覆盖安装同一个动作即可；Linux 解 tar 覆盖。

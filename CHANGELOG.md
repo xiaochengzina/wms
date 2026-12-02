@@ -154,6 +154,10 @@ A/B（HEAD 的 worktree 与当前代码，各自起实例、同一个库副本�
   所以它不要求同步（那边 HTTPS 推送还被 2FA 挡着，要私人令牌）。
   截至 v0.1.9 的已知差异：main 落后 5 个提交、还留着 v0.0.1/v0.1.6/v0.1.7 三个旧标签、没有 v0.1.9。
   **AGENTS §五 与 README 第九节第 5 步都按这个改过一遍**（原先写的是"每次提交两边都要推"）。
+  同日他又说「origin 换成 SSH，旧标签也删了」：`git remote set-url origin git@gitee.com:xiaochengzina/wms.git`
+  （Gitee 的 HTTPS 推送被 2FA 挡着，本机公钥加进账号之后 SSH 通了），
+  并把 Gitee 上 `v0.0.1`/`v0.1.6`/`v0.1.7` 也删掉 —— 现在 Gitee 只有 `main`、一个标签都没有，
+  `v0.1.9` 与它的 Release 附件只在 GitHub。
   同日再把 `branch.main.remote` 指到 GitHub（`git push --dry-run` 实测「Pushing to https://github.com/…」），
   所以**裸 `git push` 从此就是推主仓库**，不会再撞 Gitee 那个 403；Gitee 要推得显式写 `git push origin …`
 - **旧标签删掉了**：`v0.0.1` / `v0.1.6` / `v0.1.7` 三个 tag 已从 GitHub 与本地删除 —— 它们从来没挂过

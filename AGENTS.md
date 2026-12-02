@@ -224,10 +224,13 @@ npm run verify         # 发版前跑这个 = check + test:browser:full（都自
   `https://github.com/xiaochengzina/wms.git` 是**公开主仓库**，提交、标签、发布都只认它，
   而且 `branch.main.remote` 已经指到它（2026-12-02 设，`git push --dry-run` 实测
   「Pushing to https://github.com/…」），**所以裸 `git push` / `git push --tags` 就是推主仓库**。
-  `origin` = Gitee 是**私人备用仓库，不要求同步**，要推它得显式写 `git push origin …` ——
-  他的原话是「Gitee不管了，反正是私人仓库」，而且那边 HTTPS 推送已被 2FA 挡住（要私人令牌）。
-  **所以 Gitee 落后是已知状态**（截至 v0.1.9：main 落后 5 个提交、还留着 v0.0.1/v0.1.6/v0.1.7
-  三个旧标签、没有 v0.1.9），别把它当"最新代码"的参照物，也不要为补齐它去折腾令牌。
+  `origin` = Gitee 是**私人备用仓库，不要求同步**，要推它得显式写 `git push origin …`。
+  他的原话是「Gitee不管了，反正是私人仓库」。
+  **origin 的地址已换成 SSH**（`git@gitee.com:xiaochengzina/wms.git`）：Gitee 对 HTTPS 密码推送
+  开了 2FA 拦截（403 要私人令牌），而本机那把 `~/.ssh/id_ed25519.pub` 加进他账号之后就通了 ——
+  **别再试着用 HTTPS 推 Gitee**，那条每次都会撞 403。
+  截至本次同步：Gitee `main` = 主仓库同一个提交，**标签一个都没有**（`v0.1.9` 只挂在 GitHub，
+  旧的 v0.0.1/v0.1.6/v0.1.7 两边都删了）。别把 Gitee 当"有没有发布"的参照物 —— 看发布只看 GitHub Release。
   他知道这个公开仓库里带着 `docs/审查发现.md`（缺陷清单）、本节下面的默认口令与未做加固、
   `CHANGELOG.md` 里已销毁云机的公网 IP —— **这是知情后的选择，别再当待修泄露反复提**；
   但**新增文件时先想一想是不是又一批"发布包里不许带"的东西**。
