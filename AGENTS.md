@@ -220,10 +220,12 @@ npm run verify         # 发版前跑这个 = check + test:browser:full（都自
   手写清单必漏这种，而漏掉的表现只在客户现场看得见（"恢复完数据服务起不来"）。
   读法（怎么算"点名了一个脚本"）只有 `scripts/lib/package-refs.mjs` 一份，打包与核对共用。
 
-- **两个远端，各司其职**（2026-12-02 定）：`github` = `https://github.com/xiaochengzina/wms.git`
-  是**公开主仓库**，发布在这里；`origin` = Gitee 是**备用仓库**。
-  **每次提交都要两边同步**（`git push origin main --tags && git push github main --tags` ——
-  裸 `git push` 只走 origin，不会两边一起，落后一边不会有任何报错，只会让人以为已经备份过了）。
+- **远端只有一个要维护**（2026-12-02 定，同一天改口过一次）：`github` =
+  `https://github.com/xiaochengzina/wms.git` 是**公开主仓库**，提交、标签、发布都只认它
+  （`git push github main --tags`）。`origin` = Gitee 是**私人备用仓库，不要求同步** ——
+  他的原话是「Gitee不管了，反正是私人仓库」，而且那边 HTTPS 推送已被 2FA 挡住（要私人令牌）。
+  **所以 Gitee 落后是已知状态**（截至 v0.1.9：main 落后 5 个提交、还留着 v0.0.1/v0.1.6/v0.1.7
+  三个旧标签、没有 v0.1.9），别把它当"最新代码"的参照物，也不要为补齐它去折腾令牌。
   他知道这个公开仓库里带着 `docs/审查发现.md`（缺陷清单）、本节下面的默认口令与未做加固、
   `CHANGELOG.md` 里已销毁云机的公网 IP —— **这是知情后的选择，别再当待修泄露反复提**；
   但**新增文件时先想一想是不是又一批"发布包里不许带"的东西**。

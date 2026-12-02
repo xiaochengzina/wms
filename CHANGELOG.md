@@ -149,9 +149,11 @@ A/B（HEAD 的 worktree 与当前代码，各自起实例、同一个库副本�
 
 「以后两个仓库都同步更新，gitee作为备用仓库，github是公开仓库，发布都在公开仓库进行。」
 
-- `github` = `https://github.com/xiaochengzina/wms.git` —— **公开主仓库，Release 附件发在这里**
-- `origin` = Gitee —— **备用仓库**，只同步代码与 tag，不再传发行版附件
-- **每次提交两边都要推**；裸 `git push` 只走 origin，一边落后不会报错（这条写进 AGENTS §五 与 README 第九节第 5 步）
+- `github` = `https://github.com/xiaochengzina/wms.git` —— **公开主仓库，代码、标签、Release 附件都在这一边**
+- `origin` = Gitee —— 私人备用仓库；**同一天他补了一句「Gitee不管了，反正是私人仓库」**，
+  所以它不要求同步（那边 HTTPS 推送还被 2FA 挡着，要私人令牌）。
+  截至 v0.1.9 的已知差异：main 落后 5 个提交、还留着 v0.0.1/v0.1.6/v0.1.7 三个旧标签、没有 v0.1.9。
+  **AGENTS §五 与 README 第九节第 5 步都按这个改过一遍**（原先写的是"每次提交两边都要推"）
 - **旧标签删掉了**：`v0.0.1` / `v0.1.6` / `v0.1.7` 三个 tag 已从 GitHub 与本地删除 —— 它们从来没挂过
   任何发布物，留着只会让人以为那几个版本有下载入口。现在唯一的标签是 `v0.1.9`，
   它是第一个"标签 = 有 Release 附件"的版本。删之前查过：脚本与 `.githooks` 里没有任何东西依赖
