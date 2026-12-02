@@ -11,9 +11,17 @@ export const EXPORT_MAX = LIMITS.exportRows;
 
 export type MsgApi = ReturnType<typeof AntApp.useApp>['message'];
 
-/** 出入库记录行（/history 聚合入库单 + 出库单后的形状） */
+/**
+ * 出入库记录行（/history 展开入库单 + 出库单后的形状）。
+ *
+ * **一行 = 一台机器**：同一张单拆出来的几行共用同一个 `confirmedAt`（界面上就是同一秒），
+ * `snIndex`/`snCount` 是"这台在该单的第几台"。作废/撤销作用在 `orderId` 上（单据才是记账单位）。
+ */
 export interface FlowRow {
+  /** 行键：单据 id + 序列号 */
   id: string;
+  /** 单据 id：详情抽屉与整单作废用它 */
+  orderId: string;
   direction: 'IN' | 'OUT';
   orderNo: string;
   type: string;
@@ -22,14 +30,18 @@ export interface FlowRow {
   bizDate: string;
   confirmedAt?: string | null;
   createdAt: string;
-  totalQty: number;
-  totalAmountCents: number;
+  bookedAt?: string | null;
+  /** 这条记录的机器；只填了台数还没落号的单是 null */
+  sn: string | null;
+  snIndex: number;
+  snCount: number;
+  qty: number;
+  /** 单台金额（分）；无序列号的那一行是整单合计 */
+  amountCents: number;
+  product?: { name?: string; sku?: string; cpu?: string | null; gpu?: string | null; ram?: string | null; disk?: string | null } | null;
   warehouse: string;
   operator: string;
   partner: string;
-  productNames: string[];
-  products?: { name?: string; cpu?: string | null; gpu?: string | null; ram?: string | null; disk?: string | null }[];
-  sns: string[];
   /** 入库人：单据 extra.handler（Excel 第 8 列），与「操作人 = 系统账号」是两回事 */
   handler: string | null;
   remark: string;

@@ -114,13 +114,13 @@ export default function StocktakeList({ s }: { s: StocktakeState }) {
               {
                 title: '创建时间',
                 dataIndex: 'createdAt',
-                width: 150,
+                width: 180,
                 render: (v: string) => <span className="wms-num">{fmtDateTime(v)}</span>,
               },
               {
                 title: '结束时间',
                 dataIndex: 'finishedAt',
-                width: 150,
+                width: 180,
                 render: (v?: string | null) => (v ? <span className="wms-num">{fmtDateTime(v)}</span> : <EmptyCell />),
               },
               {

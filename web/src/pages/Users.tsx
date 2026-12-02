@@ -78,13 +78,13 @@ export default function Users() {
     {
       title: '最后登录',
       dataIndex: 'lastLoginAt',
-      width: 150,
+      width: 180,
       render: (v?: string | null) => (v ? <span className="wms-num">{fmtDateTime(v)}</span> : <EmptyCell />),
     },
     {
       title: '创建时间',
       dataIndex: 'createdAt',
-      width: 150,
+      width: 180,
       render: (v: string) => <span className="wms-num">{fmtDateTime(v)}</span>,
     },
     {
@@ -199,7 +199,7 @@ export default function Users() {
             size="middle"
             loading={s.isLoading}
             dataSource={s.rows}
-            scroll={{ x: 1140 }}
+            scroll={{ x: 1200 }}
             columns={columns}
             pagination={tablePagination({
               page: s.page,

@@ -1,7 +1,7 @@
 import { ORDER_STATUS } from '../../../shared/constants.ts';
-import { specLine, type SpecFields } from '../../../shared/spec.ts';
+import { specLine } from '../../../shared/spec.ts';
 import type { Sheet } from '../../lib/sheet.ts';
-import type { HistoryRow } from './query.ts';
+import type { HistoryRow } from './row.ts';
 import type { MoveBatch } from './moves.ts';
 
 /**
@@ -17,9 +17,15 @@ function pad(n: number): string {
   return String(n).padStart(2, '0');
 }
 
+/**
+ * 导出表里的时间一律**精确到秒**。
+ *
+ * 理由不是"看着专业"：一台一行之后，同一张单拆出来的几十行靠的就是"同一秒"来表明
+ * 它们是同一次操作；只到分的话，两批相邻的单子会看着像一次，拆行的意义就没了。
+ */
 export function timeText(v: string | Date): string {
   const d = new Date(v);
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
 export function buildHistorySheet(merged: HistoryRow[]): Sheet {
@@ -27,7 +33,7 @@ export function buildHistorySheet(merged: HistoryRow[]): Sheet {
     name: '出入库记录',
     header: [
       '业务日期',
-      '录入时间',
+      '操作时间',
       '方向',
       '单号',
       '类型',
@@ -35,7 +41,8 @@ export function buildHistorySheet(merged: HistoryRow[]): Sheet {
       '型号',
       '配置',
       '序列号',
-      '数量',
+      '同单序次',
+      '该单台数',
       '金额(元)',
       '仓库',
       '操作人',
@@ -43,21 +50,24 @@ export function buildHistorySheet(merged: HistoryRow[]): Sheet {
       '入库人',
       '备注',
     ],
-    widths: [12, 18, 8, 18, 12, 10, 30, 30, 26, 8, 12, 10, 10, 20, 12, 24],
+    widths: [12, 20, 8, 18, 12, 10, 30, 30, 26, 10, 10, 12, 10, 10, 20, 12, 24],
     rows: merged.map((r) => [
       // 业务日期 = 单据上的入库/出库日期（补录的历史单以它为准）
       timeText(r.bizDate).slice(0, 10),
-      // 录入时间 = 系统里真正点确认的时间
+      // 操作时间 = 系统里真正点确认的那一刻（草稿没确认过 = 录入时刻），一台一行、同单同一秒
       timeText(r.confirmedAt ?? r.createdAt),
       r.direction === 'IN' ? '入库' : '出库',
       r.orderNo,
       r.typeLabel,
       ORDER_STATUS[r.status as keyof typeof ORDER_STATUS]?.label ?? r.status,
-      r.productNames.join('、'),
-      Array.from(new Set(r.products.map((p: SpecFields) => specLine(p)).filter(Boolean))).join('、'),
-      r.sns.join(' '),
-      r.totalQty,
-      Number((r.totalAmountCents / 100).toFixed(2)),
+      r.product?.name ?? '',
+      r.product ? specLine(r.product) : '',
+      // 没有序列号的单（草稿只填台数、老库历史单）留空，让 Excel 里能筛出这一批
+      r.sn ?? '',
+      r.sn ? r.snIndex : '',
+      r.snCount,
+      // 单台金额；这一行没有机子时是整单合计（口径见 expandOrder 第③条）
+      Number((r.amountCents / 100).toFixed(2)),
       r.warehouse,
       r.operator,
       r.partner,
@@ -71,7 +81,7 @@ export function buildMoveSheet(items: MoveBatch[]): Sheet {
   return {
     name: '库位移动记录',
     header: ['时间', '操作人', '从', '到', '台数', '序列号', '仓库'],
-    widths: [18, 12, 18, 18, 8, 40, 12],
+    widths: [20, 12, 18, 18, 8, 40, 12],
     rows: items.map((m) => [timeText(m.at), m.operator, m.from, m.to, m.count, m.sns.join(' '), m.warehouse]),
   };
 }

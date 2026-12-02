@@ -1296,8 +1296,8 @@ async function main() {
   const bySnHist = await call(`/history?q=${SN_HOLD}`);
   check(
     '按序列号仍能搜到历史记录（子表关系查询替代了 JSON contains）',
-    (bySnHist.data?.items ?? []).some((x) => (x.sns ?? []).includes(SN_HOLD)),
-    JSON.stringify({ total: bySnHist.data?.total, sns: (bySnHist.data?.items ?? []).map((x) => x.sns?.length) }),
+    (bySnHist.data?.items ?? []).some((x) => x.sn === SN_HOLD),
+    JSON.stringify({ total: bySnHist.data?.total, sns: (bySnHist.data?.items ?? []).map((x) => x.sn) }),
   );
 
   // 出库侧的占位：同一台机器不能同时出现在两张出库草稿里
@@ -1884,7 +1884,7 @@ async function main() {
   const novOrder = await call('/history?from=2026-11-20&to=2026-11-20&q=' + quickSn);
   check(
     '日期筛选按业务日期（补录/粘贴单能按单据日期查到）',
-    (novOrder.data?.items ?? []).some((i) => i.sns?.includes(quickSn)),
+    (novOrder.data?.items ?? []).some((i) => i.sn === quickSn),
     JSON.stringify(novOrder.data?.total),
   );
   const today = new Date().toISOString().slice(0, 10);
@@ -1894,7 +1894,7 @@ async function main() {
     console.log('  · 今天正好等于那笔粘贴单的单据日期，"按今天查不到"这条跳过（否则自相矛盾）');
   } else {
     const todayOnly = await call(`/history?from=${today}&to=${today}&q=${quickSn}`);
-    const hitToday = (todayOnly.data?.items ?? []).some((i) => i.sns?.includes(quickSn));
+    const hitToday = (todayOnly.data?.items ?? []).some((i) => i.sn === quickSn);
     check(
       '日期筛选不按录入时间（按今天查不到那笔补录单）',
       !hitToday,
@@ -1929,8 +1929,81 @@ async function main() {
   const csvText = csv.buf.toString('utf8');
   check('导出 CSV 返回 200', csv.status === 200, String(csv.status));
   check('CSV 带 UTF-8 BOM', csvText.charCodeAt(0) === 0xfeff, String(csvText.charCodeAt(0)));
-  check('CSV 表头完整（业务日期+录入时间两列）', csvText.includes('业务日期,录入时间,方向,单号,类型,状态'), csvText.slice(1, 40));
+  check('CSV 表头完整（业务日期+操作时间两列）', csvText.includes('业务日期,操作时间,方向,单号,类型,状态'), csvText.slice(1, 40));
   check('CSV 条数与筛选一致', Number(csv.rows) === countCancelled, `导出 ${csv.rows}，列表 ${countCancelled}`);
+  // 导出的时间列必须**精确到秒**：一台一行之后，同一张单拆出来的几行靠的就是"同一秒"表明它们
+  // 是同一次操作。只到分的话这一列和上一批单子分不清，拆行也就白拆了。
+  check(
+    'CSV 的 操作时间 带秒',
+    /\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/.test(csvText.split('\r\n')[1] ?? ''),
+    (csvText.split('\r\n')[1] ?? '').slice(0, 40),
+  );
+
+  // ---------------------------------------------------------------- 出入库记录 = 一台机器一行
+  {
+    const sns3 = ['E2EX1', 'E2EX2', 'E2EX3'];
+    const made = await call('/inbound', 'POST', {
+      type: 'PURCHASE', warehouseId,
+      lines: [{ productId, qty: 3, unitCostCents: 123400, snList: sns3 }],
+    });
+    const confirmed = await call(`/inbound/${made.data?.id}/confirm`, 'POST');
+    check('拆行验证用的三台入库单已确认', confirmed.data?.status === 'CONFIRMED', JSON.stringify(confirmed.data?.status));
+
+    const one = await call(`/history?q=${encodeURIComponent(made.data?.orderNo ?? '')}&pageSize=50`);
+    const items = one.data?.items ?? [];
+    check('一张三台的单在出入库记录里是三行（不再是一行三台）', items.length === 3, `得到 ${items.length} 行`);
+    check(
+      '每行只有一台机器：要么带 sn 且 qty=1，要么是"没落号"的桩单行',
+      items.every((r) => (r.sn ? r.qty === 1 : r.sn === null)),
+      JSON.stringify(items.map((r) => [r.sn, r.qty])),
+    );
+    check(
+      '同单各行的 snIndex 是 1..n 且 snCount 一致',
+      items.map((r) => r.snIndex).join(',') === '1,2,3' && items.every((r) => r.snCount === 3),
+      JSON.stringify(items.map((r) => [r.snIndex, r.snCount])),
+    );
+    const times = [...new Set(items.map((r) => String(r.confirmedAt ?? r.createdAt)))];
+    check('同单三行的操作时刻是同一个（拆行到同一秒）', times.length === 1, JSON.stringify(times));
+    check(
+      '每行带的是这一台的金额，不是整单合计',
+      items.every((r) => r.amountCents === 123400),
+      JSON.stringify(items.map((r) => r.amountCents)),
+    );
+    check(
+      '行键 id 不等于单据 id（详情/作废要走 orderId）',
+      items.every((r) => r.id !== r.orderId && r.id.startsWith(`${r.orderId}#`)),
+      JSON.stringify(items[0] && [items[0].id, items[0].orderId]),
+    );
+    const byOrder = await call(`/inbound/${items[0]?.orderId}`);
+    check('orderId 取得出原单据（界面"详情"就是走它）', byOrder.status === 200 && byOrder.data?.orderNo === made.data?.orderNo, String(byOrder.status));
+    check('total 是行数口径（≥ 本页机器数，且不等于单据数）', one.data.total === 3, String(one.data.total));
+
+    // 无号单据（对接方绕过接口直写、老库）必须仍然占一行，且 total 不因为它撒谎
+    const { PrismaClient: PCStub } = await import('@prisma/client');
+    const raw = new PCStub();
+    const stubNo = 'E2ESTUB0001';
+    await raw.inboundOrder.create({
+      data: { orderNo: stubNo, type: 'OTHER', status: 'CONFIRMED', warehouseId, bizDate: new Date(), confirmedAt: new Date(), totalQty: 5, totalAmountCents: 9900 },
+    });
+    const stub = await call(`/history?q=${stubNo}`);
+    check('无序列号的单据仍占一行（不能从记录里消失）', (stub.data?.items ?? []).length === 1, JSON.stringify(stub.data?.total));
+    check(
+      '无号行的 sn 为空、数量取单据声明的台数',
+      stub.data?.items?.[0]?.sn === null && stub.data?.items?.[0]?.qty === 5,
+      JSON.stringify(stub.data?.items?.[0] && [stub.data.items[0].sn, stub.data.items[0].qty]),
+    );
+    check('无号单也算进 total（计数缓存被行数据纠正）', stub.data?.total >= 1, String(stub.data?.total));
+    await raw.inboundOrder.deleteMany({ where: { orderNo: stubNo } });
+    await raw.$disconnect();
+
+    await call(`/inbound/${made.data?.id}/cancel`, 'POST');
+    const afterCancel = await call(`/history?q=${encodeURIComponent(made.data?.orderNo)}&pageSize=50`);
+    check(
+      '作废后仍是三行、状态一起变已作废（整单作废，不是逐台）',
+      (afterCancel.data?.items ?? []).length === 3 && afterCancel.data.items.every((r) => r.status === 'CANCELLED'),
+      JSON.stringify((afterCancel.data?.items ?? []).map((r) => r.status)),
+    );
+  }
 
   const movesXlsx = await fetchFile('/history/moves/export.xlsx');
   check('库位移动也能导出 Excel', movesXlsx.status === 200 && movesXlsx.buf[0] === 0x50, String(movesXlsx.status));
@@ -1966,7 +2039,7 @@ async function main() {
 
   // ---- 记账时间 bookedAt（取代原来"间隔超 36 小时算补录"的猜测）
   // 上面那张粘贴入库单业务日期是 2026-11-20、今天是 11-27，所以账必须记在业务日期那天
-  const pastOrder = (novOrder.data?.items ?? []).find((i) => i.sns?.includes(quickSn));
+  const pastOrder = (novOrder.data?.items ?? []).find((i) => i.sn === quickSn);
   check('历史记录带出 bookedAt', !!pastOrder?.bookedAt, JSON.stringify(pastOrder?.bookedAt));
   const pastBooked = pastOrder?.bookedAt ? new Date(pastOrder.bookedAt) : null;
   check(
@@ -1990,11 +2063,17 @@ async function main() {
   // 以前按单据上的业务日期排：今天补录一张三个月前的单，它会掉到几百页之后，
   // 而这一页恰恰是"我刚才那笔做了没有"的核对入口。业务日期仍然是第一列，只是不再当排序键。
   {
-    const firstPage = (await call('/history?page=1&pageSize=30')).data?.items ?? [];
+    // 一台一行之后"前 30 行"不再等于"前 30 张单"（30 行可能只覆盖十几张单），
+    // 所以判据按**它前面有几张单**算：这条断言防的是"按业务日期排序"，
+    // 那样这张三个月前的单会掉到几百张单之后，而不是掉到第 31 行。
+    const wide = (await call('/history?page=1&pageSize=200')).data?.items ?? [];
+    const firstPage = wide.slice(0, 30);
+    const at = wide.findIndex((x) => x.orderNo === pastOrder?.orderNo);
+    const ordersBefore = new Set(wide.slice(0, Math.max(at, 0)).map((x) => x.orderNo)).size;
     check(
-      '刚补录确认的那张单在第一页（排序键不是单据上的业务日期）',
-      !!pastOrder?.orderNo && firstPage.some((x) => x.orderNo === pastOrder.orderNo),
-      JSON.stringify({ want: pastOrder?.orderNo, bizDate: pastOrder?.bizDate, head: firstPage.slice(0, 3).map((x) => x.orderNo) }),
+      '刚补录确认的那张单在最前面几十张单之内（排序键不是单据上的业务日期）',
+      !!pastOrder?.orderNo && at >= 0 && ordersBefore < 30,
+      JSON.stringify({ want: pastOrder?.orderNo, bizDate: pastOrder?.bizDate, 行位置: at, 排在它之前的单数: ordersBefore, 取到的行数: wide.length }),
     );
     const opTimes = firstPage.map((x) => new Date(x.confirmedAt ?? x.createdAt).getTime());
     check(

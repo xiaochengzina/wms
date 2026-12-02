@@ -207,7 +207,7 @@ function BackupSection() {
               {
                 title: '生成时间',
                 dataIndex: 'mtime',
-                width: 160,
+                width: 184,
                 render: (v: string) => <span className="wms-num">{fmtDateTime(v)}</span>,
               },
               {

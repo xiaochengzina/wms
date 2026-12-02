@@ -129,12 +129,12 @@ export function LedgerRecentCard({ rows, loading }: { rows: LedgerRow[]; loading
         size="middle"
         rowKey="id"
         pagination={false}
-        scroll={{ x: 1150 }}
+        scroll={{ x: 1180 }}
         loading={loading}
         dataSource={rows}
         locale={{ emptyText: <Empty description="暂无流水记录" /> }}
         columns={[
-          { title: '时间', dataIndex: 'occurredAt', width: 150, render: (v) => <span className="wms-num">{fmtDateTime(v)}</span> },
+          { title: '时间', dataIndex: 'occurredAt', width: 180, render: (v) => <span className="wms-num">{fmtDateTime(v)}</span> },
           {
             title: '方向',
             dataIndex: 'direction',

@@ -158,7 +158,7 @@ export default function StocktakeDrawer({ s }: { s: StocktakeState }) {
             rowKey="id"
             size="small"
             dataSource={s.filteredItems}
-            scroll={{ x: 620 }}
+            scroll={{ x: 700 }}
             pagination={localPagination({ pageSize: 50, unit: '行' })}
             locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有符合条件的记录" /> }}
             columns={[
@@ -174,7 +174,7 @@ export default function StocktakeDrawer({ s }: { s: StocktakeState }) {
               {
                 title: '扫码时间',
                 dataIndex: 'scannedAt',
-                width: 150,
+                width: 180,
                 render: (v?: string | null) => (v ? <span className="wms-num">{fmtDateTime(v)}</span> : <EmptyCell />),
               },
             ]}

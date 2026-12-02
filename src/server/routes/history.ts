@@ -13,6 +13,10 @@ import { queryMoveBatches } from './history/moves.ts';
  * 入库单和出库单在库里是两张表，界面要的是"一条按时间倒序的记录流"，
  * 所以各取一段、合并、再排序切页。数据量级（每天几十单）下完全够用。
  *
+ * **一条记录 = 一台机器**（2026-12-02 起，见 `history/query.ts` 的 `expandOrder`）：
+ * 一张 50 台的销售单在这里是 50 行、同一个时刻，而不是"一行 50 台 + 悬浮看清单"。
+ * 作废/撤销仍然是**整单**动作（单据才是记账单位），所以那一列的按钮作用在 `orderId` 上。
+ *
  * 这个文件只管**注册与响应形状**：取数在 `history/query.ts`、导出的表形状在
  * `history/sheets.ts`、库位移动（原生 SQL + 批次折叠）在 `history/moves.ts`。
  * 端点必须留在本文件的字面量里 —— `scripts/docs-drift-check.mjs` 是按静态扫描核对
@@ -25,8 +29,8 @@ export default async function historyRoutes(app: FastifyInstance) {
     const { page, pageSize, skip, take } = pageParams(q);
     const f = parse(historySchema, q);
 
-    const { merged, total } = await fetchHistory(f, { take, skip });
-    return paged(merged.slice(skip, skip + take), total, page, pageSize);
+    const { rows, total } = await fetchHistory(f, { take, skip });
+    return paged(rows.slice(skip, skip + take), total, page, pageSize);
   });
 
   /**
@@ -38,11 +42,11 @@ export default async function historyRoutes(app: FastifyInstance) {
   app.get('/export.xlsx', { preHandler: requirePermission('stock:read') }, async (req, reply) => {
     const q = listQuery(req);
     const f = parse(historySchema, q);
-    const { merged, total } = await fetchHistory(f, { take: EXPORT_LIMIT });
-
-    const sheet = buildHistorySheet(merged);
+    // 一条记录 = 一台机器，所以上限限的是**行数**（以前限的是单据数，一张 50 台的单只算 1 行）
+    const { rows, total } = await fetchHistory(f, { take: EXPORT_LIMIT });
+    const sheet = buildHistorySheet(rows.slice(0, EXPORT_LIMIT));
     const buffer = await sheetToXlsx(sheet);
-    sendSheet(reply, sheet, 'xlsx', merged.length < total);
+    sendSheet(reply, sheet, 'xlsx', sheet.rows.length < total);
     return reply.send(buffer);
   });
 
@@ -50,10 +54,10 @@ export default async function historyRoutes(app: FastifyInstance) {
   app.get('/export', { preHandler: requirePermission('stock:read') }, async (req, reply) => {
     const q = listQuery(req);
     const f = parse(historySchema, q);
-    const { merged, total } = await fetchHistory(f, { take: EXPORT_LIMIT });
+    const { rows, total } = await fetchHistory(f, { take: EXPORT_LIMIT });
 
-    const sheet = buildHistorySheet(merged);
-    sendSheet(reply, sheet, 'csv', merged.length < total);
+    const sheet = buildHistorySheet(rows.slice(0, EXPORT_LIMIT));
+    sendSheet(reply, sheet, 'csv', sheet.rows.length < total);
     return reply.send(sheetToCsv(sheet));
   });
 

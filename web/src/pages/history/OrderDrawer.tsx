@@ -15,8 +15,9 @@ export function OrderDrawer({ row, onClose }: { row: FlowRow; onClose: () => voi
   const isMobile = useIsMobile();
 
   const { data, isLoading } = useQuery({
-    queryKey: stockKey('history-order', row.direction, row.id),
-    queryFn: () => api.get<Order>(`/${isIn ? 'inbound' : 'outbound'}/${row.id}`),
+    // orderId 而不是 row.id（后者是"单据 id#序列号"这个行键，服务端查不到）
+    queryKey: stockKey('history-order', row.direction, row.orderId),
+    queryFn: () => api.get<Order>(`/${isIn ? 'inbound' : 'outbound'}/${row.orderId}`),
   });
 
   const typeLabel = (isIn ? INBOUND_TYPES : OUTBOUND_TYPES)[data?.type ?? row.type]?.label ?? data?.type ?? row.typeLabel;

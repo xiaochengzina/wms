@@ -43,13 +43,14 @@ const MODEL = `UITEST 自检机 ${stamp}`;
 const UI_PAGE_SIZE = 20;
 
 
-/** 界面显示的日期/金额与接口真值对账用的同一套格式化（与 web/src/api.ts 的 fmtDate 一致） */
+/** 界面显示的日期/金额与接口真值对账用的同一套格式化（与 web/src/api.ts 的 fmtDate/fmtDateTime 一致） */
 const pad2 = (n) => String(n).padStart(2, '0');
 const ymd = (v) => {
   const d = new Date(v);
   return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
 };
-const ymdhi = (v) => `${ymd(v)} ${pad2(new Date(v).getHours())}:${pad2(new Date(v).getMinutes())}`;
+// 记录类时间一律**到秒**（2026-12-02）。这里少了 `:ss`，界面时间列就对不上，断言会红 —— 是有意为之的耦合
+const ymdhms = (v) => `${ymd(v)} ${pad2(new Date(v).getHours())}:${pad2(new Date(v).getMinutes())}:${pad2(new Date(v).getSeconds())}`;
 const yuanStr = (cents) =>
   `¥${(cents / 100).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
@@ -2831,7 +2832,7 @@ const FLOW_CARD = () =>
     const rows = [...card.querySelectorAll('.ant-table-tbody .ant-table-row')].map((r) =>
       [...r.querySelectorAll('td')].map((td) => (td.innerText || '').replace(/\s+/g, ' ').trim()),
     );
-    const head = (document.body.innerText.match(/共\s*(\d+)\s*单/) || [])[1];
+    const head = (document.body.innerText.match(/共\s*(\d+)\s*条/) || [])[1];
     return { rows, head };
   });
 
@@ -2843,59 +2844,64 @@ if (!READONLY) await step('history-truth', async () => {
   if (dom.rows.length !== api.items.length) {
     bad.push(`流水表行数 界面 ${dom.rows.length} / 接口 ${api.items.length}`);
   }
-  if (dom.head !== String(api.total)) bad.push(`页头「共 N 单」界面 ${dom.head} / 接口 ${api.total}`);
-  // 列顺序：0 业务日期 1 方向 2 状态 3 单号 4 类型 5 型号 6 配置 7 序列号 8 数量 9 金额
-  //        10 仓库 11 操作人 12 入库人 13 备注 14 操作
+  if (dom.head !== String(api.total)) bad.push(`页头「共 N 条」界面 ${dom.head} / 接口 ${api.total}`);
+  // 列顺序：0 业务日期 1 方向 2 状态 3 单号 4 类型 5 型号 6 配置 7 序列号 8 同单 9 金额
+  //        10 仓库 11 操作人 12 入库人 13 备注 14 操作（**一行 = 一台机器**）
   if (dom.rows.length && dom.rows[0].length < 14) {
     bad.push(`流水表只有 ${dom.rows[0].length} 列，少于预期的 14 列（列定义被拆丢了？）`);
   }
-  // 界面显示的"操作时刻"必须从最近到最远（这才是这张表的排序键，2026-11-29 从业务日期改过来的）
-  // 跨年要连年份一起比，但小字只有"月-日 时:分"（界面就这么设计的），所以这里比的是同一年内的顺序
+  // 一行一台机器：这台机器的行键是"单据 id#序列号"，用 (单号, 序列号) 这一对才认得准，
+  // 只按单号匹配会把同单的多行都算到第一台头上（列值不同 → 假失败，或更糟：假通过）
   const shownTimes = [];
+  const seenOrders = new Map();
   for (const cols of dom.rows) {
-    const r = api.items.find((x) => x.orderNo === cols[3]);
+    const r = api.items.find((x) => x.orderNo === cols[3] && (x.sn ?? '未分配') === cols[7]);
     if (!r) {
-      bad.push(`界面有单号 ${cols[3]}，接口这一页里没有`);
+      bad.push(`界面有行 ${cols[3]} / ${cols[7]}，接口这一页里没有这一台`);
       continue;
     }
-    // 这一格是两行：主显业务日期，小字是这一笔做完的时刻（= 本表的排序键）。
+    // 这一格是两行：主显业务日期，小字是这一笔做完的时刻（= 本表的排序键，精确到秒）。
     // 抓**结尾那个时间**而不是"录入/操作"这个词：上次把文案从"录入"改成"操作"，
     // 这条断言就整页读到 undefined —— 锚点应该是要核对的值本身，不是它前面的标签。
     if (!cols[0].startsWith(ymd(r.bizDate))) bad.push(`${r.orderNo} 业务日期列「${cols[0]}」不是以接口 ${ymd(r.bizDate)} 开头`);
-    const shownEntry = (cols[0].match(/(\d{2}-\d{2}\s\d{2}:\d{2})\s*$/) || [])[1];
-    const wantEntry = ymdhi(r.confirmedAt ?? r.createdAt).slice(5);
-    if (shownEntry === undefined) bad.push(`${r.orderNo} 业务日期那一格里读不到"两位月-日 时:分"这个小字（文案改了？现在是「${cols[0]}」）`);
-    else if (shownEntry !== wantEntry) bad.push(`${r.orderNo} 小字时刻「${shownEntry}」≠ 接口 ${wantEntry}`);
-    shownTimes.push(Date.parse(`2026-${shownEntry.replace(' ', 'T')}`) || 0);
+    const shownEntry = (cols[0].match(/(\d{2}-\d{2}\s\d{2}:\d{2}:\d{2})\s*$/) || [])[1];
+    const wantEntry = ymdhms(r.confirmedAt ?? r.createdAt).slice(5);
+    if (shownEntry === undefined) bad.push(`${r.orderNo} 业务日期那一格里读不到"月-日 时:分:秒"这个小字（少了秒？文案改了？现在是「${cols[0]}」）`);
+    else if (shownEntry !== wantEntry) bad.push(`${r.orderNo}/${cols[7]} 小字时刻「${shownEntry}」≠ 接口 ${wantEntry}`);
+    shownTimes.push(Date.parse(`2026-${shownEntry?.replace(' ', 'T')}`) || 0);
     const dirLabel = r.direction === 'IN' ? '入库' : '出库';
     if (cols[1] !== dirLabel) bad.push(`${r.orderNo} 方向列「${cols[1]}」≠ ${dirLabel}`);
     if (r.status === 'CANCELLED' && !cols[2].includes('作废')) bad.push(`${r.orderNo} 已作废却显示「${cols[2]}」`);
     if (cols[4] !== r.typeLabel) bad.push(`${r.orderNo} 类型列「${cols[4]}」≠ 接口「${r.typeLabel}」`);
-    if (r.productNames && r.productNames.length) {
-      if (!cols[5].startsWith(r.productNames[0])) bad.push(`${r.orderNo} 型号列「${cols[5]}」不含 ${r.productNames[0]}`);
-      if (r.productNames.length > 1 && !cols[5].includes(`等 ${r.productNames.length} 种`)) {
-        bad.push(`${r.orderNo} 型号列没写「等 ${r.productNames.length} 种」：${cols[5]}`);
-      }
+    if (r.product?.name) {
+      if (!cols[5].startsWith(r.product.name)) bad.push(`${r.orderNo}/${cols[7]} 型号列「${cols[5]}」不含 ${r.product.name}`);
     } else if (cols[5] !== '—') bad.push(`${r.orderNo} 没有型号却显示「${cols[5]}」`);
-    const spec = specLine(r.products && r.products[0]);
+    const spec = specLine(r.product);
     if (spec && !cols[6].includes(spec)) bad.push(`${r.orderNo} 配置列「${cols[6]}」不含 specLine「${spec}」`);
-    if (r.sns && r.sns.length) {
-      if (!cols[7].includes(r.sns[0])) bad.push(`${r.orderNo} 序列号列「${cols[7]}」不含 ${r.sns[0]}`);
-      if (r.sns.length > 1 && !cols[7].includes(`+${r.sns.length - 1}`)) bad.push(`${r.orderNo} 序列号列没写 +${r.sns.length - 1}`);
-    }
-    if (cols[8] !== `${r.totalQty} 台`) bad.push(`${r.orderNo} 数量列「${cols[8]}」≠ ${r.totalQty} 台`);
-    if (cols[9] !== yuanStr(r.totalAmountCents)) bad.push(`${r.orderNo} 金额列「${cols[9]}」≠ ${yuanStr(r.totalAmountCents)}`);
+    // 这台机器必须**整个号摆在列里**，不许再折成"第一个号 +N"（那就是"一条记录多台机器"回来了）
+    if (/\s\+\d+$/.test(cols[7])) bad.push(`${r.orderNo} 序列号列又折叠成"+N"了：「${cols[7]}」`);
+    if (r.sn && !cols[7].includes(r.sn)) bad.push(`${r.orderNo}/${r.sn} 序列号列「${cols[7]}」不是这一台`);
+    const wantBatch = r.snCount > 1 ? `${r.snIndex}/${r.snCount}` : '—';
+    if (cols[8] !== wantBatch) bad.push(`${r.orderNo}/${cols[7]} 同单列「${cols[8]}」≠ ${wantBatch}`);
+    if (cols[9] !== yuanStr(r.amountCents)) bad.push(`${r.orderNo}/${cols[7]} 金额列「${cols[9]}」≠ 单台 ${yuanStr(r.amountCents)}`);
     if (cols[11] !== r.operator) bad.push(`${r.orderNo} 操作人列「${cols[11]}」≠ 接口「${r.operator}」`);
     const wantHandler = r.handler || '—';
     if (cols[12] !== wantHandler) bad.push(`${r.orderNo} 入库人列「${cols[12]}」≠ 接口「${wantHandler}」`);
     if (r.remark && !cols[13].includes(r.remark)) bad.push(`${r.orderNo} 备注列「${cols[13]}」里没有「${r.remark}」`);
+    if (r.snCount > 1) seenOrders.set(r.orderNo, [...(seenOrders.get(r.orderNo) ?? []), shownEntry]);
   }
   const outOfOrder = shownTimes.findIndex((t, i) => i > 0 && t > shownTimes[i - 1]);
   if (shownTimes.length > 2 && outOfOrder > 0) {
     bad.push(`第 ${outOfOrder + 1} 行的操作时刻比它上面那行还新（排序键不是"什么时候做的"？）`);
   }
+  // 拆行这件事必须真被测到：这一页里若一台机器都没和同单兄弟同屏，上面那批断言等于没跑
+  const multi = [...seenOrders.entries()].filter(([, v]) => v.length > 1);
+  if (!multi.length) bad.push(`这一页 ${dom.rows.length} 行里没有任何"同单多行"，拆行与同一秒这两件事都没被验到`);
+  for (const [orderNo, times] of multi) {
+    if (new Set(times).size !== 1) bad.push(`${orderNo} 的同单几行显示的时刻不一样（${[...new Set(times)].join(' / ')}）—— 拆行必须落在同一秒`);
+  }
   if (bad.length) errors.push(`[history-truth] ${bad.slice(0, 8).join(' ; ')}`);
-  else console.log(`     出入库流水逐列对接口 OK（${dom.rows.length} 行 / 共 ${api.total} 单）`);
+  else console.log(`     出入库流水逐列对接口 OK（${dom.rows.length} 行 / 共 ${api.total} 条，其中 ${multi.length} 张单是拆开的多行）`);
 });
 
 // 筛选必须真的进了查询：这一条防的是"筛选卡与取数参数被拆成两半，界面筛了、接口没筛"
@@ -2922,7 +2928,7 @@ if (!READONLY) await step('history-filter', async () => {
   for (const cols of domOut.rows) if (cols[1] !== '出库') bad.push(`方向筛选后界面仍有「${cols[1]}」`);
   if (apiOut.total >= all.total) bad.push(`direction=OUT 的接口 total(${apiOut.total}) 没收窄过全部(${all.total})，参数可能没送到后端`);
 
-  // 关键字：按单号查应当只剩这一单
+  // 关键字：按单号查应当只剩**这一单拆出来的那些行**（一台一行，所以不是一行）
   await page.getByPlaceholder('单号 / SN / 型号').fill(one.orderNo);
   // 关键字必须回车：FlowTab 的 onValuesChange 写的是"改的不是 keyword 才自动提交"，
   // 因为逐字符发请求等于每敲一个字打一次库。少这一句，筛选根本没生效，断言就会假失败。
@@ -2930,8 +2936,33 @@ if (!READONLY) await step('history-filter', async () => {
   await page.waitForTimeout(1600);
   const domKw = await FLOW_CARD();
   if (!domKw) throw new Error('关键字筛选后找不到流水卡片');
-  if (domKw.rows.length !== 1 || domKw.rows[0][3] !== one.orderNo) {
-    bad.push(`按单号 ${one.orderNo} 筛选：界面得到 ${domKw.rows.length} 行 ${domKw.rows.map((c) => c[3]).join('/')}`);
+  const apiKw = await apiGet(`/history?direction=OUT&q=${encodeURIComponent(one.orderNo)}&pageSize=${UI_PAGE_SIZE}`);
+  if (!domKw.rows.length) bad.push(`按单号 ${one.orderNo} 筛选后一行都没有`);
+  if (domKw.rows.some((c) => c[3] !== one.orderNo)) {
+    bad.push(`按单号 ${one.orderNo} 筛选后界面混进了别的单：${[...new Set(domKw.rows.map((c) => c[3]))].join('/')}`);
+  }
+  if (domKw.rows.length !== (apiKw.items ?? []).length) {
+    bad.push(`按单号筛选：界面 ${domKw.rows.length} 行 / 接口 ${apiKw.items.length} 行`);
+  }
+  // 反向：按**序列号**查，那台机器必须在结果里；命中的是它所在的整张单（同单兄弟一起列出来，
+  // 这是"这台和谁一起进出"的口径，2026-12-02 定：拆行改的是行的粒度，不改关键字的粒度）
+  const snPick = (apiOut.items ?? []).find((x) => x.sn);
+  if (snPick) {
+    await page.getByPlaceholder('单号 / SN / 型号').fill(snPick.sn);
+    await page.getByPlaceholder('单号 / SN / 型号').press('Enter');
+    // **轮询到界面出现这一台**，不是死等一秒六：这批界面自检连着跑、机器是忙的，
+    // 固定等待在负载下会读到上一屏（上一次红就是这个原因，不是产品坏了）
+    const domSn = await until(async () => {
+      const d = await FLOW_CARD();
+      return d && d.rows.some((c) => c[7] === snPick.sn) ? d : null;
+    }, 12_000);
+    if (!domSn) throw new Error(`按 SN ${snPick.sn} 筛选后 12 秒内界面没有列出这台机器（还是上一屏？筛选没发请求？）`);
+    const apiSn = await apiGet(`/history?direction=OUT&q=${encodeURIComponent(snPick.sn)}&pageSize=${UI_PAGE_SIZE}`);
+    // 带上 direction 不是随手写的：上一步把筛选调成了「只看出库」，那格还留着；
+    // 对账请求不带它，接口就会把同一台机器的入库单也数进来（实测 1 行 vs 5 行，红的是判据自己）
+    if (domSn.rows.length !== (apiSn.items ?? []).length) bad.push(`按 SN ${snPick.sn}：界面 ${domSn.rows.length} 行 / 接口 ${apiSn.items.length} 行`);
+    if (!domSn.rows.some((c) => c[7] === snPick.sn)) bad.push(`按 SN ${snPick.sn} 查，界面这一页里没有这台：${domSn.rows.map((c) => c[7]).join('/')}`);
+    if (domSn.rows.some((c) => c[3] !== snPick.orderNo)) bad.push(`按 SN 查混进了别的单：${[...new Set(domSn.rows.map((c) => c[3]))].join('/')}`);
   }
   await page.getByRole('button', { name: '重置' }).click();
   await page.waitForTimeout(1200);
@@ -2940,7 +2971,7 @@ if (!READONLY) await step('history-filter', async () => {
     bad.push(`重置后行数没回来（${domReset.rows.length} < ${apiOut.items.length}），筛选状态没清干净`);
   }
   if (bad.length) errors.push(`[history-filter] ${bad.slice(0, 6).join(' ; ')}`);
-  else console.log(`     筛选与重置对接口 OK（出库 ${apiOut.items.length} 行 / 按单号命中 1 行）`);
+  else console.log(`     筛选与重置对接口 OK（出库 ${apiOut.items.length} 行 / 按单号 ${domKw.rows.length} 行 / 按 SN ${snPick ? '验过' : '没样本'}）`);
 });
 
 // 详情抽屉：拆成 history/OrderDrawer.tsx 后最容易接错的是"传进去的 row 与取数的 id 不是同一单"
@@ -2948,9 +2979,12 @@ if (!READONLY) await step('history-drawer', async () => {
   const api = await apiGet(`/history?page=1&pageSize=${UI_PAGE_SIZE}`);
   if (!api.items.length) throw new Error('流水里没有单据，抽屉这一条等于没测');
   const bad = [];
-  const firstRowNo = (await FLOW_CARD())?.rows?.[0]?.[3];
-  const row = api.items.find((x) => x.orderNo === firstRowNo);
-  if (!row) throw new Error(`流水第一行 ${firstRowNo} 在接口结果里找不到，抽屉这一条测不了`);
+  // 一行一台机器，所以"第一行"要按 (单号, 序列号) 这一对回认，只按单号会认到同单的第一台
+  const firstRow = (await FLOW_CARD())?.rows?.[0];
+  const firstRowNo = firstRow?.[3];
+  const firstRowSn = firstRow?.[7];
+  const row = api.items.find((x) => x.orderNo === firstRowNo && (x.sn ?? '未分配') === firstRowSn);
+  if (!row) throw new Error(`流水第一行 ${firstRowNo}/${firstRowSn} 在接口结果里找不到，抽屉这一条测不了`);
   try {
     await page.getByRole('button', { name: '详情' }).first().click();
     await page.waitForTimeout(1400);
@@ -2966,8 +3000,9 @@ if (!READONLY) await step('history-drawer', async () => {
     });
     if (!drawer) throw new Error('点「详情」没有打开抽屉');
     if (!drawer.title.includes(firstRowNo)) bad.push(`抽屉标题是「${drawer.title}」，点的却是 ${firstRowNo}`);
-    // 详情接口按内部 id 取（不是单号）：抽屉自己也是这么发的，用单号打会 404 然后被当成"抽屉坏了"
-    const detail = await apiGet(`/${row.direction === 'IN' ? 'inbound' : 'outbound'}/${row.id}`);
+    // 详情接口按**单据 id**（orderId）取，不是行键：/history 一拆行之后 row.id 变成"单据 id#序列号"，
+    // 拿它去请求会 404 —— 而 404 在界面上只表现为抽屉里一片"加载失败"，不会有人想起是 id 用错了
+    const detail = await apiGet(`/${row.direction === 'IN' ? 'inbound' : 'outbound'}/${row.orderId}`);
     if (detail?.orderNo !== firstRowNo) bad.push(`抽屉对应的单据是 ${detail?.orderNo}，点的却是 ${firstRowNo}（row 与 id 接错）`);
     for (const l of detail?.lines ?? []) {
       for (const sn of l.sns ?? []) if (!drawer.text.includes(sn)) bad.push(`明细里的 ${sn} 没出现在抽屉中`);
@@ -3008,7 +3043,7 @@ if (!READONLY) await step('history-moves', async () => {
   dom.rows.forEach((cols, i) => {
     const r = api.items[i];
     if (!r) return;
-    if (cols[0] !== ymdhi(r.at)) bad.push(`时间列「${cols[0]}」≠ ${ymdhi(r.at)}`);
+    if (cols[0] !== ymdhms(r.at)) bad.push(`时间列「${cols[0]}」≠ ${ymdhms(r.at)}`);
     if (cols[1] !== r.operator) bad.push(`操作人列「${cols[1]}」≠ 接口「${r.operator}」`);
     const path = `${r.from} → ${r.to}`;
     if (cols[2] !== path) bad.push(`移动路径列「${cols[2]}」≠「${path}」（from/to 拼反或拆成两列？）`);

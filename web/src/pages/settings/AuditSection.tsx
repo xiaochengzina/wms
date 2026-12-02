@@ -130,7 +130,7 @@ function AuditSection() {
               {
                 title: '时间',
                 dataIndex: 'at',
-                width: 150,
+                width: 180,
                 render: (v: string) => <span className="wms-num">{fmtDateTime(v)}</span>,
               },
               {

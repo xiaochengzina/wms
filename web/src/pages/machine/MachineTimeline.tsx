@@ -12,7 +12,7 @@
  *   折进这条变更里**（批次号就是那两腿的 bizNo，想回到账上按号去「出入库记录」查）。
  */
 import { Button, Flex, Space, Timeline, Typography } from 'antd';
-import { fmtDateTime } from '../../api';
+import { fmtDate, fmtDateTime } from '../../api';
 import { BIZ_TYPE_LABELS, SERIAL_STATUS } from '@shared/constants';
 import { RESPEC_LEG_BIZ_TYPES } from '@shared/serial-edit';
 import type { MachineRecord } from '../../types';
@@ -187,7 +187,7 @@ export function MachineTimeline({
             {(e.partner || e.dueDate || e.refNo || e.product) && (
               <Typography.Text type="secondary" style={{ fontSize: 12 }}>
                 {e.partner ? <>经 <b style={{ fontWeight: 500 }}>{e.partner}</b></> : null}
-                {e.dueDate ? `${e.partner ? ' · ' : ''}应还 ${fmtDateTime(e.dueDate).slice(0, 10)}` : ''}
+                {e.dueDate ? `${e.partner ? ' · ' : ''}应还 ${fmtDate(e.dueDate)}` : ''}
                 {e.refNo ? `${e.partner || e.dueDate ? ' · ' : ''}原始单号 ${e.refNo}` : ''}
                 {e.product ? `${e.partner || e.dueDate || e.refNo ? ' · ' : ''}${e.product}` : ''}
               </Typography.Text>

@@ -141,12 +141,22 @@ export const fmtDate = (v?: string | null) => {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 };
 
+/**
+ * 记录类时间的统一显示口径：**精确到秒**（2026-12-02 定）。
+ *
+ * 之前只到分，于是"一条记录一台机器"看不出来：同一张单拆出的 50 行、以及紧挨着的另一批单子，
+ * 在界面上都是同一个 `14:03`，谁和谁是同一次操作没法判断。要秒的另一个理由是核对流水 ——
+ * `StockLedger.occurredAt` 本来就存到毫秒，界面截到分等于把真相砍掉一截。
+ *
+ * 不要在这一行外面再抄一份格式化：导出侧的同一口径在 `src/server/routes/history/sheets.ts` 的
+ * `timeText`，改这里必须一起改（`scripts/e2e-api.mjs` 有一条断言比两边的秒数）。
+ */
 export const fmtDateTime = (v?: string | null) => {
   if (!v) return '-';
   const d = new Date(v);
   if (Number.isNaN(d.getTime())) return '-';
   const p = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 };
 
 export const yuan = (cents?: number | null) =>

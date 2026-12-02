@@ -21,7 +21,15 @@ import { checkTarget } from './lib/instance.mjs';
 import { readNav } from './lib/nav.mjs';
 
 const OUT = path.resolve('docs/images');
-const DESKTOP = { width: 1600, height: 900 };
+/**
+ * 桌面按**目标分辨率 1920×1080** 截（这台系统的主要目标分辨率，见 `fit-1080p` 那条判据）。
+ *
+ * 以前是 1600×900：内容区只有 1319px，而最宽的那张表（出入库记录 1572px）在 1600 下
+ * 必然出横向滚动条 —— 于是 README 的配图里"操作人 / 入库人 / 备注"三列是**看不见的**，
+ * 图片把页面说成了坏的。1903 是 `fit-1080p` 用的视口（1920 减 Windows 经典滚动条 17），
+ * 截图与判据用同一个数，图里才反映判据保证的那个状态。
+ */
+const DESKTOP = { width: 1920, height: 1080 };
 /** 手机上那一张按 2 倍设备像素截，和旧图一致（390×844 → 780×1688） */
 const MOBILE = { width: 390, height: 844 };
 

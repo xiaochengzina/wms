@@ -146,10 +146,10 @@ export function MoveTab() {
             size="middle"
             loading={isLoading}
             dataSource={rows}
-            scroll={{ x: 1000 }}
+            scroll={{ x: 1020 }}
             pagination={tablePagination({ page, pageSize, total: data?.total ?? 0, unit: '次', setPage, setPageSize })}
             columns={[
-              { title: '时间', dataIndex: 'at', width: 160, render: (v: string) => <span className="wms-num">{fmtDateTime(v)}</span> },
+              { title: '时间', dataIndex: 'at', width: 180, render: (v: string) => <span className="wms-num">{fmtDateTime(v)}</span> },
               { title: '操作人', dataIndex: 'operator', width: 110 },
               {
                 title: '移动路径',

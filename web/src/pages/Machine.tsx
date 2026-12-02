@@ -32,7 +32,7 @@ import {
 } from 'antd';
 import { CameraOutlined, EditOutlined, PrinterOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, fmtDateTime, type ApiError } from '../api';
+import { api, fmtDate, type ApiError } from '../api';
 import type { MachineRecord, Options, SerialUndoResult } from '../types';
 import { useAuth } from '../auth';
 import { refreshStockViews } from '../refresh';
@@ -246,7 +246,7 @@ export default function Machine() {
               <Descriptions.Item label="入库成本">
                 <Money cents={r.costCents} />
               </Descriptions.Item>
-              <Descriptions.Item label="入库日期">{fmtDateTime(r.inboundAt) || <EmptyCell />}</Descriptions.Item>
+              <Descriptions.Item label="入库日期">{fmtDate(r.inboundAt)}</Descriptions.Item>
               <Descriptions.Item label="入库人">{r.handler || <EmptyCell />}</Descriptions.Item>
               <Descriptions.Item label="当前单据">{r.inboundOrderNo ? <Typography.Text copyable={{ text: r.inboundOrderNo }}>{r.inboundOrderNo}</Typography.Text> : <EmptyCell />}</Descriptions.Item>
               {r.remark && <Descriptions.Item label="备注" span={3}>{r.remark}</Descriptions.Item>}
@@ -262,7 +262,7 @@ export default function Machine() {
                   <>
                     {r.holder.typeLabel}
                     {r.holder.partner ? <> · 在 <b>{r.holder.partner}</b> 手上</> : null}
-                    {r.holder.dueDate ? <> · 应还 {fmtDateTime(r.holder.dueDate).slice(0, 10)}</> : null}
+                    {r.holder.dueDate ? <> · 应还 {fmtDate(r.holder.dueDate)}</> : null}
                     <> · 经手单 <Typography.Text copyable>{r.holder.orderNo}</Typography.Text></>
                   </>
                 }

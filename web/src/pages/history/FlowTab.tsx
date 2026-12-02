@@ -58,7 +58,8 @@ export function FlowTab() {
   });
 
   const cancelMut = useMutation({
-    mutationFn: (row: FlowRow) => api.post(`/${row.direction === 'IN' ? 'inbound' : 'outbound'}/${row.id}/cancel`),
+    // orderId 而不是 id：id 现在是"单据 id#序列号"这个行键，拿它去 cancel 会 404
+    mutationFn: (row: FlowRow) => api.post(`/${row.direction === 'IN' ? 'inbound' : 'outbound'}/${row.orderId}/cancel`),
     onSuccess: () => {
       message.success('已作废，库存已自动回滚');
       refreshStockViews(qc);
@@ -96,11 +97,14 @@ export function FlowTab() {
   };
 
   const askCancel = (row: FlowRow) => {
+    // 一行是一台机器，但**作废的对象始终是整张单**（单据才是记账单位，逐台撤销会造成
+    // "半张单已作废、半张单还在"这种流水与余额对不上的状态）。所以这里必须说清楚范围。
+    const batch = row.snCount > 1 ? `（该单共 ${row.snCount} 台，会一起作废）` : '';
     modal.confirm({
-      title: row.status === 'DRAFT' ? '作废这张单据？' : '撤销这条记录？',
+      title: `作废这张单据？${batch}`,
       content:
         row.status === 'CONFIRMED'
-          ? '系统会自动反向冲销库存（红冲），并把机器恢复原状。如果这些机器之后又发生过别的业务，作废会被拒绝。'
+          ? `系统会按单号 ${row.orderNo} 自动反向冲销库存（红冲），并把机器恢复原状。如果这些机器之后又发生过别的业务，作废会被拒绝。`
           : '作废后不可恢复。',
       okText: '确定作废',
       okButtonProps: { danger: true },
@@ -176,7 +180,10 @@ export function FlowTab() {
             />
             {data && (
               <Typography.Text type="secondary" style={{ fontSize: 13 }}>
-                共 <b className="wms-num">{data.total}</b> 单
+                共 <b className="wms-num">{data.total}</b> 条
+                <Tooltip title="一台机器一条记录；同一张单的几台各算一条">
+                  <Typography.Text type="secondary" style={{ fontSize: 13 }}>（按机器计）</Typography.Text>
+                </Tooltip>
               </Typography.Text>
             )}
           </Flex>
@@ -190,7 +197,8 @@ export function FlowTab() {
           <span>
             出入库流水
             <Typography.Text type="secondary" style={{ fontSize: 13, marginLeft: 10, fontWeight: 400 }}>
-              按操作时间倒序，刚做的那一笔在最上面；第一列是单据上的业务日期
+              按操作时间倒序，刚做的那一台在最上面；一台机器一行，同一张单拆出来的几行是同一个时刻（精确到秒），
+              「同单」列是这台在该单里的序号
             </Typography.Text>
           </span>
         }
@@ -204,13 +212,13 @@ export function FlowTab() {
             size="middle"
             loading={isLoading}
             dataSource={rows}
-            scroll={{ x: 1614 }}
+            scroll={{ x: 1572 }}
             pagination={tablePagination({ page, pageSize, total: data?.total ?? 0, unit: '条', setPage, setPageSize })}
             columns={[
               {
                 title: '业务日期',
                 dataIndex: 'bizDate',
-                width: 120,
+                width: 152,
                 // 表格横向滚动时锁住第一列：这一列是认单的锚，滚到右边配置列就找不到日期了
                 fixed: 'left',
                 // 主显业务日期；小字是这一笔真正做完的时刻（也就是本表的排序键）
@@ -245,20 +253,15 @@ export function FlowTab() {
                   </Typography.Text>
                 ),
               },
-              { title: '类型', dataIndex: 'typeLabel', width: 88 },
+              { title: '类型', dataIndex: 'typeLabel', width: 84 },
               {
                 title: '型号',
-                width: 140,
+                width: 132,
                 ellipsis: { showTitle: false },
                 render: (_, r) =>
-                  r.productNames.length ? (
-                    <Tooltip title={r.productNames.join('、')}>
-                      <span>
-                        {r.productNames[0]}
-                        {r.productNames.length > 1 && (
-                          <Typography.Text type="secondary"> 等 {r.productNames.length} 种</Typography.Text>
-                        )}
-                      </span>
+                  r.product?.name ? (
+                    <Tooltip title={r.product.name}>
+                      <span>{r.product.name}</span>
                     </Tooltip>
                   ) : (
                     <EmptyCell />
@@ -266,28 +269,36 @@ export function FlowTab() {
               },
               {
                 title: '配置',
-                width: 140,
+                width: 132,
                 ellipsis: { showTitle: false },
                 render: (_, r) => {
-                  const specs = (r.products ?? []).map((p) => specLine(p)).filter(Boolean);
-                  if (!specs.length) return <EmptyCell />;
-                  return (
-                    <Tooltip title={specs.join('、')}>
-                      <span>{specs[0]}</span>
+                  const spec = specLine(r.product);
+                  return spec ? (
+                    <Tooltip title={spec}>
+                      <span>{spec}</span>
                     </Tooltip>
+                  ) : (
+                    <EmptyCell />
                   );
                 },
               },
               {
                 title: '序列号',
-                width: 150,
-                ellipsis: { showTitle: false },
+                width: 118,
+                // 只填台数、还没落到具体机器的单（草稿 / 老库历史单）：这里不能说"—"，
+                // "—"在别处是"这行没数据"，而这张单确实有 50 台在路上
+                render: (_, r) => (r.sn ? <SnText value={r.sn} /> : <Typography.Text type="secondary">未分配</Typography.Text>),
+              },
+              {
+                // 拆行的代价是"这一单总共几台"没地方看了，用序次把它带在行内：3/50 = 该单第 3 台、共 50 台
+                title: '同单',
+                width: 62,
+                align: 'right',
                 render: (_, r) =>
-                  r.sns.length ? (
-                    <Tooltip title={r.sns.join('、')}>
-                      <span>
-                        <SnText value={r.sns[0]} />
-                        {r.sns.length > 1 && <Typography.Text type="secondary"> +{r.sns.length - 1}</Typography.Text>}
+                  r.snCount > 1 ? (
+                    <Tooltip title={`这张单共 ${r.snCount} 台，这是第 ${r.snIndex} 台`}>
+                      <span className="wms-num">
+                        {r.snIndex}/{r.snCount}
                       </span>
                     </Tooltip>
                   ) : (
@@ -295,18 +306,21 @@ export function FlowTab() {
                   ),
               },
               {
-                title: '数量',
-                dataIndex: 'totalQty',
-                width: 66,
-                align: 'right',
-                render: (v: number) => <span className="wms-num">{v} 台</span>,
-              },
-              {
                 title: '金额',
-                dataIndex: 'totalAmountCents',
-                width: 104,
+                dataIndex: 'amountCents',
+                width: 92,
                 align: 'right',
-                render: (v: number) => <Money cents={v} />,
+                // 一台一行 → 这一列是**单台**金额；整单合计在「详情」抽屉里
+                render: (v: number, r) =>
+                  r.sn === null ? (
+                    <Tooltip title="这张单没有可落位的机器，金额是整单合计">
+                      <span>
+                        <Money cents={v} />
+                      </span>
+                    </Tooltip>
+                  ) : (
+                    <Money cents={v} />
+                  ),
               },
               { title: '仓库', dataIndex: 'warehouse', width: 72, render: (v: string) => v || <EmptyCell /> },
               { title: '操作人', dataIndex: 'operator', width: 88, ellipsis: { showTitle: false }, render: (v: string) => <Tooltip title={v}>{v}</Tooltip> },
@@ -314,7 +328,7 @@ export function FlowTab() {
               {
                 title: '备注',
                 dataIndex: 'remark',
-                width: 80,
+                width: 74,
                 ellipsis: { showTitle: false },
                 render: (v: string) => (v ? <Tooltip title={v}>{v}</Tooltip> : <EmptyCell />),
               },
@@ -336,7 +350,7 @@ export function FlowTab() {
                       // （服务端也是这么分的，两边不一致就会留一个"点了只报错"的按钮）
                       can(r.direction === 'IN' ? 'inbound:write' : 'outbound:write') &&
                       (r.status === 'DRAFT' ? true : can('order:cancel')) && (
-                        <Tooltip title={r.status === 'CONFIRMED' ? '作废并反向冲销库存（红冲）' : '作废这张草稿单'}>
+                        <Tooltip title={r.status === 'CONFIRMED' ? '作废整张单并反向冲销库存（红冲）' : '作废这张草稿单'}>
                           <Button type="link" size="small" danger onClick={() => askCancel(r)}>
                             <StopOutlined /> 作废
                           </Button>
