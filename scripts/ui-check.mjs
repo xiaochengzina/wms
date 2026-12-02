@@ -2860,15 +2860,19 @@ if (!READONLY) await step('history-truth', async () => {
       bad.push(`界面有行 ${cols[3]} / ${cols[7]}，接口这一页里没有这一台`);
       continue;
     }
-    // 这一格是两行：主显业务日期，小字是这一笔做完的时刻（= 本表的排序键，精确到秒）。
-    // 抓**结尾那个时间**而不是"录入/操作"这个词：上次把文案从"录入"改成"操作"，
-    // 这条断言就整页读到 undefined —— 锚点应该是要核对的值本身，不是它前面的标签。
-    if (!cols[0].startsWith(ymd(r.bizDate))) bad.push(`${r.orderNo} 业务日期列「${cols[0]}」不是以接口 ${ymd(r.bizDate)} 开头`);
-    const shownEntry = (cols[0].match(/(\d{2}-\d{2}\s\d{2}:\d{2}:\d{2})\s*$/) || [])[1];
-    const wantEntry = ymdhms(r.confirmedAt ?? r.createdAt).slice(5);
-    if (shownEntry === undefined) bad.push(`${r.orderNo} 业务日期那一格里读不到"月-日 时:分:秒"这个小字（少了秒？文案改了？现在是「${cols[0]}」）`);
-    else if (shownEntry !== wantEntry) bad.push(`${r.orderNo}/${cols[7]} 小字时刻「${shownEntry}」≠ 接口 ${wantEntry}`);
-    shownTimes.push(Date.parse(`2026-${shownEntry?.replace(' ', 'T')}`) || 0);
+    // 第一列只有一个时间：这一笔做完的时刻（= 本表的排序键），精确到秒。
+    // 抓**值本身**而不是"操作/业务"这些标签词：上次文案从"录入"改成"操作"，按词去锚的断言整页读到 undefined。
+    const shownAt = (cols[0].match(/\d{4}-\d{2}-\d{2}\s\d{2}:\d{2}:\d{2}/) || [])[0];
+    const wantAt = ymdhms(r.confirmedAt ?? r.createdAt);
+    if (shownAt === undefined) bad.push(`${r.orderNo} 操作时间那一格读不到"年-月-日 时:分:秒"（少了秒？文案改了？现在是「${cols[0]}」）`);
+    else if (shownAt !== wantAt) bad.push(`${r.orderNo}/${cols[7]} 操作时间「${shownAt}」≠ 接口 ${wantAt}`);
+    shownTimes.push(Date.parse(shownAt?.replace(' ', 'T')) || 0);
+    // 业务日期那一行只在"两个日期不是同一天"时出现：同一天还印两遍，就是他说的那种多余
+    const wantBizLine = ymd(r.bizDate) !== ymd(r.confirmedAt ?? r.createdAt);
+    const hasBizLine = /\s业务\s(\d{4}-\d{2}-\d{2})/.test(cols[0]);
+    if (wantBizLine && !hasBizLine) bad.push(`${r.orderNo} 业务日期 ${ymd(r.bizDate)} 与操作日期不同，格子里却没标出来（补录/导入那一块就没法区分了）`);
+    if (!wantBizLine && hasBizLine) bad.push(`${r.orderNo} 两个日期是同一天却还印着业务日期那一行：「${cols[0]}」（多余）`);
+    if (hasBizLine && !cols[0].includes(ymd(r.bizDate))) bad.push(`${r.orderNo} 小字里的业务日期与接口 ${ymd(r.bizDate)} 不一致：「${cols[0]}」`);
     const dirLabel = r.direction === 'IN' ? '入库' : '出库';
     if (cols[1] !== dirLabel) bad.push(`${r.orderNo} 方向列「${cols[1]}」≠ ${dirLabel}`);
     if (r.status === 'CANCELLED' && !cols[2].includes('作废')) bad.push(`${r.orderNo} 已作废却显示「${cols[2]}」`);
@@ -2888,7 +2892,7 @@ if (!READONLY) await step('history-truth', async () => {
     const wantHandler = r.handler || '—';
     if (cols[12] !== wantHandler) bad.push(`${r.orderNo} 入库人列「${cols[12]}」≠ 接口「${wantHandler}」`);
     if (r.remark && !cols[13].includes(r.remark)) bad.push(`${r.orderNo} 备注列「${cols[13]}」里没有「${r.remark}」`);
-    if (r.snCount > 1) seenOrders.set(r.orderNo, [...(seenOrders.get(r.orderNo) ?? []), shownEntry]);
+    if (r.snCount > 1) seenOrders.set(r.orderNo, [...(seenOrders.get(r.orderNo) ?? []), shownAt]);
   }
   const outOfOrder = shownTimes.findIndex((t, i) => i > 0 && t > shownTimes[i - 1]);
   if (shownTimes.length > 2 && outOfOrder > 0) {

@@ -197,8 +197,8 @@ export function FlowTab() {
           <span>
             出入库流水
             <Typography.Text type="secondary" style={{ fontSize: 13, marginLeft: 10, fontWeight: 400 }}>
-              按操作时间倒序，刚做的那一台在最上面；一台机器一行，同一张单拆出来的几行是同一个时刻（精确到秒），
-              「同单」列是这台在该单里的序号
+              按「操作时间」倒序，刚做的那一台在最上面；一台机器一行，同一张单拆出来的几行是同一个时刻（精确到秒），
+              「同单」列是这台在该单里的序号。补录/批量导入的那类单子会多一行小字标出业务日期
             </Typography.Text>
           </span>
         }
@@ -212,26 +212,41 @@ export function FlowTab() {
             size="middle"
             loading={isLoading}
             dataSource={rows}
-            scroll={{ x: 1572 }}
+            scroll={{ x: 1592 }}
             pagination={tablePagination({ page, pageSize, total: data?.total ?? 0, unit: '条', setPage, setPageSize })}
             columns={[
               {
-                title: '业务日期',
-                dataIndex: 'bizDate',
-                width: 152,
-                // 表格横向滚动时锁住第一列：这一列是认单的锚，滚到右边配置列就找不到日期了
+                title: '操作时间',
+                dataIndex: 'confirmedAt',
+                width: 172,
+                // 表格横向滚动时锁住第一列：这一列是认单的锚，滚到右边配置列就找不到时间了
                 fixed: 'left',
-                // 主显业务日期；小字是这一笔真正做完的时刻（也就是本表的排序键）
-                render: (_, r) => (
-                  <Flex vertical gap={0}>
-                    <span className="wms-num" style={{ fontWeight: 600 }}>
-                      {fmtDate(r.bizDate)}
-                    </span>
-                    <Typography.Text type="secondary" className="wms-num" style={{ fontSize: 12 }}>
-                      操作 {fmtDateTime(r.confirmedAt ?? r.createdAt).slice(5)}
-                    </Typography.Text>
-                  </Flex>
-                ),
+                /**
+                 * 只有一列时间 = 这一笔真正做完的时刻（也是本表的排序键）。
+                 *
+                 * 以前这里是两行：业务日期 + 小字操作时刻。同一天作业时两行是同一个日期，
+                 * 那就是纯多余（2026-12-02 定收成一行）。**但补录/批量导入的历史单要留业务日期**：
+                 * 那一整块的操作时刻全都相同（导入的那一秒），能区分它们的只有业务日期，
+                 * 而日期筛选那一格按的也正是业务日期 —— 所以两个日期不是同一天时才补一行小字。
+                 */
+                render: (_, r) => {
+                  const at = r.confirmedAt ?? r.createdAt;
+                  const differs = fmtDate(r.bizDate) !== fmtDate(at);
+                  return (
+                    <Flex vertical gap={0}>
+                      <span className="wms-num" style={{ fontWeight: 600 }}>
+                        {fmtDateTime(at)}
+                      </span>
+                      {differs && (
+                        <Tooltip title="这张单的业务日期与操作日期不是同一天（补录或批量导入的历史单）；上面「业务日期」那一格筛选按的是业务日期">
+                          <Typography.Text type="secondary" className="wms-num" style={{ fontSize: 12 }}>
+                            业务 {fmtDate(r.bizDate)}
+                          </Typography.Text>
+                        </Tooltip>
+                      )}
+                    </Flex>
+                  );
+                },
               },
               {
                 title: '方向',
