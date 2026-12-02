@@ -220,9 +220,16 @@ npm run verify         # 发版前跑这个 = check + test:browser:full（都自
   手写清单必漏这种，而漏掉的表现只在客户现场看得见（"恢复完数据服务起不来"）。
   读法（怎么算"点名了一个脚本"）只有 `scripts/lib/package-refs.mjs` 一份，打包与核对共用。
 
+- **两个远端，各司其职**（2026-12-02 定）：`github` = `https://github.com/xiaochengzina/wms.git`
+  是**公开主仓库**，发布在这里；`origin` = Gitee 是**备用仓库**。
+  **每次提交都要两边同步**（`git push origin main --tags && git push github main --tags` ——
+  裸 `git push` 只走 origin，不会两边一起，落后一边不会有任何报错，只会让人以为已经备份过了）。
+  他知道这个公开仓库里带着 `docs/审查发现.md`（缺陷清单）、本节下面的默认口令与未做加固、
+  `CHANGELOG.md` 里已销毁云机的公网 IP —— **这是知情后的选择，别再当待修泄露反复提**；
+  但**新增文件时先想一想是不是又一批"发布包里不许带"的东西**。
 - 发版：改 `version` → `npm run verify`（= `check` + `test:browser:full`）→ `npm run release`
   → `npm run test:installer`（真装 / 真覆盖 / 真卸载 —— 发版动作的一部分，不是可选的）
-  → 提交并打 tag → 两个文件一起传到 Gitee 发行版。
+  → 提交并打 tag → **两个文件传到 GitHub Release**（`gh release create v<版本> …`），Gitee 只同步代码与 tag。
   发版细节与升级/回滚步骤以 [README.md 第九节](README.md) 和 [docs/运维手册.md](docs/运维手册.md) 为准，本文件不复述。
 - 打包机需要：Git Bash 的 **GNU tar**（Windows 自带的 bsdtar 会段错误并静默少文件）、
   **Inno Setup 6**（打 `Setup.exe` 用的 `ISCC.exe`；`winget install --id JRSoftware.InnoSetup -e` 装的是用户级，
