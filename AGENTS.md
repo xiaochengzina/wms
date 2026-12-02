@@ -221,8 +221,10 @@ npm run verify         # 发版前跑这个 = check + test:browser:full（都自
   读法（怎么算"点名了一个脚本"）只有 `scripts/lib/package-refs.mjs` 一份，打包与核对共用。
 
 - **远端只有一个要维护**（2026-12-02 定，同一天改口过一次）：`github` =
-  `https://github.com/xiaochengzina/wms.git` 是**公开主仓库**，提交、标签、发布都只认它
-  （`git push github main --tags`）。`origin` = Gitee 是**私人备用仓库，不要求同步** ——
+  `https://github.com/xiaochengzina/wms.git` 是**公开主仓库**，提交、标签、发布都只认它，
+  而且 `branch.main.remote` 已经指到它（2026-12-02 设，`git push --dry-run` 实测
+  「Pushing to https://github.com/…」），**所以裸 `git push` / `git push --tags` 就是推主仓库**。
+  `origin` = Gitee 是**私人备用仓库，不要求同步**，要推它得显式写 `git push origin …` ——
   他的原话是「Gitee不管了，反正是私人仓库」，而且那边 HTTPS 推送已被 2FA 挡住（要私人令牌）。
   **所以 Gitee 落后是已知状态**（截至 v0.1.9：main 落后 5 个提交、还留着 v0.0.1/v0.1.6/v0.1.7
   三个旧标签、没有 v0.1.9），别把它当"最新代码"的参照物，也不要为补齐它去折腾令牌。
