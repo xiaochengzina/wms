@@ -9,6 +9,7 @@ import { PrismaClient } from '@prisma/client';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { dbFile } from './lib/paths.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // 备份目录与服务侧 backup.ts 同口径：WMS_BACKUP_DIR 优先，否则 <ROOT>/backups。
@@ -25,13 +26,12 @@ const BACKUP_DIR = (() => {
 })();
 const KEEP = 30;
 
-// 库位置与服务侧 env.ts 同口径：WMS_DB_FILE 优先，否则 <ROOT>/data/wms.db。
+// 库位置与服务侧 env.ts 同口径，且**只住在 `lib/paths.mjs` 的 `dbFile()` 一份**：
 // 原来这里写死 ROOT/data/wms.db，用 WMS_DB_FILE 指到别处的部署，CLI 备份和服务端备份
-// 会不是同一个库 —— 备了一份空库还以为备了全部。
-const dbFile = process.env.WMS_DB_FILE
-  ? path.resolve(process.env.WMS_DB_FILE)
-  : path.join(ROOT, 'data', 'wms.db');
-process.env.DATABASE_URL = `file:${dbFile.replace(/\\/g, '/')}`;
+// 会不是同一个库 —— 备了一份空库还以为备了全部。2026-12-21 审查 P1-28 发现
+// `db-maint.mjs` 的"重置数据"当年漏了同一件事，于是把口径收成一个函数。
+const DB = dbFile();
+process.env.DATABASE_URL = `file:${DB.replace(/\\/g, '/')}`;
 
 fs.mkdirSync(BACKUP_DIR, { recursive: true });
 

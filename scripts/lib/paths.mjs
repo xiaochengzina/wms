@@ -37,6 +37,20 @@ export function readPort(root = ROOT) {
  * 但可以被 `WMS_LOG_FILE` 指走 —— 自检触发的自愈会真走一遍后台启动，
  * 不给它一个临时落点，正式那份 `logs/server.log` 里就会混进临时实例的输出。
  */
+/**
+ * 真库在磁盘上的位置。与服务侧 `src/server/env.ts` 同口径：**`WMS_DB_FILE` 优先**，
+ * 否则 `<项目>/data/wms.db`。
+ *
+ * 为什么要有这一个函数：`PID` 与日志早就跟着库走了（见下面两个函数），
+ * 但运维脚本里还有人写死 `path.join(ROOT, 'data', 'wms.db')` ——
+ * 2026-12-21 审查 P1-28 就是这条：`db-maint.mjs` 的"重置数据"在库被指到别处时
+ * 动的是默认位置那份，然后照样打印"已重置"。表现是"重置了但数据还在"，
+ * 而它唯一的证据（那句成功提示）是假的。
+ */
+export function dbFile(root = ROOT) {
+  return process.env.WMS_DB_FILE ? path.resolve(process.env.WMS_DB_FILE) : path.join(root, 'data', 'wms.db');
+}
+
 export function logFile(root = ROOT) {
   return process.env.WMS_LOG_FILE ?? path.join(root, 'logs', 'server.log');
 }

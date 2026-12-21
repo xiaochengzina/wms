@@ -20,7 +20,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { ROOT, readPort } from './lib/paths.mjs';
+import { dbFile, ROOT, readPort } from './lib/paths.mjs';
 
 const MODE = process.argv[2];
 if (MODE !== 'sync' && MODE !== 'reset') {
@@ -115,18 +115,18 @@ if (!(await stopService())) {
   await bye();
   process.exit(1);
 }
-const dbFile = path.join(ROOT, 'data', 'wms.db');
-const template = path.join(ROOT, 'data', 'wms-template.db');
+const DB = dbFile(); // 跟着 WMS_DB_FILE 走，理由见 scripts/lib/paths.mjs 的 dbFile()
+const template = path.join(path.dirname(DB), 'wms-template.db'); // 与 src/server/boot.mjs:60 同口径：模板在库旁边
 if (!fs.existsSync(template)) {
   console.log(`✗ 找不到空库模板 ${template}，没有动现有数据库。`);
   await bye();
   process.exit(1);
 }
 try {
-  if (fs.existsSync(dbFile)) fs.renameSync(dbFile, `${dbFile}.bak`);
-  for (const suffix of ['-wal', '-shm']) fs.rmSync(`${dbFile}${suffix}`, { force: true });
-  fs.copyFileSync(template, dbFile);
-  console.log(fs.existsSync(`${dbFile}.bak`) ? '已重置。原数据库另存为 data\\wms.db.bak' : '已重置（原来没有库）。');
+  if (fs.existsSync(DB)) fs.renameSync(DB, `${DB}.bak`);
+  for (const suffix of ['-wal', '-shm']) fs.rmSync(`${DB}${suffix}`, { force: true });
+  fs.copyFileSync(template, DB);
+  console.log(fs.existsSync(`${DB}.bak`) ? `已重置。原数据库另存为 ${DB}.bak` : '已重置（原来没有库）。');
 } catch (err) {
   console.log(`✗ 数据库文件搬不动：${err?.message ?? err}`);
   console.log('  这通常说明服务还占着它 —— 先用托盘「停止服务」，再重新运行本脚本。');
