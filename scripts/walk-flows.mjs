@@ -1990,9 +1990,13 @@ export const FLOWS = [
       // 会让所有围绕它的验证变成假绿）。造 25 台一张单，翻完页再撤销 —— 撤销是反向冲销，
       // SN 转 VOIDED 不删档案（底线 4），所以对账仍然平。
       const undo = await seedInStockBulk(t, 21);
+      // 草稿也要造：`/inbound` 的待确认列表在临时实例里本来是空的（表空 → 横扫跳过这一页），
+      // 那 P1-30 补的分页与「每页条数」就一次都没被真点过
+      const undoDrafts = await seedDrafts(t, 21);
       try {
         return await pagerSweep(t, pagesForRole(t.role));
       } finally {
+        await undoDrafts();
         await undo();
       }
     },
@@ -2308,6 +2312,43 @@ async function seedInStockBulk(t, orders) {
         await t.apiPost(`/inbound/${id}/cancel`, {});
       } catch {
         /* 撤不掉留给临时库，跑完随实例一起消失；这里不抛，免得把"测出的缺陷"盖成"清理失败" */
+      }
+    }
+  };
+}
+
+/**
+ * 造 N 张**未确认**的入库草稿。草稿在界面上"看得见、造不出"（所有入口都是建单 + 确认同一事务），
+ * 只能从接口留 —— 审查 P1-30 那条缺陷正是"写着共 21 张、点不着第 2 页"。
+ *
+ * 分页流程需要它：临时实例里没有草稿时，`/inbound` 那张待确认表永远是空表 → 横扫会跳过这一页，
+ * 于是 P1-30 新加的「每页条数」作为"没人碰过的控件"卡在棘轮上（实测就是这条红）。
+ * **不是你不需要它，是自检从没让它有两页可翻。**
+ */
+async function seedDrafts(t, n) {
+  const sc = await t.api('/stock/screen');
+  const wh = (sc?.warehouses ?? [])[0];
+  const prod = (await t.api('/products?pageSize=1'))?.items?.[0];
+  if (!wh || !prod) throw new Error('演示库里没有「仓库 / 型号」，造不出入库草稿');
+  const stamp = Date.now().toString(36).toUpperCase().slice(-4);
+  const ids = [];
+  for (let i = 0; i < n; i += 1) {
+    const made = await t.apiPost('/inbound', {
+      type: 'PURCHASE',
+      warehouseId: wh.id,
+      lines: [{ productId: prod.id, qty: 1, unitCostCents: 660000, snList: [`WALKD${stamp}${String(i).padStart(3, '0')}`] }],
+    });
+    if (made?.status !== 'DRAFT') throw new Error(`造草稿第 ${i + 1} 张没建成（应 DRAFT）：${JSON.stringify(made).slice(0, 140)}`);
+    ids.push(made.id);
+  }
+  const got = await until(async () => ((await t.api('/inbound?status=DRAFT&pageSize=1'))?.total ?? 0) >= n, { timeout: 20_000 });
+  if (!got) throw new Error(`建了 ${n} 张草稿，草稿清单却读不到 ${n} 张（造数没落地，翻页流程等于在空表上跑）`);
+  return async () => {
+    for (const id of ids) {
+      try {
+        await t.apiPost(`/inbound/${id}/cancel`, {});
+      } catch {
+        /* 清不掉就留给临时库，跑完随实例一起消失；这里不抛，免得把"测出的缺陷"盖成"清理失败" */
       }
     }
   };
