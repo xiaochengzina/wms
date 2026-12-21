@@ -26,6 +26,7 @@ import { useAllowNoLocation } from './allowNoLocation';
 import { LABEL, type LabelData } from '../../label';
 import { refreshStockViews } from '../../refresh';
 import { stockKey } from '../../queryKeys';
+import { useDebounced } from '../../hooks/useDebounced';
 import type { Options, Order, Paged, ScreenData, SerialItem } from '../../types';
 import type { InboundForm, QuickResult, ResolveItem } from './types';
 
@@ -70,12 +71,16 @@ export function useInboundState() {
   );
   const selectedLocation = locations.find((l) => l.id === locationId);
 
-  // 手输 / 扫码的 SN 实时查重（≥4 位才查，避免每个按键打一次接口）
+  // 手输 / 扫码的 SN 实时查重（≥4 位才查）。
+  // 必须**先去抖再进 queryKey**：以前每个按键都换一次 key，扫码枪那种
+  // 逐字符 20ms 一个的输入会连着打十几次 `/stock/resolve`（DESIGN 里也写了这条）
   const snValue = Form.useWatch('sn', form) as string | undefined;
+  const snNormalized = String(snValue ?? '').trim().toUpperCase();
+  const snChecked = useDebounced(snNormalized, 300);
   const dupCheck = useQuery({
-    queryKey: stockKey('sn-check', snValue),
-    queryFn: () => api.post<{ items: ResolveItem[] }>('/stock/resolve', { sns: [String(snValue).trim().toUpperCase()] }),
-    enabled: !!snValue && String(snValue).trim().length >= 4,
+    queryKey: stockKey('sn-check', snChecked),
+    queryFn: () => api.post<{ items: ResolveItem[] }>('/stock/resolve', { sns: [snChecked] }),
+    enabled: snChecked.length >= 4,
     staleTime: 5_000,
   });
   const dupHit = dupCheck.data?.items?.[0];
@@ -345,7 +350,10 @@ export function useInboundState() {
     confirmingId: confirmDraft.variables,
     confirmPending: confirmDraft.isPending,
     onRefreshDrafts: () => drafts.refetch(),
-    onConfirmDraft: (id: string) => confirmDraft.mutate(id),
+    onConfirmDraft: (id: string) => {
+      if (confirmDraft.isPending) return; // 连点会发两次确认，第二次只能拿 409
+      confirmDraft.mutate(id);
+    },
     onCancelDraft: askCancelDraft,
     /* 客户退货入库 */
     retForm,
