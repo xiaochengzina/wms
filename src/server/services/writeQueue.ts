@@ -56,8 +56,23 @@ export const WRITE_TX_HARD_LIMIT_MS = Number(process.env.WRITE_TX_HARD_LIMIT_MS 
  */
 export const queuedWrite = withWriteQueue;
 
+/**
+ * 当前排在队列里（含正在执行）的写任务。只为健康探针服务：
+ * "读得动、写得卡"这种状态从外面看是 HTTP 200，只有队列深度与最老等待时间能把它说破。
+ * 用 Set 而不是计数器：要知道的是**最老那个等了多久**，计数器给不出这个数。
+ */
+const queued = new Set<number>();
+
+export function writeQueueStats(): { pending: number; oldestWaitMs: number } {
+  if (queued.size === 0) return { pending: 0, oldestWaitMs: 0 };
+  let oldest = Infinity;
+  for (const t of queued) if (t < oldest) oldest = t;
+  return { pending: queued.size, oldestWaitMs: Date.now() - oldest };
+}
+
 export function withWriteQueue<T>(fn: () => Promise<T>): Promise<T> {
   const queuedAt = Date.now();
+  queued.add(queuedAt);
   const run = () => {
     const waited = Date.now() - queuedAt;
     if (waited > WRITE_QUEUE_MAX_WAIT_MS) {
@@ -72,8 +87,8 @@ export function withWriteQueue<T>(fn: () => Promise<T>): Promise<T> {
   const next = tail.then(run, run);
   // 队列不能被一次失败带崩：上一个挂了，下一个照常开始
   tail = next.then(
-    () => undefined,
-    () => undefined,
+    () => queued.delete(queuedAt),
+    () => queued.delete(queuedAt),
   );
   return next;
 }

@@ -18,6 +18,7 @@ import fs from 'node:fs';
 import { config } from './env.ts';
 import { errCode, errMessage, localEndpointAllowed } from './lib/http.ts';
 import { initDatabase, prisma } from './db.ts';
+import { writeQueueStats } from './services/writeQueue.ts';
 import { applyRequestHandlers } from './request-handlers.ts';
 import { bestLanHttpsUrl, bestLanUrl } from './lan-url.ts';
 import { selfCheck, startupBanner } from './startup.ts';
@@ -122,15 +123,35 @@ export function buildApp(opts: { https?: { key: string; cert: string } } = {}) {
   app.register(auditRoutes, { prefix: '/api/audit' });
   app.register(dashboardRoutes, { prefix: '/api/dashboard' });
 
+  /**
+   * 健康探针。以前 `ok` 是写死的 `true`（审查 P1-34）：
+   * 库连不上、写队列卡死几十秒，这个端点照样回 200 `ok:true` ——
+   * 而它是唯一一个"不需要登录、外面能问"的入口，等于装了个永远不响的警报器。
+   * 现在它说实话：`ok` 只在数据库能应答时为真，另外报出应答耗时与写队列积压。
+   * （只做"说实话的探针"，不接外部监控/告警 —— 那是他明确不要的。）
+   */
   app.get('/api/health', async () => {
     const fresh = webFreshnessCached();
+    let db: { ok: boolean; ms?: number; error?: string };
+    try {
+      const t0 = Date.now();
+      await prisma.$queryRaw`SELECT 1`;
+      db = { ok: true, ms: Date.now() - t0 };
+    } catch (err) {
+      db = { ok: false, error: (err as Error)?.message?.slice(0, 160) ?? '未知错误' };
+    }
+    const queue = writeQueueStats();
     return {
-      ok: true,
+      ok: db.ok,
       version: APP_VERSION,
       lanUrl: bestLanUrl(),
       lanHttpsUrl: bestLanHttpsUrl(),
       // 服务着的网页是不是当前代码构建的（发布包里没有源码时给 null，而不是"不过期"这个假消息）
       webStale: fresh.hasSources ? fresh.stale : null,
+      db,
+      // 写队列积压：pending>0 且 oldestWaitMs 接近 30 秒（`WRITE_QUEUE_MAX_WAIT_MS`）
+      // 就是"页面能看、点什么都没反应"的那个状态，以前只有事后翻日志才知道
+      queue,
       time: new Date().toISOString(),
     };
   });

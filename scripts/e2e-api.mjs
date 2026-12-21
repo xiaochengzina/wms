@@ -1692,6 +1692,12 @@ async function main() {
   // 这里出过一个会直接坑到用户的错：界面标签写着「局域网 HTTPS 地址」，
   // 值却拿的 lanUrl（http），照着抄去手机扫码就扫不了（非安全上下文不给摄像头）。
   const health = await call('/health');
+  // P1-34：探针必须说实话。以前 `ok` 是写死的 true，库挂了也回 200
+  check('health 的 ok 来自数据库应答而不是写死', health.data?.db?.ok === true && health.data?.ok === true,
+    JSON.stringify(health.data?.db ?? null));
+  check('health 报出写队列积压（pending / oldestWaitMs 两个字段都在）',
+    Number.isInteger(health.data?.queue?.pending) && Number.isInteger(health.data?.queue?.oldestWaitMs),
+    JSON.stringify(health.data?.queue ?? null));
   const lanUrl = String(health.data?.lanUrl ?? '');
   const lanHttps = health.data?.lanHttpsUrl;
   check('health 返回 lanUrl 且确实是 http', lanUrl.startsWith('http://') && !lanUrl.startsWith('https://'), lanUrl);
