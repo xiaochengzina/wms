@@ -537,8 +537,14 @@ export const FLOWS = [
       const askDiff = await t.confirm();
       await askDiff.waitFor({ timeout: 20_000 });
       const diffText = (await askDiff.innerText()).replace(/\s+/g, ' ');
-      if (!/把 \d+ 台未盘到的机器开成「报废」/.test(diffText)) {
+      const row2 = await t.api(`/stocktakes/${row.id}`);
+      const mDiff = /把 (\d+) 台未盘到的机器开成「报废」/.exec(diffText);
+      if (!mDiff) {
         t.fail(`盘亏开单的确认框没讲清开的是什么：${diffText.slice(0, 110)}`);
+      } else if (Number(mDiff[1]) !== (row2?.stat?.missing ?? -1)) {
+        // 标题那个台数必须是**真的会开出去**的台数。以前它写的是"未盘到"总数，
+        // 而分组时会静默跳过没有商品档案的行（审查 P1-33）—— 说开 800 台、实际开 798 台
+        t.fail(`确认框说开 ${mDiff[1]} 台，接口这一单的未盘到是 ${row2?.stat?.missing} 台，两个数必须同源`);
       }
       // 这句承诺是这一支最要紧的文案：点下去就是**真出库**，不是"记录一下差异"
       if (!diffText.includes('这会立刻确认出库并扣减库存')) {

@@ -10,7 +10,7 @@ import { useMemo, useRef, useState, type ComponentRef } from 'react';
 
 /** 三块渲染共用这份状态（20 多个名字）：逐个 props 抄三份就是三处会漂移的地方，见各文件头注释 */
 export type StocktakeState = ReturnType<typeof useStocktakeState>;
-import { App as AntApp, Form, Input } from 'antd';
+import { App as AntApp, Form, Input, Typography } from 'antd';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../api';
 import { useAuth } from '../../auth';
@@ -124,15 +124,32 @@ export function useStocktakeState() {
     if (!missing.length) return message.info('没有未盘到的机器');
     if (!d.warehouseId) return message.error('盘点单缺少仓库信息，无法开单');
     const byProduct = new Map<string, string[]>();
+    let skipped = 0;
     for (const m of missing) {
-      if (!m.productId) continue;
+      // 出库明细必须挂商品，没有 productId 的行开不进单。
+      // 以前这里是静默 `continue`，而确认框标题写的是 `missing.length` ——
+      // 于是"说开 800 台、实际开了 798 台"，少的两台没人知道（审查 P1-33）。
+      if (!m.productId) {
+        skipped += 1;
+        continue;
+      }
       byProduct.set(m.productId, [...(byProduct.get(m.productId) ?? []), m.sn]);
     }
-    if (!byProduct.size) return message.error('盘亏明细里缺少商品信息，请刷新后重试');
+    const counted = [...byProduct.values()].reduce((s, v) => s + v.length, 0);
+    if (!counted) return message.error('盘亏明细里缺少商品信息，请刷新后重试');
     modal.confirm({
-      title: `把 ${missing.length} 台未盘到的机器开成「${type === 'SCRAP' ? '报废' : '其它出库'}」？`,
-      content:
-        '这会立刻确认出库并扣减库存。机器实物如果只是放错了库位，请改用「库位管理」移动，不要开单。',
+      // 台数用**真的会开出去的那个数**，不是"未盘到"的总数
+      title: `把 ${counted} 台未盘到的机器开成「${type === 'SCRAP' ? '报废' : '其它出库'}」？`,
+      content: (
+        <>
+          这会立刻确认出库并扣减库存。机器实物如果只是放错了库位，请改用「库位管理」移动，不要开单。
+          {skipped > 0 && (
+            <Typography.Text type="danger" style={{ display: 'block', marginTop: 6 }}>
+              另有 {skipped} 台在系统里没有对应商品档案，这次开不进单，需要人工处理。
+            </Typography.Text>
+          )}
+        </>
+      ),
       okText: '确认开单',
       okButtonProps: { danger: true },
       cancelText: '再想想',
