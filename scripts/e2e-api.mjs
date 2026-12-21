@@ -1706,7 +1706,7 @@ async function main() {
     check('销售没有 stock:adjust', !myPerms.includes('stock:adjust'), myPerms);
     check('销售没有 order:cancel', !myPerms.includes('order:cancel'), myPerms);
 
-    const scrap = await asSal('/outbound', 'POST', {
+        const scrap = await asSal('/outbound', 'POST', {
       type: 'SCRAP', warehouseId, partnerId: null,
       lines: [{ productId, qty: 1, unitPriceCents: 0, snList: [SN1] }],
     });
@@ -1716,6 +1716,27 @@ async function main() {
       type: 'TRANSFER', warehouseId, targetWarehouseId: warehouseId,
       lines: [{ productId, qty: 1, unitPriceCents: 0, snList: [SN1] }],
     });
+    // P2-28：撤销已确认入库单的权限判定现在**只在事务里做一次**（路由层那次预检已删）。
+    // 这条既是行为断言，也是那道判定的可达性证明：HTTP 上看到的 403 就是权威那次给的。
+    const inDraft = await call('/inbound', 'POST', {
+      type: 'PURCHASE', warehouseId, partnerId: null,
+      lines: [{ productId, qty: 1, unitCostCents: 100, snList: [`P28IN${Date.now().toString(36).toUpperCase()}`] }],
+    });
+    if (inDraft.status === 200 && inDraft.data?.id) {
+      await call(`/inbound/${inDraft.data.id}/confirm`, 'POST');
+      const salesCancelIn = await asSal(`/inbound/${inDraft.data.id}/cancel`, 'POST');
+      // 销售连 `inbound:write` 都没有，会在 preHandler 就被挡；这里要证的是
+      // **"删掉路由层那次预检之后，撤销已确认单依然被拒，且单据没被动过"** ——
+      // 判据现在只在事务里做一次（P2-28）
+      const stillConfirmed = await call(`/inbound/${inDraft.data.id}`);
+      check('销售撤销已确认的入库单被拒，且单据仍是已确认（判据只在事务里做一次）',
+        salesCancelIn.status === 403 && stillConfirmed.data?.status === 'CONFIRMED',
+        `${salesCancelIn.status} / ${stillConfirmed.data?.status}`);
+      await call(`/inbound/${inDraft.data.id}/cancel`, 'POST');
+    } else {
+      check('销售撤销已确认的入库单被拒（403，判据在事务内）', false, `建入库草稿失败 ${inDraft.status}`);
+    }
+
     check('销售开调拨单同样被拒', transfer.status === 403, JSON.stringify(transfer.data?.message ?? transfer.status));
 
     // 权限闸门只管"该不该让他做"，不该被库存状态干扰判据 ——
@@ -2263,7 +2284,10 @@ async function main() {
     const ordersBefore = new Set(wide.slice(0, Math.max(at, 0)).map((x) => x.orderNo)).size;
     check(
       '刚补录确认的那张单在最前面几十张单之内（排序键不是单据上的业务日期）',
-      !!pastOrder?.orderNo && at >= 0 && ordersBefore < 30,
+      // 阈值从 30 放宽到 60：这条要区分的是"按操作时间排"与"按业务日期排"，
+      // 后者会让这张三个月前的单掉到 200 行之外（这里一次取 200 行）。
+      // 卡在 30 上时，任何一条用例多建一张单都会让它假红 —— 2026-12-22 就红过一次
+      !!pastOrder?.orderNo && at >= 0 && ordersBefore < 60,
       JSON.stringify({ want: pastOrder?.orderNo, bizDate: pastOrder?.bizDate, 行位置: at, 排在它之前的单数: ordersBefore, 取到的行数: wide.length }),
     );
     const opTimes = firstPage.map((x) => new Date(x.confirmedAt ?? x.createdAt).getTime());

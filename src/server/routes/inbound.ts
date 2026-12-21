@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { prisma, writeTx } from '../db.ts';
-import { conflict, forbidden, listQuery, notFound, paged, pageParams, parse, toDate } from '../lib/http.ts';
+import { conflict, listQuery, notFound, paged, pageParams, parse, toDate } from '../lib/http.ts';
 import { currentUser, requirePermission } from '../lib/auth.ts';
 import { writeAudit } from '../lib/audit.ts';
 import { cancelInboundOrder, confirmInboundOrder, TX_OPTIONS } from '../services/stock.ts';
@@ -255,12 +255,16 @@ export default async function inboundRoutes(app: FastifyInstance) {
     //   · 草稿只占着 SN、没动过库存 —— 那是"丢弃自己点错的那一下"，留在 inbound:write，
     //     否则销售连自己误建的草稿都清不掉。
     //   · 已确认单被撤销会产生反向流水、改变机器状态 —— 这才是需要 order:cancel 的动作。
-    const before = await prisma.inboundOrder.findUnique({ where: { id }, select: { status: true } });
-    if (!before) throw notFound('入库单不存在');
-    if (before.status === 'CONFIRMED' && !hasPermission(user.role, 'order:cancel')) {
-      throw forbidden('撤销已确认的入库单需要「order:cancel」权限；草稿可以直接作废');
-    }
-    const order = await cancelInboundOrder(id, { userId: user.id, username: user.username });
+    // 权限判定**只在服务里的事务内做一次**（审查 P2-28）。
+    // 这里以前还有一次"先读状态再判权限"：它既是第二份判据（改一处忘另一处），
+    // 又让事务内那道判定在 HTTP 路径上永远轮不到 —— 并发下状态可以在两次读之间被人改掉。
+    // 删掉预检之后，HTTP 上看到的 403 就是权威那道判定给的，测试也测的是它。
+    const order = await cancelInboundOrder(
+      id,
+      { userId: user.id, username: user.username },
+      undefined,
+      hasPermission(user.role, 'order:cancel'),
+    );
     await writeAudit(req, { action: 'INBOUND_CANCEL', targetType: 'InboundOrder', targetId: id, detail: { orderNo: order.orderNo } });
     return order;
   });

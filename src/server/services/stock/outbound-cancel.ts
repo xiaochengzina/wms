@@ -4,7 +4,7 @@
  */
 
 import { writeTx } from '../../db.ts';
-import { badRequest, conflict, notFound } from '../../lib/http.ts';
+import { badRequest, conflict, forbidden, notFound } from '../../lib/http.ts';
 import { assertLocationCapacityMany } from '../capacity.ts';
 import { releaseHolds } from '../orderSerials.ts';
 import { OUTBOUND_TYPES } from '../../../shared/constants.ts';
@@ -12,11 +12,19 @@ import { TX_OPTIONS, statusLabel, bookingTimeOf, bumpBalance, chunk, validLedger
 import { Prisma } from '@prisma/client';
 import type { OpCtx } from './shared.ts';
 
-export async function cancelOutboundOrder(orderId: string, ctx: OpCtx) {
+/**
+ * @param mayCancelConfirmed 当前操作者是否有 `order:cancel`。判断放在事务里，
+ * 理由与入库那侧同一条（审查 P2-28）：路由层"先查状态再决定要不要查权限"
+ * 与真正抢单之间隔着事务边界，并发下可以让一次撤销替没有权限的人改掉已确认单的账。
+ */
+export async function cancelOutboundOrder(orderId: string, ctx: OpCtx, mayCancelConfirmed = false) {
   return writeTx(async (tx) => {
     const order = await tx.outboundOrder.findUnique({ where: { id: orderId } });
     if (!order) throw notFound('出库单不存在');
     if (order.status === 'CANCELLED') throw conflict('单据已作废，无需重复操作');
+    if (order.status === 'CONFIRMED' && !mayCancelConfirmed) {
+      throw forbidden('撤销已确认的出库单需要「order:cancel」权限；草稿可以直接作废');
+    }
 
     // 并发双击防线：原子地把单据置为 CANCELLED，抢不到的那次直接失败。
     // 必须抢在冲销之前 —— 同一张单被并发撤销两次会写两批反向流水，余额被多扣一倍，

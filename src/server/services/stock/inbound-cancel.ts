@@ -4,25 +4,37 @@
  */
 
 import {writeTx, type Tx} from '../../db.ts';
-import { conflict, notFound } from '../../lib/http.ts';
+import { conflict, forbidden, notFound } from '../../lib/http.ts';
 import { releaseHolds } from '../orderSerials.ts';
 import { INBOUND_TYPES, OUTBOUND_TYPES } from '../../../shared/constants.ts';
 import { TX_OPTIONS, statusLabel, bookingTimeOf, bumpBalance, chunk, validLedgerRows } from './shared.ts';
 import { Prisma } from '@prisma/client';
 import type { OpCtx } from './shared.ts';
 
-export async function cancelInboundOrder(orderId: string, ctx: OpCtx, executor?: Tx) {
-  if (executor) return cancelInboundTx(executor, orderId, ctx);
-  return writeTx((tx) => cancelInboundTx(tx, orderId, ctx), TX_OPTIONS);
+/**
+ * @param mayCancelConfirmed 当前操作者是否有 `order:cancel`。
+ *
+ * 这个判断必须**在事务里**做（审查 P2-28）。路由层以前是先查一次状态、再决定要不要查权限，
+ * 而"查状态"和"抢单"之间隔着整个事务边界：并发下 A 看到它还是草稿就放行，
+ * B 在这之间把它确认了，A 的撤销就替一个没有 order:cancel 的人改掉了已确认单的账。
+ * 事务里读到的是本次写真正面对的那个状态，没有这个窗口。
+ */
+export async function cancelInboundOrder(orderId: string, ctx: OpCtx, executor?: Tx, mayCancelConfirmed = false) {
+  if (executor) return cancelInboundTx(executor, orderId, ctx, mayCancelConfirmed);
+  return writeTx((tx) => cancelInboundTx(tx, orderId, ctx, mayCancelConfirmed), TX_OPTIONS);
 }
 
-async function cancelInboundTx(tx: Tx, orderId: string, ctx: OpCtx) {
+async function cancelInboundTx(tx: Tx, orderId: string, ctx: OpCtx, mayCancelConfirmed: boolean) {
   const order = await tx.inboundOrder.findUnique({
     where: { id: orderId },
     include: { lines: { include: { product: true, serials: true } } },
   });
   if (!order) throw notFound('入库单不存在');
   if (order.status === 'CANCELLED') throw conflict('单据已作废，无需重复操作');
+  // 已确认单的撤销要 order:cancel；草稿只留在 inbound:write（判据在事务内，见上面注释）
+  if (order.status === 'CONFIRMED' && !mayCancelConfirmed) {
+    throw forbidden('撤销已确认的入库单需要「order:cancel」权限；草稿可以直接作废');
+  }
 
   // 并发双击防线：原子地把单据置为 CANCELLED，抢不到的那次直接失败。
   // 必须抢在冲销之前 —— 同一张单被并发撤销两次会写两批反向流水，余额被多扣一倍，

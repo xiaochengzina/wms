@@ -285,13 +285,13 @@ export default async function outboundRoutes(app: FastifyInstance) {
   app.post('/:id/cancel', { preHandler: requirePermission('outbound:write') }, async (req) => {
     const { id } = req.params as { id: string };
     const user = currentUser(req);
-    // 与入库同一套区分：作废草稿留在 outbound:write，撤销**已确认**的出库单才要 order:cancel
-    const before = await prisma.outboundOrder.findUnique({ where: { id }, select: { status: true } });
-    if (!before) throw notFound('出库单不存在');
-    if (before.status === 'CONFIRMED' && !hasPermission(user.role, 'order:cancel')) {
-      throw forbidden('撤销已确认的出库单需要「order:cancel」权限；草稿可以直接作废');
-    }
-    const order = await cancelOutboundOrder(id, { userId: user.id, username: user.username });
+    // 与入库同一套：区分"作废草稿"与"撤销已确认单"的判定只在事务里做一次
+    // （判据不留两份，且并发下状态可能在两次读之间被人改掉 —— 审查 P2-28）
+    const order = await cancelOutboundOrder(
+      id,
+      { userId: user.id, username: user.username },
+      hasPermission(user.role, 'order:cancel'),
+    );
     await writeAudit(req, { action: 'OUTBOUND_CANCEL', targetType: 'OutboundOrder', targetId: id, detail: { orderNo: order.orderNo } });
     return order;
   });
