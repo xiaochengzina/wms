@@ -279,8 +279,15 @@ export default function Inbound() {
         </Col>
 
         <Col xs={24} lg={8}>
-          {/* 左列比这张说明卡高得多，跟随滚动才不会让右下一路空到底 */}
-          <Card className="wms-card" title="这行数据按这个顺序读取" style={isMobile ? undefined : { position: 'sticky', top: 16 }}>
+          {/*
+            整列一起吸顶，而不是只给第一张卡加 sticky。
+            只粘第一张会出事：粘性元素是"定位元素"，绘制层级高于普通流的兄弟，
+            滚动时它会滑到下面那张「Excel 行解析结果」卡上面盖住它（他截图圈的正是这个）。
+            外层能滑动是因为 Row 默认 align-items: stretch，右列被拉到与左列同高，
+            于是这一列有行程可走，而卡与卡之间永远保持原来的间距。
+          */}
+          <div style={isMobile ? undefined : { position: 'sticky', top: 16 }}>
+          <Card className="wms-card" title="这行数据按这个顺序读取">
             <ColumnHintCard hint={COLUMN_HINT} />
             <Typography.Paragraph
               type="secondary"
@@ -316,6 +323,7 @@ export default function Inbound() {
               onCancelDraft={s.onCancelDraft}
             />
           )}
+          </div>
         </Col>
       </Row>
 

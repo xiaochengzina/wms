@@ -60,7 +60,7 @@ export function ParseResultCard({ parsed }: { parsed: PastedRow }) {
     ['入库人', <span>{parsed.handler || <EmptyCell />}</span>],
   ];
   return (
-    <Flex vertical gap={6} style={{ fontSize: 13 }}>
+    <Flex vertical gap={10} style={{ fontSize: 13 }}>
       {rows.map(([label, value]) => (
         // 标签定宽、值紧跟其后左对齐。原来用 space-between 把值推到最右，
         // 标签与值之间空出 200 多像素，读一行要横着扫一趟；`gap` 在 space-between
@@ -276,34 +276,36 @@ export function DraftsCard({
           ),
         }}
         pagination={false}
-        scroll={{ x: 528 }}
+        scroll={{ x: 530 }}
         columns={[
           {
             // 这张卡在右栏（lg=8），容器只有 536px：单号 + 类型两行叠在一列里，
-            // 否则七列的表在这里必然出横向滚动条（1080p 是主要目标分辨率）
+            // 否则七列的表在这里必然出横向滚动条（1080p 是主要目标分辨率）。
+            // 单号列给到 150 并禁止折行：16 位的 RKD0000120261201 在 134px 里会被
+            // 从中间折断成两行，看着像两个单号。
             title: '单号 / 类型',
-            width: 134,
+            width: 146,
             render: (_, o) => (
               <Flex vertical gap={0}>
-                <span className="wms-num">{o.orderNo}</span>
+                <span className="wms-num" style={{ whiteSpace: 'nowrap' }}>{o.orderNo}</span>
                 <Typography.Text type="secondary" style={{ fontSize: 12 }}>
                   {INBOUND_TYPES[o.type]?.label ?? o.type}
                 </Typography.Text>
               </Flex>
             ),
           },
-          { title: '业务日期', width: 100, render: (_, o) => <span className="wms-num">{fmtDate(o.bizDate)}</span> },
-          { title: '数量', width: 46, align: 'right', render: (_, o) => <span className="wms-num">{o.totalQty}</span> },
-          { title: '金额', width: 86, align: 'right', render: (_, o) => <Money cents={o.totalAmountCents} /> },
+          { title: '业务日期', width: 94, render: (_, o) => <span className="wms-num">{fmtDate(o.bizDate)}</span> },
+          { title: '数量', width: 48, align: 'right', render: (_, o) => <span className="wms-num">{o.totalQty}</span> },
+          { title: '金额', width: 84, align: 'right', render: (_, o) => <Money cents={o.totalAmountCents} /> },
           {
             title: '仓库',
-            width: 54,
+            width: 46,
             ellipsis: { showTitle: false },
             render: (_, o) => (o.warehouse?.name ? <Tooltip title={o.warehouse.name}>{o.warehouse.name}</Tooltip> : <EmptyCell />),
           },
           {
             title: '操作',
-            width: 108,
+            width: 112,
             fixed: 'right',
             render: (_, o) =>
               canWrite ? (
