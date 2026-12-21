@@ -12,11 +12,13 @@ import { api, downloadFile, fmtDateTime, showError } from '../../api';
 import { ApiError } from '../../api';
 import { BackupFile } from '../../types';
 import RestoreCard from '../../components/RestoreCard';
+import { useAuth } from '../../auth';
 import { refreshStockViews } from '../../refresh';
 import { INTERVAL_OPTIONS, sizeText, type BackupResp, type BackupRunResp, type BackupSettings } from './constants';
 
 function BackupSection() {
   const { message, modal } = App.useApp();
+  const { user } = useAuth();
   const qc = useQueryClient();
   const [form] = Form.useForm<{ enabled: boolean; intervalHours: number; keep: number }>();
   const [dirty, setDirty] = useState(false);
@@ -30,6 +32,9 @@ function BackupSection() {
 
   const settings = backups.data?.settings;
   const files = backups.data?.files ?? [];
+  // 备份文件就是整库（含口令哈希）。服务端已把下载/删除抬到 ADMIN（审查 P1-29），
+  // 界面必须同步，否则主管会看到两颗点了只得到 403 的按钮
+  const isAdmin = user?.role === 'ADMIN';
 
   // 服务端设置回来后同步到表单；用户正在编辑（dirty）时不打断
   useEffect(() => {
@@ -236,21 +241,38 @@ function BackupSection() {
                 width: 170,
                 render: (_, f) => (
                   <Flex gap={4}>
-                    <Tooltip title={f.corrupt ? '这份疑似损坏，下载回去也恢复不了' : undefined}>
+                    <Tooltip
+                      title={
+                        f.corrupt
+                          ? '这份疑似损坏，下载回去也恢复不了'
+                          : isAdmin
+                            ? undefined
+                            : '备份文件包含整库数据，只有管理员账号能下载'
+                      }
+                    >
                       <Button
                         type="link"
                         size="small"
                         icon={<CloudDownloadOutlined />}
-                        disabled={f.corrupt}
+                        disabled={f.corrupt || !isAdmin}
                         loading={downloading === f.name}
                         onClick={() => download(f)}
                       >
                         下载
                       </Button>
                     </Tooltip>
-                    <Button type="link" size="small" danger icon={<DeleteOutlined />} onClick={() => askDelete(f)}>
-                      删除
-                    </Button>
+                    <Tooltip title={isAdmin ? undefined : '只有管理员账号能删除备份'}>
+                      <Button
+                        type="link"
+                        size="small"
+                        danger
+                        disabled={!isAdmin}
+                        icon={<DeleteOutlined />}
+                        onClick={() => askDelete(f)}
+                      >
+                        删除
+                      </Button>
+                    </Tooltip>
                   </Flex>
                 ),
               },

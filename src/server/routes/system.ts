@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import fs from 'node:fs';
 import { z } from 'zod';
 import { badRequest, errMessage, forbidden, localEndpointAllowed, notFound, parse, unauthorized } from '../lib/http.ts';
-import { currentUser, requirePermission, verifyPassword } from '../lib/auth.ts';
+import { currentUser, requireAdmin, requirePermission, verifyPassword } from '../lib/auth.ts';
 import { prisma } from '../db.ts';
 import { writeAudit } from '../lib/audit.ts';
 import { makeUploadGate, makeUploadHandler, makeUploadParser } from '../lib/upload.ts';
@@ -64,6 +64,7 @@ export default async function systemRoutes(app: FastifyInstance) {
     );
 
     // 角色闸：setting:write 主管也有，恢复数据不给主管
+    // 角色闸收在 `requireAdmin()` 一份（下载/删除备份现在走同一个闸）
     if (user.role !== 'ADMIN') throw forbidden('恢复数据只能由管理员账号执行');
 
     // 口令闸：逐字比对，不做大小写或空白宽容 —— 宽容就等于没这道闸
@@ -171,7 +172,8 @@ export default async function systemRoutes(app: FastifyInstance) {
     }
   });
 
-  app.get('/backups/:name/download', { preHandler: requirePermission('setting:write') }, async (req, reply) => {
+  // 备份文件就是整库（含口令哈希）。能触发备份、能看列表 ≠ 能把库带走（审查 P1-29）
+  app.get('/backups/:name/download', { preHandler: [requirePermission('setting:write'), requireAdmin()] }, async (req, reply) => {
     const { name } = req.params as { name: string };
     let full: string;
     try {
@@ -188,7 +190,7 @@ export default async function systemRoutes(app: FastifyInstance) {
     return reply.send(fs.createReadStream(full));
   });
 
-  app.delete('/backups/:name', { preHandler: requirePermission('setting:write') }, async (req) => {
+  app.delete('/backups/:name', { preHandler: [requirePermission('setting:write'), requireAdmin()] }, async (req) => {
     const { name } = req.params as { name: string };
     try {
       deleteBackup(name);

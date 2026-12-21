@@ -1594,6 +1594,20 @@ async function main() {
       body: JSON.stringify(restoreBody()),
     });
     check('主管（有 setting:write）也不能恢复', rRole.status === 403, JSON.stringify((await rRole.json().catch(() => null))?.message ?? rRole.status));
+    // P1-29：备份文件就是整库（含 User.passwordHash）。以前下载/删除只判 setting:write，
+    // 而**同一个文件里的恢复端点早就明确不给主管**（还写了注释）—— 两处口径不一致。
+    const rDl = await fetch(`${BASE}/system/backups/${encodeURIComponent(runBackup.data?.name ?? '')}/download`, {
+      headers: { Cookie: mgrCookie },
+    });
+    check('主管也不能下载备份文件（备份 = 整库，含口令哈希）', rDl.status === 403,
+      String(rDl.status));
+    const rDel = await fetch(`${BASE}/system/backups/${encodeURIComponent(runBackup.data?.name ?? '')}`, {
+      method: 'DELETE', headers: { Cookie: mgrCookie },
+    });
+    check('主管也不能删除备份（删掉就等于打掉唯一兜底）', rDel.status === 403, String(rDel.status));
+    const rList = await fetch(`${BASE}/system/backups`, { headers: { Cookie: mgrCookie } });
+    check('主管仍然能看备份列表与设置（看得见"有没有备"，只是拿不走、删不掉）', rList.status === 200,
+      String(rList.status));
     const rRoleUp = await uploadRaw(Buffer.from('主管也不该能往临时区写文件'), 'mgr.db', mgrCookie);
     check('主管也不能上传备份到临时区（闸在落盘之前，不留文件）', rRoleUp.status === 403, JSON.stringify(rRoleUp.data ?? rRoleUp.status));
   } else {

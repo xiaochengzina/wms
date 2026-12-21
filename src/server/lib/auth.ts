@@ -137,6 +137,24 @@ export function requirePermission(perm: Permission) {
   };
 }
 
+/**
+ * 必须是管理员账号（不是"某个权限"）。
+ *
+ * 为什么单独立一个而不是塞进 `requirePermission`：`ROLE_PERMISSIONS` 里 ADMIN 是全集、
+ * MANAGER 只少一个 `user:write`，于是"只有 admin 能做"这件事**没有对应的权限位**——
+ * 拿 `user:write` 当代理会随权限表改动静默失效（哪天给主管加了 `user:write`，
+ * 恢复数据就跟着漏给主管了）。
+ *
+ * 用在三处"整库级"的动作上：恢复数据、下载备份、删除备份。后两处以前只判 `setting:write`，
+ * 而备份文件就是整库（含 `User.passwordHash`）—— 审查 P1-29。
+ */
+export function requireAdmin() {
+  return async (req: FastifyRequest): Promise<void> => {
+    await requireLogin(req);
+    if (req.user?.role !== 'ADMIN') throw forbidden('这个操作只能由管理员账号执行');
+  };
+}
+
 /** 取当前用户（已确保登录） */
 export function currentUser(req: FastifyRequest): CurrentUser {
   if (!req.user) throw unauthorized();
