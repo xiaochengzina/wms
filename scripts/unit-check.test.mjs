@@ -18,7 +18,7 @@ import path from 'node:path';
 import { specLine } from '../src/shared/spec.ts';
 import { specKeyOf } from '../src/server/lib/sku.ts';
 import { handlerFromRemark, orderHandler } from '../src/shared/remark.ts';
-import { yuanToCents, hasPermission, LIMITS, PAGINATION, outboundRequiredPermissions } from '../src/shared/constants.ts';
+import { OUTBOUND_TYPES, RETURN_INBOUND_STATUS, SERIAL_STATUS, hasPermission, LIMITS, PAGINATION, outboundRequiredPermissions, yuanToCents } from '../src/shared/constants.ts';
 import { BIZ_TYPE_LABELS } from '../src/shared/ledger-biz.ts';
 import { RESPEC_LEG_BIZ_TYPES, SERIAL_EDIT_FIELDS, SERIAL_EDIT_LABELS, SERIAL_SPEC_FIELDS, serialEditFieldKind } from '../src/shared/serial-edit.ts';
 import { heatColor, heatRange, HEAT_LEGEND, parseSn } from '../web/src/utils.ts';
@@ -768,4 +768,24 @@ test('只读角色的边界：能看业务数据，看不到账号表与审计�
   // 管理员仍然两样都能看（收窄没有波及 ADMIN）
   assert.equal(hasPermission('ADMIN', 'user:read'), true);
   assert.equal(hasPermission('ADMIN', 'audit:read'), true);
+});
+
+test('每个出库类型都必须自己声明机器出库后的状态', () => {
+  // 审查 P2-30。`outbound.ts` 以前写的是 `meta.serialStatus ?? 'SOLD'`：
+  // 以后新加一个出库类型忘了配，机器就静默变成"已售"，而 已售 意味着有客户收下了它。
+  // 现在缺配置就地报错，这条测试负责让"忘了配"在提交时就被抓住。
+  const TRANSFER_LIKE = ['TRANSFER']; // 调拨不改状态，只换仓库
+  for (const [key, meta] of Object.entries(OUTBOUND_TYPES)) {
+    if (TRANSFER_LIKE.includes(key)) {
+      assert.equal(meta.serialStatus, undefined, `${key} 不该声明 serialStatus（它只换仓库）`);
+      continue;
+    }
+    assert.ok(typeof meta.serialStatus === 'string' && meta.serialStatus.length > 0, `${key} 缺 serialStatus`);
+    assert.ok(SERIAL_STATUS[meta.serialStatus], `${key} 的 serialStatus=${meta.serialStatus} 不在 SERIAL_STATUS 里`);
+  }
+  // 其它出库（含按盘亏开单）明确是 SOLD，而 SOLD 的机器能被「退货入库」收回来
+  // —— 这正是"盘亏后来又找到了"那条路的出口（`RETURN_INBOUND_STATUS.RETURN`）
+  assert.equal(OUTBOUND_TYPES.OTHER.serialStatus, 'SOLD');
+  assert.ok((RETURN_INBOUND_STATUS.RETURN ?? []).includes('SOLD'),
+    'SOLD 必须还能走退货入库，否则盘亏找到的机器收不回来');
 });

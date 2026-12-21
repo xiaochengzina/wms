@@ -248,6 +248,12 @@ export const OUTBOUND_TYPES: Record<string, BizTypeMeta> = {
   },
   OTHER: {
     label: '其它出库',
+    // 其它出库（含"按盘亏开单"）之后机器算**已售**：这是有意的决定，不是没配。
+    // 理由：机器已经离开仓库、去向不明，账上需要一个"不在库且可被收回"的状态，
+    // `SOLD` 正好能走「退货入库」收回（`RETURN_INBOUND_TYPE`）；新造一个状态要连带
+    // 改归还路径、筛选、大屏分组，收益不抵成本。**要区分盘亏与真卖出，看流水的
+    // `bizType = ADJUST_OUT`**，不要看机器状态（审查 P2-30）。
+    serialStatus: 'SOLD',
     requireSn: true,
   },
 };

@@ -128,7 +128,11 @@ export async function confirmOutboundOrder(orderId: string, ctx: OpCtx, executor
       order.type === 'TRANSFER' && targetWarehouseId
         ? { warehouseId: targetWarehouseId, locationId: null }
         : {
-            status: meta.serialStatus ?? 'SOLD',
+            // 不再写 `?? 'SOLD'` 兜底：那等于"以后新加一个出库类型忘了配，
+            // 机器就静默变成已售"（审查 P2-30）。缺配置就地报错。
+            status: meta.serialStatus ?? (() => {
+              throw badRequest(`出库类型「${meta.label ?? order.type}」没有声明机器出库后的状态（serialStatus）`);
+            })(),
             warehouseId: null,
             locationId: null,
             outboundOrderNo: order.orderNo,
