@@ -1803,6 +1803,9 @@ async function main() {
   check('health 报出写队列积压（pending / oldestWaitMs 两个字段都在）',
     Number.isInteger(health.data?.queue?.pending) && Number.isInteger(health.data?.queue?.oldestWaitMs),
     JSON.stringify(health.data?.queue ?? null));
+  // P2-32：审计写不进去时必须有个会响的地方。这里断言探针确实把这个数带出来了。
+  check('health 报出审计写入失败累计次数', Number.isInteger(health.data?.audit?.failures),
+    JSON.stringify(health.data?.audit ?? null));
 
   // P2-13：安全响应头。值本身不重要，重要的是**每个响应都带上**（静态资源也一样）
   const headRes = await fetch(`${BASE}/`, { redirect: 'manual' });

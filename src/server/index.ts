@@ -18,6 +18,7 @@ import fs from 'node:fs';
 import { config } from './env.ts';
 import { errCode, errMessage, localEndpointAllowed } from './lib/http.ts';
 import { initDatabase, prisma } from './db.ts';
+import { auditStats } from './lib/audit.ts';
 import { writeQueueStats } from './services/writeQueue.ts';
 import { applyRequestHandlers } from './request-handlers.ts';
 import { bestLanHttpsUrl, bestLanUrl } from './lan-url.ts';
@@ -171,6 +172,9 @@ export function buildApp(opts: { https?: { key: string; cert: string } } = {}) {
       // 服务着的网页是不是当前代码构建的（发布包里没有源码时给 null，而不是"不过期"这个假消息）
       webStale: fresh.hasSources ? fresh.stale : null,
       db,
+      // 审计写入失败累计。审计是追责的唯一依据，它失败必须是**看得见的事件**，
+      // 而不是只躺在一条 warn 日志里（审查 P2-32）
+      audit: auditStats(),
       // 写队列积压：pending>0 且 oldestWaitMs 接近 30 秒（`WRITE_QUEUE_MAX_WAIT_MS`）
       // 就是"页面能看、点什么都没反应"的那个状态，以前只有事后翻日志才知道
       queue,

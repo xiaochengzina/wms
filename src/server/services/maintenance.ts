@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { auditStats } from '../lib/audit.ts';
 import path from 'node:path';
 import { prisma } from '../db.ts';
 import { ROOT_DIR } from '../env.ts';
@@ -30,6 +31,8 @@ export interface HealthReport {
   verify: { ok: boolean; checked: number; issues: number };
   /** 运行日志过大时的一句提醒，正常时没有这个字段 */
   logWarn?: string;
+  /** 累计审计写入失败次数（只在 >0 时出现，见审查 P2-32） */
+  auditFailures?: number;
   ms: number;
 }
 
@@ -161,6 +164,17 @@ export async function runMaintenance(reason: 'startup' | 'daily'): Promise<Healt
     if (removed > 0) console.log(`[maintenance] 清理没人取的上传临时文件 ${removed} 个（${report.reason}）`);
   } catch (err) {
     console.warn('[maintenance] 上传临时文件清理失败：', errMessage(err));
+  }
+
+  // 7. 审计写入是否在静默失败（审查 P2-32）
+  // 审计是"谁在什么时候干了什么"的唯一依据；它写不进去时业务一切照常，
+  // 于是追责能力在无声减少 —— 必须有一个会响的地方。
+  {
+    const { failures } = auditStats();
+    if (failures > 0) {
+      report.auditFailures = failures;
+      console.warn(`[maintenance] ⚠️ 累计 ${failures} 次审计写入失败，追责依据可能不完整（见日志与 /api/health）`);
+    }
   }
 
   report.ms = Date.now() - t0;
