@@ -18,7 +18,8 @@ import path from 'node:path';
 import { specLine } from '../src/shared/spec.ts';
 import { specKeyOf } from '../src/server/lib/sku.ts';
 import { handlerFromRemark, orderHandler } from '../src/shared/remark.ts';
-import { yuanToCents, hasPermission, LIMITS, PAGINATION, BIZ_TYPE_LABELS } from '../src/shared/constants.ts';
+import { yuanToCents, hasPermission, LIMITS, PAGINATION, outboundRequiredPermissions } from '../src/shared/constants.ts';
+import { BIZ_TYPE_LABELS } from '../src/shared/ledger-biz.ts';
 import { RESPEC_LEG_BIZ_TYPES, SERIAL_EDIT_FIELDS, SERIAL_EDIT_LABELS, SERIAL_SPEC_FIELDS, serialEditFieldKind } from '../src/shared/serial-edit.ts';
 import { heatColor, heatRange, HEAT_LEGEND, parseSn } from '../web/src/utils.ts';
 import { encryptLabelPayload, labelPayloadText, readLabelCode, snFromScan, unwrapScan } from '../src/shared/label-payload.ts';
@@ -734,4 +735,18 @@ test('日期入参只给日时按本地日历天，两端口径必须一致', ()
     threw = err.message;
   }
   assert.match(threw, /不是合法日期/, '坏日期必须 400 而不是滚到 Invalid Date');
+});
+
+test('出库权限门槛：界面与服务端读同一份 minPermission', () => {
+  // 审查 P1-32：盘亏「按盘亏开报废」以前只判 outbound:write，
+  // 而服务端对 SCRAP 还要 stock:adjust —— 两边各写一份就必然分叉，
+  // 症状是销售看到一颗点了必然 403 的不可逆按钮。
+  assert.deepEqual(outboundRequiredPermissions('SCRAP'), ['outbound:write', 'stock:adjust']);
+  assert.deepEqual(outboundRequiredPermissions('TRANSFER'), ['outbound:write', 'stock:adjust']);
+  assert.deepEqual(outboundRequiredPermissions('SALE'), ['outbound:write']);
+  assert.deepEqual(outboundRequiredPermissions('OTHER'), ['outbound:write']);
+  assert.deepEqual(outboundRequiredPermissions('NO_SUCH_TYPE'), ['outbound:write'], '未知类型不该放宽门槛');
+  // 销售确实开不了报废（这条把"角色表改了但界面没跟上"挡住）
+  assert.equal(hasPermission('SALES', 'stock:adjust'), false);
+  assert.equal(hasPermission('WAREHOUSE', 'stock:adjust'), true);
 });

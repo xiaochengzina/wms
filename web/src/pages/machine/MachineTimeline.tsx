@@ -13,7 +13,8 @@
  */
 import { Button, Flex, Space, Timeline, Typography } from 'antd';
 import { fmtDate, fmtDateTime } from '../../api';
-import { BIZ_TYPE_LABELS, SERIAL_STATUS } from '@shared/constants';
+import { SERIAL_STATUS } from '@shared/constants';
+import { BIZ_TYPE_LABELS } from '@shared/ledger-biz';
 import { RESPEC_LEG_BIZ_TYPES } from '@shared/serial-edit';
 import type { MachineRecord } from '../../types';
 

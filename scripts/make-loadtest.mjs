@@ -31,7 +31,8 @@
  */
 import path from 'node:path';
 import { specKeyOf } from '../src/server/lib/sku.ts';
-import { INBOUND_BIZ_TYPE, OUTBOUND_BIZ_TYPE, OUTBOUND_TYPES, RETURN_INBOUND_STATUS } from '../src/shared/constants.ts';
+import { OUTBOUND_TYPES, RETURN_INBOUND_STATUS } from '../src/shared/constants.ts';
+import { INBOUND_BIZ_TYPE, OUTBOUND_BIZ_TYPE } from '../src/shared/ledger-biz.ts';
 import { bookingTimeOf } from '../src/server/services/stock/shared.ts';
 import { bulkMinFor, checkDemoData, writeBalances } from './lib/loadtest-verify.mjs';
 

@@ -4,7 +4,7 @@
  *
  * `resultTag`（结果列的三种标签）是渲染，所以跟着这块走，没留在状态层。
  */
-import { Alert, Button, Card, Col, Drawer, Empty, Flex, Input, Row, Segmented, Table, Tag, Typography, theme } from 'antd';
+import { Alert, Button, Card, Col, Drawer, Empty, Flex, Input, Row, Segmented, Table, Tag, Tooltip, Typography, theme } from 'antd';
 import { CameraOutlined, CheckCircleOutlined, ScanOutlined } from '@ant-design/icons';
 import { fmtDateTime } from '../../api';
 import { specLine } from '@shared/spec';
@@ -13,6 +13,10 @@ import { EmptyCell, SnText, StatCard } from '../../ui/Bits';
 import ScanRejectHint from '../../ui/ScanRejectHint';
 import { SCAN_LIMIT, SPEC_LABELS, takeStatusMeta, type ItemFilter, type StocktakeItem } from './types';
 import type { StocktakeState } from './useStocktakeState';
+
+/** 灰掉时说清缺哪一档权限；措辞与服务端 403 那句一致，不另造一套名字 */
+const DIFF_OUT_HINT = (label: string, perm: string) =>
+  `${label}需要「${perm}」权限，你不能直接开这种单`;
 
 function resultTag(i: StocktakeItem) {
   if (!i.expected) return <Tag color="orange">多出来</Tag>;
@@ -63,14 +67,32 @@ export default function StocktakeDrawer({ s }: { s: StocktakeState }) {
               title={`差异：盘亏（未盘到）${st.stat.missing} 台 · 盘盈（多出来）${st.stat.extra} 台`}
               description="盘点不改动库存，差异要另行开单：未盘到的可以直接在下面开「其它出库」或「报废」；多出来的（系统里还没有的机器）在「收货入库」按采购入库建档。"
               action={
-                st.stat.missing > 0 && s.canOutboundWrite ? (
+                st.stat.missing > 0 ? (
                   <Flex gap={8} wrap>
-                    <Button size="small" loading={s.diffOutPending} onClick={() => s.openDiffOut('OTHER')}>
-                      按盘亏开其它出库
-                    </Button>
-                    <Button size="small" danger loading={s.diffOutPending} onClick={() => s.openDiffOut('SCRAP')}>
-                      按盘亏开报废
-                    </Button>
+                    {/* 两颗按钮**按各自的类型**判权限：报废要 `stock:adjust`，其它出库只要开单权限。
+                        以前这里统一判 `outbound:write`，销售会看到一颗点了必然 403 的不可逆按钮
+                        （审查 P1-32）。判据与服务端同源：`outboundRequiredPermissions()`。 */}
+                    <Tooltip title={s.canDiffOut('OTHER') ? undefined : DIFF_OUT_HINT('其它出库', 'outbound:write')}>
+                      <Button
+                        size="small"
+                        disabled={!s.canDiffOut('OTHER')}
+                        loading={s.diffOutPending}
+                        onClick={() => s.openDiffOut('OTHER')}
+                      >
+                        按盘亏开其它出库
+                      </Button>
+                    </Tooltip>
+                    <Tooltip title={s.canDiffOut('SCRAP') ? undefined : DIFF_OUT_HINT('报废', 'stock:adjust')}>
+                      <Button
+                        size="small"
+                        danger
+                        disabled={!s.canDiffOut('SCRAP')}
+                        loading={s.diffOutPending}
+                        onClick={() => s.openDiffOut('SCRAP')}
+                      >
+                        按盘亏开报废
+                      </Button>
+                    </Tooltip>
                   </Flex>
                 ) : undefined
               }

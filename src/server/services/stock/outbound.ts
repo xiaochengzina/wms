@@ -8,7 +8,8 @@ import { writeTx, type Tx } from '../../db.ts';
 import { badRequest, conflict, notFound } from '../../lib/http.ts';
 import { readExtra } from '../../lib/extra.ts';
 import { lineSns, releaseHolds } from '../orderSerials.ts';
-import { OUTBOUND_TYPES, OUTBOUND_BIZ_TYPE } from '../../../shared/constants.ts';
+import { OUTBOUND_TYPES } from '../../../shared/constants.ts';
+import { OUTBOUND_BIZ_TYPE } from '../../../shared/ledger-biz.ts';
 import { TX_OPTIONS, statusLabel, orderStatusLabel, bookingTimeOf, bumpBalance, chunk } from './shared.ts';
 import type { OpCtx } from './shared.ts';
 

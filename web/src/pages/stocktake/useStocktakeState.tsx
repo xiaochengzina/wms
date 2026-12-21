@@ -18,7 +18,7 @@ import { refreshStockViews } from '../../refresh';
 import { parseSnStrict } from '../../utils';
 import { useIsMobile } from '../../hooks/useIsMobile';
 import { cleanFilter, useMatchPreview } from './useMatchPreview';
-import { PAGINATION } from '@shared/constants';
+import { outboundRequiredPermissions, PAGINATION } from '@shared/constants';
 import { stockKey } from '../../queryKeys';
 import type { Options, Paged } from '../../types';
 import {
@@ -304,7 +304,8 @@ export function useStocktakeState() {
   return {
     /* 权限与布局 */
     canAdjust,
-    canOutboundWrite: can('outbound:write'),
+    /** 按类型判（报废/调拨还要 stock:adjust），依据与服务端同源 */
+    canDiffOut: (type: string) => outboundRequiredPermissions(type).every((p) => can(p)),
     isMobile,
     /* 列表 */
     rows,
