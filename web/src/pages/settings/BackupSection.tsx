@@ -5,7 +5,7 @@
  * 改一句"保留份数"的说明要滚过另一块的表格列定义。
  */
 import { useEffect, useMemo, useState } from 'react';
-import { Alert, App, Button, Card, Col, Empty, Flex, Form, InputNumber, Row, Select, Switch, Table, Typography } from 'antd';
+import { Alert, App, Button, Card, Col, Empty, Flex, Form, InputNumber, Row, Select, Switch, Table, Tag, Tooltip, Typography } from 'antd';
 import { CloudDownloadOutlined, DeleteOutlined, SafetyCertificateOutlined, SaveOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, downloadFile, fmtDateTime, showError } from '../../api';
@@ -201,10 +201,21 @@ function BackupSection() {
                 title: '文件名',
                 dataIndex: 'name',
                 width: 420,
-                render: (v: string) => (
-                  <Typography.Text className="wms-num" style={{ fontSize: 12 }}>
-                    {v}
-                  </Typography.Text>
+                render: (v: string, f) => (
+                  <>
+                    <Typography.Text className="wms-num" style={{ fontSize: 12 }}>
+                      {v}
+                    </Typography.Text>
+                    {/* 备份是唯一的兜底。"最新那份其实打不开"这件事必须**当天**就在列表里看见，
+                        而不是出事那天才发现（审查 P1-27） */}
+                    {f.corrupt && (
+                      <Tooltip title="文件头不是 SQLite 数据库（写入中断、磁盘满或被外部改动过）。这份不能用于恢复，建议重新备份一次。">
+                        <Tag color="red" style={{ marginLeft: 8 }}>
+                          疑似损坏
+                        </Tag>
+                      </Tooltip>
+                    )}
+                  </>
                 ),
               },
               {
@@ -225,15 +236,18 @@ function BackupSection() {
                 width: 170,
                 render: (_, f) => (
                   <Flex gap={4}>
-                    <Button
-                      type="link"
-                      size="small"
-                      icon={<CloudDownloadOutlined />}
-                      loading={downloading === f.name}
-                      onClick={() => download(f)}
-                    >
-                      下载
-                    </Button>
+                    <Tooltip title={f.corrupt ? '这份疑似损坏，下载回去也恢复不了' : undefined}>
+                      <Button
+                        type="link"
+                        size="small"
+                        icon={<CloudDownloadOutlined />}
+                        disabled={f.corrupt}
+                        loading={downloading === f.name}
+                        onClick={() => download(f)}
+                      >
+                        下载
+                      </Button>
+                    </Tooltip>
                     <Button type="link" size="small" danger icon={<DeleteOutlined />} onClick={() => askDelete(f)}>
                       删除
                     </Button>

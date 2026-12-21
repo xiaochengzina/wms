@@ -1343,6 +1343,22 @@ async function main() {
   const afterRun = await call('/system/backups');
   check('备份文件已出现在列表里', (afterRun.data?.files ?? []).some((f) => f.name === runBackup.data?.name));
 
+  // P1-27：备份是唯一的兜底，而"最新那份其实打不开"这件事以前**只有到出事那天才会知道**。
+  // 名字、大小、mtime 三项正常不代表内容可用（写一半断电、磁盘满、被外部挪动都会留下这种文件）。
+  {
+    const dir = sysBackups.data?.dir;
+    if (!dir) throw new Error('/system/backups 没返回 dir，损坏标记这条没法验');
+    const fake = 'wms-20260101-000000.db';
+    fs.writeFileSync(path.join(dir, fake), '这不是数据库文件');
+    const flagged = (await call('/system/backups')).data?.files ?? [];
+    const hit = flagged.find((f) => f.name === fake);
+    check('打不开的备份在列表里被标成疑似损坏', hit?.corrupt === true, JSON.stringify(hit ?? null));
+    const good = flagged.find((f) => f.name === runBackup.data?.name);
+    check('真备份不会被误标损坏', good?.corrupt === false, JSON.stringify(good ?? null));
+    // 清理段会跟着临时目录一起消失，这里显式删掉是为了"下一句断言不受这份垃圾影响"
+    fs.rmSync(path.join(dir, fake), { force: true });
+  }
+
   // ---------------------------------------------------------------- 恢复的四道闸
   // 只测"闸会不会拦"，不测成功路径：成功恢复会重启临时实例，留下占着临时库的孤儿进程。
   // 成功路径单独在受控临时实例里手工验（见 CHANGELOG 该条）。

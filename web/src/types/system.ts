@@ -13,6 +13,8 @@ export interface BackupFile {
   name: string;
   size: number;
   mtime: string;
+  /** 文件头不是 SQLite 数据库：不能用于恢复，列表里要标出来 */
+  corrupt: boolean;
 }
 
 export interface Paged<T> {

@@ -81,6 +81,8 @@ export interface BackupFile {
   name: string;
   size: number;
   mtime: string;
+  /** 头部不是 `SQLite format 3`，或小到不可能是任何库 —— 列表里必须说出来，别让它冒充"最近备份" */
+  corrupt: boolean;
 }
 
 async function readSetting(key: string): Promise<string | null> {
@@ -118,6 +120,31 @@ export async function saveBackupSettings(input: Partial<BackupSettings>): Promis
   return getBackupSettings();
 }
 
+/**
+ * 只看文件头判断"这份备份至少像个数据库"。
+ *
+ * 为什么列表要做这件事（审查 P1-27）：备份是唯一的兜底，而"最新那份其实打不开"
+ * 这件事以前**只有到出事那天才会知道**。名字、大小、mtime 三项都正常不代表内容可用
+ * （写一半被断电、磁盘满、被人挪动过都会留下这种文件）。
+ * 这里不做 `PRAGMA quick_check`（那要打开库、成本高，且下载/恢复路径本来就会验），
+ * 只做一次 16 字节的头读取 —— 便宜到可以在列表里对每一份都做。
+ */
+function looksLikeSqlite(full: string, size: number): boolean {
+  if (size < 4096) return false; // 空库也有 4096 字节的页头
+  let fd: number | null = null;
+  try {
+    const buf = Buffer.alloc(16);
+    fd = fs.openSync(full, 'r');
+    const read = fs.readSync(fd, buf, 0, 16, 0);
+    if (read < 16) return false;
+    return buf.subarray(0, 15).toString('utf8') === 'SQLite format 3';
+  } catch {
+    return false;
+  } finally {
+    if (fd !== null) fs.closeSync(fd);
+  }
+}
+
 /** 列出已有备份，按时间从新到旧 */
 export function listBackups(): BackupFile[] {
   if (!fs.existsSync(BACKUP_DIR)) return [];
@@ -125,8 +152,9 @@ export function listBackups(): BackupFile[] {
     .readdirSync(BACKUP_DIR)
     .filter((f) => FILE_PATTERN.test(f))
     .map((f) => {
-      const st = fs.statSync(path.join(BACKUP_DIR, f));
-      return { name: f, size: st.size, mtime: st.mtime.toISOString() };
+      const full = path.join(BACKUP_DIR, f);
+      const st = fs.statSync(full);
+      return { name: f, size: st.size, mtime: st.mtime.toISOString(), corrupt: !looksLikeSqlite(full, st.size) };
     })
     .sort((a, b) => b.name.localeCompare(a.name));
 }
@@ -165,7 +193,17 @@ export async function createBackup(reason: 'manual' | 'auto' | 'version' | 'befo
   // 用绑定参数而不是拼字符串（实测 SQLite 支持 `VACUUM INTO ?`）：
   // 路径虽然来自配置和时间戳、拼不出注入，但"把值拼进 SQL 文本"这个形状本身
   // 就是会被照抄到别处的东西，而别处的输入未必这么干净。
-  await prisma.$executeRaw`VACUUM INTO ${target.replace(/\\/g, '/')}`;
+  try {
+    await prisma.$executeRaw`VACUUM INTO ${target.replace(/\\/g, '/')}`;
+  } catch (err) {
+    // **必须清掉半成品**（审查 P1-27）。`VACUUM INTO` 抛错最典型的成因是磁盘满，
+    // 而它已经按目标路径建了一个不完整的 .db。这个残文件完全符合 `FILE_PATTERN`，
+    // `listBackups` 又只看名字/大小/mtime —— 于是备份列表里"最新那份很新"却根本打不开，
+    // 而按名字倒序切 keep 份时还会把一份**真备份**挤出保留名单。
+    // 表现恰好落在最需要备份的时候：出事那天才发现最近三份都是空的。
+    fs.rmSync(target, { force: true });
+    throw err;
+  }
 
   try {
     await verifySnapshot(target);
