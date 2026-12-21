@@ -16,7 +16,7 @@ export default function ScanRejectHint({ rejected }: { rejected: string[] }) {
     <Alert
       type="warning"
       showIcon
-      message={`${rejected.length} 段内容取不出序列号，没有参与查询`}
+      title={`${rejected.length} 段内容取不出序列号，没有参与查询`}
       description={
         <div>
           {head.map((x) => (

@@ -90,7 +90,7 @@ export default function CreateStocktakeModal({ s }: { s: StocktakeState }) {
             {s.matchPreviewLoading && !p ? (
               <Typography.Text type="secondary">正在统计这批机器…</Typography.Text>
             ) : s.matchPreviewError ? (
-              <Alert type="warning" showIcon message={`命中数没取到：${s.matchPreviewError}`} />
+              <Alert type="warning" showIcon title={`命中数没取到：${s.matchPreviewError}`} />
             ) : p ? (
               <>
                 <Typography.Text type="secondary" style={{ fontSize: 13 }}>
@@ -117,7 +117,7 @@ export default function CreateStocktakeModal({ s }: { s: StocktakeState }) {
                     type="warning"
                     showIcon
                     style={{ marginTop: 8 }}
-                    message={hasFilter ? '这个条件下没有在库机器，先确认机型/CPU/显卡的写法（模糊匹配，不必填全）' : '这个仓库当前没有在库机器'}
+                    title={hasFilter ? '这个条件下没有在库机器，先确认机型/CPU/显卡的写法（模糊匹配，不必填全）' : '这个仓库当前没有在库机器'}
                   />
                 )}
               </>

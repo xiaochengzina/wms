@@ -53,21 +53,21 @@ export function BatchCard({ batch }: { batch: BatchState }) {
           <Alert
             type="error"
             showIcon
-            message={`一次最多 ${limit} 台，这次粘了 ${rows.length} 行。请分几次提交，这一批一台都不会入库`}
+            title={`一次最多 ${limit} 台，这次粘了 ${rows.length} 行。请分几次提交，这一批一台都不会入库`}
           />
         )}
         {preview.length > 0 && !rowErrors && (
           <Alert
             type="warning"
             showIcon
-            message={`有 ${preview.length} 行看着不对（下表已按行号标出），提交会被整批拦下`}
+            title={`有 ${preview.length} 行看着不对（下表已按行号标出），提交会被整批拦下`}
           />
         )}
         {rowErrors && (
           <Alert
             type="error"
             showIcon
-            message={`服务端预检拦下 ${rowErrors.length} 行，这一批一台都没有入库`}
+            title={`服务端预检拦下 ${rowErrors.length} 行，这一批一台都没有入库`}
             description={
               <div>
                 {rowErrors.slice(0, 20).map((e) => (
