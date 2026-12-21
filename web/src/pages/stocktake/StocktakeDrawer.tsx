@@ -20,14 +20,17 @@ function resultTag(i: StocktakeItem) {
   return <Tag color="red">未盘到</Tag>;
 }
 
-/** 导航最多铺开几格：整仓盘点可能上百格，全画出来就没法看了（截掉的必然是还没轮到的） */
-const HINT_SHOW = 24;
+/** 已盘完的格子最多铺开几个（它们只是确认信息；没盘完的一个都不藏） */
+const DONE_SHOW = 12;
 
 export default function StocktakeDrawer({ s }: { s: StocktakeState }) {
   const { token } = theme.useToken();
   const st = s.st;
   const hints = st?.locationHints ?? null;
-  const leftLocations = (hints?.locations ?? []).filter((l) => l.qty - (l.scanned ?? 0) > 0).length;
+  const hintLocs = hints?.locations ?? [];
+  const pendingLocs = hintLocs.filter((l) => l.qty - (l.scanned ?? 0) > 0);
+  const doneLocs = hintLocs.filter((l) => l.qty - (l.scanned ?? 0) <= 0);
+  const leftLocations = pendingLocs.length;
   return (
     <Drawer
       title={
@@ -143,38 +146,78 @@ export default function StocktakeDrawer({ s }: { s: StocktakeState }) {
                   先在「库位管理 → 按序列号移位」把它们摆上架再盘，否则这份清单只能对着机器发呆。
                 </Typography.Text>
               ) : (
-                <div>
-                  {hints.locations.slice(0, HINT_SHOW).map((l) => {
-                    const left = l.qty - (l.scanned ?? 0);
-                    return (
-                      <Tag key={l.id} color={left > 0 ? 'processing' : 'success'} style={{ marginBottom: 6 }}>
-                        {l.code}{' '}
-                        <span className="wms-num">
-                          {left > 0 ? `剩 ${left}` : '已盘完'} / {l.qty}
-                        </span>
-                      </Tag>
-                    );
-                  })}
-                  {/* 整仓盘点可能上百格，全铺开就没法看了；排序已经保证没盘完的在前面，
-                      所以截掉的那一定都是"还没轮到"的，报个数量就够 */}
-                  {hints.locations.length > HINT_SHOW && (
+                <>
+                  {/* 一格一个**等宽格子**，不是行内标签：60 格时行内标签是锯齿状的一坨，
+                      宽度不一、换行随机，眼睛没法按列扫"哪格还剩几台"。
+                      等宽格子把间距占住，扫读就变成按行按列。
+                      没盘完的**全部列出来**（它们就是这一单的待办清单，截掉等于让人漏盘），
+                      已盘完的只是确认信息，铺开 12 个之后折成一句数量。 */}
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(auto-fill, minmax(112px, 1fr))',
+                      gap: 8,
+                    }}
+                  >
+                    {pendingLocs.map((l) => (
+                      <div
+                        key={l.id}
+                        style={{
+                          border: `1px solid ${token.colorPrimaryBorder}`,
+                          background: token.colorPrimaryBg,
+                          borderRadius: token.borderRadiusSM,
+                          padding: '5px 8px',
+                          minWidth: 0,
+                        }}
+                      >
+                        <div className="wms-num" style={{ fontWeight: 600, fontSize: 13 }}>
+                          {l.code}
+                        </div>
+                        <div className="wms-num" style={{ fontSize: 12, color: token.colorTextSecondary }}>
+                          剩 {l.qty - (l.scanned ?? 0)} / {l.qty}
+                        </div>
+                      </div>
+                    ))}
+                    {doneLocs.slice(0, DONE_SHOW).map((l) => (
+                      <div
+                        key={l.id}
+                        style={{
+                          border: `1px solid ${token.colorSuccessBorder}`,
+                          background: token.colorSuccessBg,
+                          borderRadius: token.borderRadiusSM,
+                          padding: '5px 8px',
+                          minWidth: 0,
+                        }}
+                      >
+                        <div className="wms-num" style={{ fontWeight: 600, fontSize: 13, color: token.colorTextSecondary }}>
+                          {l.code}
+                        </div>
+                        <div className="wms-num" style={{ fontSize: 12, color: token.colorTextTertiary }}>
+                          已盘完 / {l.qty}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                  {doneLocs.length > DONE_SHOW && (
                     <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                      …另有 <b className="wms-num">{hints.locations.length - HINT_SHOW}</b> 格（按上面那个顺序往下走）
+                      …另有 <b className="wms-num">{doneLocs.length - DONE_SHOW}</b> 格已盘完
                     </Typography.Text>
                   )}
-                  {(hints.unassigned ?? 0) > 0 && (
-                    <Tag color="warning" style={{ marginBottom: 6 }}>
-                      未归位 <span className="wms-num">{hints.unassigned ?? 0}</span> 台
-                    </Tag>
-                  )}
-                  {(hints.unknown ?? 0) > 0 && (
-                    // 建单之后这台被撤销/删档了：它不在任何格子里，也不该被算进"还剩几台"，
-                    // 但必须说出来，否则人会把那几台当成"找不到的机器"去开盘亏单
-                    <Tag color="default" style={{ marginBottom: 6 }}>
-                      已查不到 <span className="wms-num">{hints.unknown ?? 0}</span> 台（建单之后被撤销或删档）
-                    </Tag>
-                  )}
-                </div>
+                  <div style={{ marginTop: 6 }}>
+                    {(hints.unassigned ?? 0) > 0 && (
+                      <Tag color="warning" style={{ marginBottom: 6 }}>
+                        未归位 <span className="wms-num">{hints.unassigned ?? 0}</span> 台
+                      </Tag>
+                    )}
+                    {(hints.unknown ?? 0) > 0 && (
+                      // 建单之后这台被撤销/删档了：它不在任何格子里，也不该被算进"还剩几台"，
+                      // 但必须说出来，否则人会把那几台当成"找不到的机器"去开盘亏单
+                      <Tag color="default" style={{ marginBottom: 6 }}>
+                        已查不到 <span className="wms-num">{hints.unknown ?? 0}</span> 台（建单之后被撤销或删档）
+                      </Tag>
+                    )}
+                  </div>
+                </>
               )}
               <Typography.Text type="secondary" style={{ fontSize: 12 }}>
                 台数按机器「当前」所在库位算（盘点途中挪走会跟着变），不是建单时的快照
