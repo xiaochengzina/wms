@@ -17,6 +17,7 @@ import { INBOUND_TYPES } from '@shared/constants';
 import { specLine } from '@shared/spec';
 import { heatColor, heatRange } from '../../utils';
 import { EmptyCell, Money, SnText } from '../../ui/Bits';
+import { tablePagination } from '../../ui/pagination';
 import type { Order, ScreenData } from '../../types';
 
 /** 仓库下拉只需要这三列：/options 与 /stock/screen 的仓库投影字段集不一样，别混用 */
@@ -209,6 +210,10 @@ export function LocationPickerCard({
 export function DraftsCard({
   rows,
   total,
+  page,
+  pageSize,
+  setPage,
+  setPageSize,
   loading,
   fetching,
   isError,
@@ -223,6 +228,10 @@ export function DraftsCard({
 }: {
   rows: Order[];
   total: number;
+  page: number;
+  pageSize: number;
+  setPage: (n: number) => void;
+  setPageSize: (n: number) => void;
   loading: boolean;
   fetching: boolean;
   isError: boolean;
@@ -275,7 +284,7 @@ export function DraftsCard({
             <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有待确认的草稿入库单" />
           ),
         }}
-        pagination={false}
+        pagination={tablePagination({ page, pageSize, total, unit: '张', setPage, setPageSize })}
         scroll={{ x: 530 }}
         columns={[
           {

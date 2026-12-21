@@ -81,9 +81,14 @@ export function useInboundState() {
   const dupHit = dupCheck.data?.items?.[0];
 
   // 草稿入库单（借出归还等流程留下），可确认 / 作废
+  // 草稿以前固定取第 1 页 20 条，而卡片标题写的是服务端 total（"共 52 张草稿"），
+  // 又 `pagination={false}` —— 第 21 张起既看不见也没有入口（审查 P1-30）
+  const [draftPage, setDraftPage] = useState(1);
+  const [draftPageSize, setDraftPageSize] = useState(20);
   const drafts = useQuery({
-    queryKey: stockKey('inbound-drafts'),
-    queryFn: () => api.get<Paged<Order>>('/inbound', { status: 'DRAFT', page: 1, pageSize: 20 }),
+    queryKey: stockKey('inbound-drafts', draftPage, draftPageSize),
+    queryFn: () =>
+      api.get<Paged<Order>>('/inbound', { status: 'DRAFT', page: draftPage, pageSize: draftPageSize }),
     refetchInterval: 60_000,
   });
   const draftRows = drafts.data?.items ?? [];
@@ -327,6 +332,10 @@ export function useInboundState() {
     /* 草稿入库单 */
     drafts: {
       rows: draftRows,
+      page: draftPage,
+      pageSize: draftPageSize,
+      setPage: setDraftPage,
+      setPageSize: setDraftPageSize,
       total: drafts.data?.total ?? draftRows.length,
       isLoading: drafts.isLoading,
       isFetching: drafts.isFetching,

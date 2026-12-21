@@ -316,10 +316,14 @@ export default function Inbound() {
           {/* 失败时这张卡也必须在：原来整张卡挂在 `draftRows.length > 0` 上，
               于是查询失败 = 卡片根本不渲染，里面那段"草稿列表没取到 + 重试"永远是死代码，
               用户看到的只是"一张待确认的单都没有"。 */}
-          {(s.drafts.isError || s.drafts.rows.length > 0) && (
+          {(s.drafts.isError || s.drafts.total > 0 || s.drafts.rows.length > 0) && (
             <DraftsCard
               rows={s.drafts.rows}
               total={s.drafts.total}
+              page={s.drafts.page}
+              pageSize={s.drafts.pageSize}
+              setPage={s.drafts.setPage}
+              setPageSize={s.drafts.setPageSize}
               loading={s.drafts.isLoading}
               fetching={s.drafts.isFetching}
               isError={s.drafts.isError}
