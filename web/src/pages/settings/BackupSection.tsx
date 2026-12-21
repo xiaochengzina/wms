@@ -12,6 +12,7 @@ import { api, downloadFile, fmtDateTime, showError } from '../../api';
 import { ApiError } from '../../api';
 import { BackupFile } from '../../types';
 import RestoreCard from '../../components/RestoreCard';
+import { refreshStockViews } from '../../refresh';
 import { INTERVAL_OPTIONS, sizeText, type BackupResp, type BackupRunResp, type BackupSettings } from './constants';
 
 function BackupSection() {
@@ -161,7 +162,16 @@ function BackupSection() {
         </Flex>
       </Card>
 
-      <RestoreCard files={files} onDone={() => qc.invalidateQueries({ queryKey: ['system', 'backups'] })} />
+      {/* 恢复 = 整库被换掉。只失效备份列表的话，库存大屏 / 出入库记录 / 待还清单
+          会继续显示**恢复前**的台数与单号（全局 staleTime 10 秒，这些页又没有轮询），
+          症状是"恢复没生效"——而事实是界面拿着旧缓存。 */}
+      <RestoreCard
+        files={files}
+        onDone={() => {
+          qc.invalidateQueries({ queryKey: ['system', 'backups'] });
+          refreshStockViews(qc);
+        }}
+      />
 
 
       <Card
