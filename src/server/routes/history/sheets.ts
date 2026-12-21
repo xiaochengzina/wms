@@ -1,4 +1,5 @@
 import { ORDER_STATUS } from '../../../shared/constants.ts';
+import { exportColumnsOf } from '../../../shared/history-columns.ts';
 import { specLine } from '../../../shared/spec.ts';
 import type { Sheet } from '../../lib/sheet.ts';
 import type { HistoryRow } from './row.ts';
@@ -28,52 +29,63 @@ export function timeText(v: string | Date): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
-export function buildHistorySheet(merged: HistoryRow[]): Sheet {
+/**
+ * 导出表里每一列**取什么值**，按 `HISTORY_EXPORT_COLUMNS` 的表头 keyed。
+ *
+ * 为什么 keyed 成一张表而不是继续写成一个数组：加"隐藏列"之后，表头、列宽、
+ * 每一行的单元格必须**一起**少同一列。原来三份是并列的位置数组
+ * （header / widths / rows.map 里 17 个表达式），删一处忘一处就是"表头 16 个、数据 17 个"
+ * 那种错位的表 —— 它不报错，只是每一列都往左挪一格。
+ */
+const CELL: Record<string, (r: HistoryRow) => string | number> = {
+  // 业务日期 = 单据上的入库/出库日期（补录的历史单以它为准）
+  业务日期: (r) => timeText(r.bizDate).slice(0, 10),
+  // 操作时间 = 系统里真正点确认的那一刻（草稿没确认过 = 录入时刻），一台一行、同单同一秒
+  操作时间: (r) => timeText(r.confirmedAt ?? r.createdAt),
+  方向: (r) => (r.direction === 'IN' ? '入库' : '出库'),
+  单号: (r) => r.orderNo,
+  类型: (r) => r.typeLabel,
+  状态: (r) => ORDER_STATUS[r.status as keyof typeof ORDER_STATUS]?.label ?? r.status,
+  型号: (r) => r.product?.name ?? '',
+  配置: (r) => (r.product ? specLine(r.product) : ''),
+  // 没有序列号的单（草稿只填台数、老库历史单）留空，让 Excel 里能筛出这一批
+  序列号: (r) => r.sn ?? '',
+  同单序次: (r) => (r.sn ? r.snIndex : ''),
+  该单台数: (r) => r.snCount,
+  // 单台金额；这一行没有机子时是整单合计（口径见 expandOrder 第③条）
+  '金额(元)': (r) => Number((r.amountCents / 100).toFixed(2)),
+  仓库: (r) => r.warehouse,
+  操作人: (r) => r.operator,
+  往来单位: (r) => r.partner,
+  入库人: (r) => r.handler ?? '',
+  备注: (r) => r.remark,
+};
+
+/**
+ * 取某一列的值。清单里新增一列却忘了在这里加取值时，**指名道姓地炸**，
+ * 而不是让那一格静默变空（空表头的导出会被当成"系统少了一列数据"来报）。
+ * 单元测试里那条"逐个键都验一遍同长同序"会先一步跑到它。
+ */
+function cellOf(header: string, r: HistoryRow): string | number {
+  const fn = CELL[header];
+  if (!fn) throw new Error(`导出列「${header}」在 sheets.ts 里没有对应的取值函数`);
+  return fn(r);
+}
+
+/**
+ * 拼出导出用的那张表。
+ *
+ * @param hidden 界面上被勾掉的列（键见 `HISTORY_SCREEN_COLUMNS`）。
+ *               这些列在导出里**一起消失**，包括只在导出里成对出现的「同单序次 / 该单台数」；
+ *               而「业务日期 / 往来单位」没有界面列可对应，不受影响。
+ */
+export function buildHistorySheet(merged: HistoryRow[], hidden: string[] = []): Sheet {
+  const cols = exportColumnsOf(hidden);
   return {
     name: '出入库记录',
-    header: [
-      '业务日期',
-      '操作时间',
-      '方向',
-      '单号',
-      '类型',
-      '状态',
-      '型号',
-      '配置',
-      '序列号',
-      '同单序次',
-      '该单台数',
-      '金额(元)',
-      '仓库',
-      '操作人',
-      '往来单位',
-      '入库人',
-      '备注',
-    ],
-    widths: [12, 20, 8, 18, 12, 10, 30, 30, 26, 10, 10, 12, 10, 10, 20, 12, 24],
-    rows: merged.map((r) => [
-      // 业务日期 = 单据上的入库/出库日期（补录的历史单以它为准）
-      timeText(r.bizDate).slice(0, 10),
-      // 操作时间 = 系统里真正点确认的那一刻（草稿没确认过 = 录入时刻），一台一行、同单同一秒
-      timeText(r.confirmedAt ?? r.createdAt),
-      r.direction === 'IN' ? '入库' : '出库',
-      r.orderNo,
-      r.typeLabel,
-      ORDER_STATUS[r.status as keyof typeof ORDER_STATUS]?.label ?? r.status,
-      r.product?.name ?? '',
-      r.product ? specLine(r.product) : '',
-      // 没有序列号的单（草稿只填台数、老库历史单）留空，让 Excel 里能筛出这一批
-      r.sn ?? '',
-      r.sn ? r.snIndex : '',
-      r.snCount,
-      // 单台金额；这一行没有机子时是整单合计（口径见 expandOrder 第③条）
-      Number((r.amountCents / 100).toFixed(2)),
-      r.warehouse,
-      r.operator,
-      r.partner,
-      r.handler ?? '',
-      r.remark,
-    ]),
+    header: cols.map((c) => c.header),
+    widths: cols.map((c) => c.width),
+    rows: merged.map((r) => cols.map((c) => cellOf(c.header, r))),
   };
 }
 

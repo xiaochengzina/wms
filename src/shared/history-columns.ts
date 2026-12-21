@@ -1,0 +1,111 @@
+/**
+ * 「出入库记录」这一页的列清单 —— **界面与导出共用的唯一出处**。
+ *
+ * 为什么要单独一份：这一页界面上 15 列、导出里 17 列，两边名字还不完全一样
+ * （界面的「同单」在导出里是「同单序次 + 该单台数」两列，导出还多带「业务日期」「往来单位」）。
+ * 加"隐藏列"之前，这两份顺序与名字只分别住在 `FlowTab.tsx` 与 `routes/history/sheets.ts` 里，
+ * 各改各的不会有任何信号 —— 而这次的要求恰恰是**藏掉的列在导出里也不许出现**。
+ * 所以把"有哪些列、叫什么、界面对应导出哪几列、哪些不许藏"收在这一份，
+ * 界面勾选表、导出表头、后端参数校验三处都从它派生。
+ *
+ * 两份顺序**故意不同**：`HISTORY_SCREEN_COLUMNS` 是界面上的左右顺序，
+ * `HISTORY_EXPORT_COLUMNS` 是 Excel 里的顺序（沿用改版之前的既有顺序，
+ * 不因为加了开关就顺手把已经被人拿去筛选/透视的表头顺序打乱）。
+ */
+
+export interface HistoryScreenColumn {
+  key: string;
+  /** 勾选面板里显示的名字（也是报错时指名的名字） */
+  label: string;
+  /** 不许隐藏：导出没有这两列就不是流水账了 */
+  locked?: boolean;
+}
+
+/** 界面上的列（左 → 右）。「操作」那一列是按钮，不进清单、也不可隐藏 */
+export const HISTORY_SCREEN_COLUMNS: HistoryScreenColumn[] = [
+  { key: 'time', label: '操作时间', locked: true },
+  { key: 'direction', label: '方向' },
+  { key: 'status', label: '状态' },
+  { key: 'orderNo', label: '单号' },
+  { key: 'type', label: '类型' },
+  { key: 'model', label: '型号' },
+  { key: 'spec', label: '配置' },
+  { key: 'sn', label: '序列号', locked: true },
+  { key: 'sameOrder', label: '同单' },
+  { key: 'amount', label: '金额' },
+  { key: 'warehouse', label: '仓库' },
+  { key: 'operator', label: '操作人' },
+  { key: 'handler', label: '入库人' },
+  { key: 'remark', label: '备注' },
+];
+
+export interface HistoryExportColumn {
+  /** Excel / CSV 里的表头 */
+  header: string;
+  /**
+   * 对应界面上的哪一列；**省略 = 这一列只在导出里有**（界面上没有它，
+   * 也就没有"隐藏它"的入口）：业务日期是筛选口径、往来单位是单据那边的信息。
+   */
+  key?: string;
+  /** 列宽（字符），沿用既有导出设置 */
+  width: number;
+}
+
+export const HISTORY_EXPORT_COLUMNS: HistoryExportColumn[] = [
+  { header: '业务日期', width: 12 },
+  { header: '操作时间', key: 'time', width: 20 },
+  { header: '方向', key: 'direction', width: 8 },
+  { header: '单号', key: 'orderNo', width: 18 },
+  { header: '类型', key: 'type', width: 12 },
+  { header: '状态', key: 'status', width: 10 },
+  { header: '型号', key: 'model', width: 30 },
+  { header: '配置', key: 'spec', width: 30 },
+  { header: '序列号', key: 'sn', width: 26 },
+  // 界面上「同单」显示成 `3/6`，导出里拆成两列更好筛选（藏掉「同单」时两列一起走）
+  { header: '同单序次', key: 'sameOrder', width: 10 },
+  { header: '该单台数', key: 'sameOrder', width: 10 },
+  { header: '金额(元)', key: 'amount', width: 12 },
+  { header: '仓库', key: 'warehouse', width: 10 },
+  { header: '操作人', key: 'operator', width: 10 },
+  { header: '往来单位', width: 20 },
+  { header: '入库人', key: 'handler', width: 12 },
+  { header: '备注', key: 'remark', width: 24 },
+];
+
+export const HISTORY_COLUMN_KEYS = HISTORY_SCREEN_COLUMNS.map((c) => c.key);
+export const LOCKED_COLUMN_KEYS = HISTORY_SCREEN_COLUMNS.filter((c) => c.locked).map((c) => c.key);
+/** 可以勾掉的那几列（勾选面板只列这些） */
+export const HIDABLE_COLUMNS = HISTORY_SCREEN_COLUMNS.filter((c) => !c.locked);
+
+/**
+ * 解析请求里的 `hidden=a,b,c`。
+ *
+ * 校验而不是"认得的就藏、不认识的就当没看见"：后者会让"我明明藏了它，导出还在"
+ * 变成一句查不出根因的话。锁定的列同理 —— 明确拒绝比静默忽略诚实。
+ *
+ * @returns `{ ok: true, keys }` 或 `{ ok: false, message }`
+ */
+export function parseHiddenColumns(raw: unknown): { ok: true; keys: string[] } | { ok: false; message: string } {
+  if (raw === undefined || raw === null || String(raw).trim() === '') return { ok: true, keys: [] };
+  const asked = String(raw)
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const unknown = asked.filter((k) => !HISTORY_COLUMN_KEYS.includes(k));
+  if (unknown.length) {
+    const names = HISTORY_SCREEN_COLUMNS.map((c) => `${c.key}=${c.label}`).join('、');
+    return { ok: false, message: `未知的列「${unknown.join('、')}」，可隐藏的列是：${names}` };
+  }
+  const locked = asked.filter((k) => LOCKED_COLUMN_KEYS.includes(k));
+  if (locked.length) {
+    const labels = HISTORY_SCREEN_COLUMNS.filter((c) => locked.includes(c.key)).map((c) => c.label);
+    return { ok: false, message: `「${labels.join('、')}」不能隐藏（导出没有这两列就不是流水账）` };
+  }
+  return { ok: true, keys: [...new Set(asked)] };
+}
+
+/** 导出该保留哪些列：按 `HISTORY_EXPORT_COLUMNS` 的顺序，去掉被隐藏的 */
+export function exportColumnsOf(hidden: string[]) {
+  const set = new Set(hidden);
+  return HISTORY_EXPORT_COLUMNS.filter((c) => !c.key || !set.has(c.key));
+}

@@ -246,6 +246,8 @@ import {
   unquoteLauncher,
   underDir,
 } from '../src/shared/autostart.ts';
+import { buildHistorySheet } from '../src/server/routes/history/sheets.ts';
+import { exportColumnsOf, HISTORY_COLUMN_KEYS, HISTORY_EXPORT_COLUMNS, parseHiddenColumns } from '../src/shared/history-columns.ts';
 import { decodeRegValue, psArgv } from '../src/server/services/autostart.ts';
 
 const LAUNCHER = 'D:\\WMS\\WMS-Tray.exe';
@@ -645,4 +647,52 @@ test('关键字框只换标签码，别的内容原样放过', () => {
   assert.equal(unwrapScan('EWRGYOQVOGS6NT3GNR34N7I'), 'AB123');
   assert.equal(unwrapScan('ThinkPad X1'), 'ThinkPad X1');
   assert.equal(unwrapScan('  '), '', '只有空白就当没内容（顺手 trim，别把空格带进查询串）');
+});
+
+test('历史导出的列清单：表头、列宽、每一行三者必须同长同序', () => {
+  // 导出是一张位置表：表头 17 个、列宽 17 个、每行 17 个值。
+  // 加"隐藏列"之前这三份是并列写死的数组，删一处忘一处就是"表头 16 个、数据 17 个"
+  // 那种错位的表 —— 它不报错，只是每一列都往左挪一格，而人拿它去对账。
+  const row = {
+    bizDate: '2026-12-21T02:00:00.000Z',
+    confirmedAt: '2026-12-21T09:22:22.000Z',
+    createdAt: '2026-12-21T09:22:22.000Z',
+    direction: 'IN', orderNo: 'RK1', typeLabel: '采购入库', status: 'CONFIRMED',
+    product: { name: '型号甲', cpu: 'i7', gpu: null, ram: '16G', disk: '512G' },
+    sn: 'SN1', snIndex: 1, snCount: 3, amountCents: 123456, warehouse: '总仓',
+    operator: '张三', partner: '某客户', handler: '李四', remark: '备注',
+  };
+  const full = buildHistorySheet([row]);
+  assert.equal(full.header.length, HISTORY_EXPORT_COLUMNS.length, '默认导出全部列');
+  assert.equal(full.widths.length, full.header.length, '列宽数与表头数一致');
+  assert.equal(full.rows[0].length, full.header.length, '第一行的值数与表头数一致');
+  assert.ok(full.header.includes('同单序次') && full.header.includes('该单台数'));
+
+  // 藏掉「同单」→ 导出里它对应的那**两**列一起走（界面上是一个 `1/6`，导出拆成两列）
+  const noSame = buildHistorySheet([row], ['sameOrder']);
+  assert.ok(!noSame.header.includes('同单序次') && !noSame.header.includes('该单台数'), '同单的两列没一起走');
+  assert.equal(noSame.header.length, full.header.length - 2);
+  assert.equal(noSame.rows[0].length, noSame.header.length);
+
+  // 只在导出里有的列（业务日期 / 往来单位）没有界面键，藏不到它们
+  for (const key of HISTORY_COLUMN_KEYS) {
+    const one = buildHistorySheet([row], [key]);
+    assert.equal(one.header.length, one.widths.length, key + '：列宽与表头错位');
+    assert.equal(one.rows[0].length, one.header.length, key + '：数据与表头错位');
+    assert.ok(one.header.includes('业务日期') && one.header.includes('往来单位'), key + '：把导出独有的列误删了');
+  }
+  assert.equal(exportColumnsOf([]).length, HISTORY_EXPORT_COLUMNS.length);
+});
+
+test('隐藏列参数：未知列名与被锁定的列都要明确拒绝', () => {
+  // 静默忽略的后果是"我明明藏了它，导出还在"，一句查不出根因的话
+  assert.deepEqual(parseHiddenColumns(undefined).keys, [], '不传 = 全显示');
+  assert.deepEqual(parseHiddenColumns('status,orderNo').keys, ['status', 'orderNo']);
+  assert.deepEqual(parseHiddenColumns('status,status').keys, ['status'], '重复键不影响');
+  const bad = parseHiddenColumns('status,nosuch');
+  assert.equal(bad.ok, false);
+  assert.match(bad.message, /未知的列/);
+  const locked = parseHiddenColumns('time');
+  assert.equal(locked.ok, false);
+  assert.match(locked.message, /不能隐藏/);
 });

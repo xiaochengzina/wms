@@ -486,8 +486,13 @@ export const FLOWS = [
         const got = (detail1?.items ?? []).find((x) => x.sn === it.sn);
         if (!got?.scannedAt) t.fail(`点「登记」之后接口里 ${it.sn} 的 scannedAt 还是空（登记没落到库）`);
       }
+      // **轮询等界面归零**，不是读完就断言：上面那条 `until` 打的是接口，
+      // 页面自己的响应回调（`setSnText('')`）可能还排在事件循环后面 ——
+      // 整批自检负载下这个窗口会拉开，于是"接口已经写进去了、界面还没清空"被报成缺陷
+      // （2026-12-21 全档就是这么红过一次，读到的仍是"本次待登记 2 个"）
+      const cleared = await until(async () => ((await drawerText().innerText()).replace(/\s+/g, '')).includes('本次待登记0个'));
       hint = (await drawerText().innerText()).replace(/\s+/g, '');
-      if (!hint.includes('本次待登记0个')) t.fail(`登记之后"本次待登记"没归零（框里的内容还留着？）：${hint.slice(hint.indexOf('本次待登记'), hint.indexOf('本次待登记') + 24)}`);
+      if (!cleared) t.fail(`登记之后"本次待登记"没归零（框里的内容还留着？）：${hint.slice(hint.indexOf('本次待登记'), hint.indexOf('本次待登记') + 24)}`);
 
       // 路径 B：回车 = 直接登记（扫码枪的用法）
       await t.fill('/stocktake', '光标放这里逐台扫码', free[2] ? free[2].sn : '');
@@ -2159,7 +2164,52 @@ export const FLOWS = [
       await t.fill('/inbound', '在这里按', '');
       return `21 行 → 每页 ${perPage} 行 → 下一页到第 21 台 → 上一页回位；开关开→关各一次，说明跟着翻`;
     },
+  },  {
+    page: '/history',
+    role: 'WAREHOUSE',
+    label: '出入库记录的「列」开关：勾掉几列表头就少几列、刷新仍保持、全部显示能还原',
+    async run(t) {
+      // 这一条管"所见"那一半：导出的跟随由 test:api + unit 钉，界面这边没人验过；
+      // 而那颗按钮与它弹出的勾选面板，在加进来之前是"界面看得见、没有一条自检点过"。
+      const heads = async () => (await t.page.locator('.ant-table-thead th').allInnerTexts()).filter(Boolean);
+      await t.goto('/history');
+      const before = await heads();
+      if (before.length < 14) throw new Error(`流水表只有 ${before.length} 列，这一条等于没测`);
+      await t.tap('/history', '列');
+      const pop = t.page.locator('.ant-popover:not(.ant-popover-hidden)').first();
+      await pop.waitFor({ timeout: 20_000 });
+      const n = await pop.locator('.ant-checkbox-wrapper').count();
+      if (n !== 12) {
+        t.fail(`勾选面板应有 12 个可勾的列（14 列去掉锁定的「操作时间」「序列号」），实际 ${n} 个`);
+      }
+      for (const label of ['状态', '备注']) {
+        await pop.locator('.ant-checkbox-wrapper', { hasText: label }).first().click({ timeout: 10_000 });
+        await t.page.waitForTimeout(500);
+      }
+      const after = await heads();
+      if (after.includes('状态') || after.includes('备注')) t.fail(`勾掉之后表头里还有它们：${after.join('|')}`);
+      if (after.length !== before.length - 2) t.fail(`表头应从 ${before.length} 列降到 ${before.length - 2}，实际 ${after.length}`);
+      const btn = await t.page.getByRole('button', { name: /列/ }).first().innerText();
+      if (!btn.includes('已藏 2 个')) t.fail(`按钮没说清藏了几列：「${btn.replace(/\s+/g, '')}」`);
+
+      // 选择存这台浏览器：刷新之后必须还藏着，否则"记这台浏览器"那句话是假的
+      await t.goto('/history');
+      if ((await heads()).includes('状态')) t.fail('刷新之后藏掉的列又回来了（localStorage 没生效？）');
+
+      // 还原：不还原会让后面的流程在"少两列"的界面上跑，也会把这条变成一次性副作用
+      await t.tap('/history', '列');
+      const pop2 = t.page.locator('.ant-popover:not(.ant-popover-hidden)').first();
+      await pop2.waitFor({ timeout: 20_000 });
+      await pop2.getByRole('button', { name: /全部显示/ }).click({ timeout: 10_000 });
+      await t.page.waitForTimeout(700);
+      const back = await heads();
+      if (back.length !== before.length) t.fail(`点「全部显示」之后是 ${back.length} 列，应回到 ${before.length}`);
+      await t.page.keyboard.press('Escape');
+      await t.waitForOverlayGone();
+      return `${before.length} 列 → 勾掉状态/备注 → ${after.length} 列（按钮写「已藏 2 个」）→ 刷新仍保持 → 全部显示还原`;
+    },
   },
+
 ];
 
 async function pickInStock(t) {

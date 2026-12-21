@@ -2,24 +2,26 @@
 import { useMemo, useState } from 'react';
 import { tablePagination } from '../../ui/pagination';
 import {
-  App as AntApp, Button, Card, Col, DatePicker, Empty, Flex, Form, Input, Row, Select, Table, Tag, Tooltip, Typography,
+  App as AntApp, Button, Card, Col, DatePicker, Empty, Flex, Form, Input, Row, Select, Table, Tooltip, Typography,
 } from 'antd';
-import { ReloadOutlined, SearchOutlined, StopOutlined } from '@ant-design/icons';
+import { ReloadOutlined, SearchOutlined } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, fmtDateTime } from '../../api';
+import { api } from '../../api';
 import type { ApiError } from '../../api';
-import { specLine } from '@shared/spec';
 import { useAuth } from '../../auth';
 import { refreshStockViews } from '../../refresh';
 import { PAGINATION } from '@shared/constants';
 import type { Paged } from '../../types';
 import ExportButton from '../../ui/ExportButton';
-import { EmptyCell, Money, OrderStatusTag, SnText } from '../../ui/Bits';
 import { stockKey } from '../../queryKeys';
 import { OrderDrawer } from './OrderDrawer';
 import { downloadSheet, rangeQuery } from './lib';
 import { INITIAL_FLOW, STATUS_OPTIONS, TYPE_OPTIONS, type FlowForm, type FlowRow } from './types';
 import { unwrapScan } from '@shared/label-payload';
+import { buildFlowColumns, flowScrollX } from './flowColumns';
+import ColumnPicker from './ColumnPicker';
+import { useHiddenColumns } from './useHiddenColumns';
+
 
 
 export function FlowTab() {
@@ -34,6 +36,8 @@ export function FlowTab() {
   const [exporting, setExporting] = useState(false);
   const [detail, setDetail] = useState<FlowRow | null>(null);
 
+  const [hidden, setHidden] = useHiddenColumns();
+
   const baseQuery = useMemo(
     () => ({
       direction: filters.direction,
@@ -43,6 +47,14 @@ export function FlowTab() {
       ...rangeQuery(filters.range),
     }),
     [filters],
+  );
+
+  // 界面藏掉的列，导出里也不许出现（他这条要求的原话："隐藏后显示是什么样子，导出表格就是什么样子"）。
+  // 只加在导出那一份查询上：列表接口本来就把整行数据给回来，隐藏是渲染时裁的，
+  // 把 hidden 塞进 `params` 只会让同一个筛选条件产生两个不同的 queryKey（缓存白白翻倍）。
+  const exportQuery = useMemo(
+    () => ({ ...baseQuery, hidden: hidden.length ? hidden.join(',') : undefined }),
+    [baseQuery, hidden],
   );
 
   const params = useMemo(() => ({ page, pageSize, ...baseQuery }), [page, pageSize, baseQuery]);
@@ -87,7 +99,7 @@ export function FlowTab() {
     setExporting(true);
     try {
       await downloadSheet(
-        { base: '/api/history/export', kind, query: baseQuery, filename: '出入库记录' },
+        { base: '/api/history/export', kind, query: exportQuery, filename: '出入库记录' },
         message,
       );
     } catch (err) {
@@ -113,6 +125,17 @@ export function FlowTab() {
       onOk: () => cancelMut.mutateAsync(row),
     });
   };
+
+  // `flowCols` 必须排在 `askCancel` / `setDetail` **之后**：`useMemo` 的工厂函数首帧就执行，
+  // 提前引用下面才声明的 `const` 是 TDZ，整页白屏报
+  // "Cannot access 'A' before initialization"（压缩过的名字看不出是谁 —— 这一版就是这么炸的，
+  // 是界面探针抓到的，不是类型检查：`tsc` 只在这一版把它挪错位置时才报，放在前面它不报）
+  const flowCols = useMemo(
+    () => buildFlowColumns({ hidden: new Set(hidden), can, setDetail, askCancel }),
+    // askCancel / setDetail 每次渲染都是新的（前者闭着 message/modal，后者是 setState），
+    // 放进依赖会让这份列数组每帧重建、整张表重渲染。这里真正会让列发生变化的只有 hidden
+    [hidden, can],
+  );
 
   const rows = data?.items ?? [];
 
@@ -188,6 +211,7 @@ export function FlowTab() {
               onPick={(k) => void exportNow(k)}
               tooltip="把当前筛选条件下的全部记录导出（不受分页影响，最多 2 万条）"
             />
+            <ColumnPicker hidden={hidden} onChange={setHidden} />
             {data && (
               <Typography.Text type="secondary" style={{ fontSize: 13 }}>
                 共 <b className="wms-num">{data.total}</b> 条
@@ -222,161 +246,9 @@ export function FlowTab() {
             size="middle"
             loading={isLoading}
             dataSource={rows}
-            scroll={{ x: 1592 }}
+            scroll={{ x: flowScrollX(flowCols) }}
             pagination={tablePagination({ page, pageSize, total: data?.total ?? 0, unit: '条', setPage, setPageSize })}
-            columns={[
-              {
-                title: '操作时间',
-                dataIndex: 'confirmedAt',
-                width: 172,
-                // 表格横向滚动时锁住第一列：这一列是认单的锚，滚到右边配置列就找不到时间了
-                fixed: 'left',
-                /**
-                 * 这一页**只显示一个时间** = 这一笔真正做完的时刻（也是本表的排序键）。
-                 *
-                 * 2026-12-02 连着收了两步：先是"业务日期 + 小字操作时刻"两行合成一行，
-                 * 然后连业务日期的小字也去掉了（当时留着是因为补录/批量导入的那一整块操作时刻
-                 * 全相同、只有业务日期能区分）。他的判断是：一页上出现两个时间，
-                 * 别人第一反应是"哪个才是真的"，困惑的成本比那点区分力大 ——
-                 * 要看一张单的业务日期与全部明细，去「单据中心」点开那张单。
-                 *
-                 * **代价说清楚**：上面「业务日期」那一格筛的仍然是 `bizDate`（批量导入的历史单
-                 * 只有业务日期可筛，改成按操作时间筛就等于筛不动那批数据），
-                 * 而列表显示的是操作时间 —— 所以那一格带了说明文字，不然"筛出来对不上"看着像坏了。
-                 */
-                render: (_, r) => (
-                  <span className="wms-num" style={{ fontWeight: 600 }}>
-                    {fmtDateTime(r.confirmedAt ?? r.createdAt)}
-                  </span>
-                ),
-              },
-              {
-                title: '方向',
-                dataIndex: 'direction',
-                width: 74,
-                align: 'center',
-                render: (v: FlowRow['direction']) =>
-                  v === 'IN' ? <Tag color="green" variant="filled">入库</Tag> : <Tag color="orange" variant="filled">出库</Tag>,
-              },
-              // 状态放前面：已作废是重点核对项，不该藏在横向滚动之后
-              { title: '状态', dataIndex: 'status', width: 90, align: 'center', render: (v: string) => <OrderStatusTag status={v} /> },
-              {
-                title: '单号',
-                dataIndex: 'orderNo',
-                width: 170,
-                render: (v: string) => (
-                  <Typography.Text className="wms-num" copyable={{ text: v }}>
-                    {v}
-                  </Typography.Text>
-                ),
-              },
-              { title: '类型', dataIndex: 'typeLabel', width: 84 },
-              {
-                title: '型号',
-                width: 132,
-                ellipsis: { showTitle: false },
-                render: (_, r) =>
-                  r.product?.name ? (
-                    <Tooltip title={r.product.name}>
-                      <span>{r.product.name}</span>
-                    </Tooltip>
-                  ) : (
-                    <EmptyCell />
-                  ),
-              },
-              {
-                title: '配置',
-                width: 132,
-                ellipsis: { showTitle: false },
-                render: (_, r) => {
-                  const spec = specLine(r.product);
-                  return spec ? (
-                    <Tooltip title={spec}>
-                      <span>{spec}</span>
-                    </Tooltip>
-                  ) : (
-                    <EmptyCell />
-                  );
-                },
-              },
-              {
-                title: '序列号',
-                width: 118,
-                // 只填台数、还没落到具体机器的单（草稿 / 老库历史单）：这里不能说"—"，
-                // "—"在别处是"这行没数据"，而这张单确实有 50 台在路上
-                render: (_, r) => (r.sn ? <SnText value={r.sn} /> : <Typography.Text type="secondary">未分配</Typography.Text>),
-              },
-              {
-                // 拆行的代价是"这一单总共几台"没地方看了，用序次把它带在行内：3/50 = 该单第 3 台、共 50 台
-                title: '同单',
-                width: 62,
-                align: 'right',
-                render: (_, r) =>
-                  r.snCount > 1 ? (
-                    <Tooltip title={`这张单共 ${r.snCount} 台，这是第 ${r.snIndex} 台`}>
-                      <span className="wms-num">
-                        {r.snIndex}/{r.snCount}
-                      </span>
-                    </Tooltip>
-                  ) : (
-                    <EmptyCell />
-                  ),
-              },
-              {
-                title: '金额',
-                dataIndex: 'amountCents',
-                width: 92,
-                align: 'right',
-                // 一台一行 → 这一列是**单台**金额；整单合计在「详情」抽屉里
-                render: (v: number, r) =>
-                  r.sn === null ? (
-                    <Tooltip title="这张单没有可落位的机器，金额是整单合计">
-                      <span>
-                        <Money cents={v} />
-                      </span>
-                    </Tooltip>
-                  ) : (
-                    <Money cents={v} />
-                  ),
-              },
-              { title: '仓库', dataIndex: 'warehouse', width: 72, render: (v: string) => v || <EmptyCell /> },
-              { title: '操作人', dataIndex: 'operator', width: 88, ellipsis: { showTitle: false }, render: (v: string) => <Tooltip title={v}>{v}</Tooltip> },
-              { title: '入库人', dataIndex: 'handler', width: 88, ellipsis: { showTitle: false }, render: (v: string | null) => (v ? <Tooltip title={v}>{v}</Tooltip> : <EmptyCell />) },
-              {
-                title: '备注',
-                dataIndex: 'remark',
-                width: 74,
-                ellipsis: { showTitle: false },
-                render: (v: string) => (v ? <Tooltip title={v}>{v}</Tooltip> : <EmptyCell />),
-              },
-              {
-                title: '操作',
-                width: 144,
-                fixed: 'right',
-                render: (_, r) => (
-                  <Flex gap={4} wrap={false}>
-                    {can(r.direction === 'IN' ? 'inbound:read' : 'outbound:read') && (
-                      // Button type="link" 而不是 Typography.Link：没有 href 的 <a> 拿不到
-                      // 键盘焦点，"详情 / 作废" 就只能用鼠标点（同 Loans:381、Outbound:290 的写法）
-                      <Button type="link" size="small" onClick={() => setDetail(r)}>
-                        详情
-                      </Button>
-                    )}
-                    {r.status !== 'CANCELLED' &&
-                      // 撤销已确认单要 order:cancel，作废草稿只要对应的 :write
-                      // （服务端也是这么分的，两边不一致就会留一个"点了只报错"的按钮）
-                      can(r.direction === 'IN' ? 'inbound:write' : 'outbound:write') &&
-                      (r.status === 'DRAFT' ? true : can('order:cancel')) && (
-                        <Tooltip title={r.status === 'CONFIRMED' ? '作废整张单并反向冲销库存（红冲）' : '作废这张草稿单'}>
-                          <Button type="link" size="small" danger onClick={() => askCancel(r)}>
-                            <StopOutlined /> 作废
-                          </Button>
-                        </Tooltip>
-                      )}
-                  </Flex>
-                ),
-              },
-            ]}
+            columns={flowCols}
           />
         )}
       </Card>

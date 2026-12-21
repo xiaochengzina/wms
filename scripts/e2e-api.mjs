@@ -1931,6 +1931,38 @@ async function main() {
   check('CSV 带 UTF-8 BOM', csvText.charCodeAt(0) === 0xfeff, String(csvText.charCodeAt(0)));
   check('CSV 表头完整（业务日期+操作时间两列）', csvText.includes('业务日期,操作时间,方向,单号,类型,状态'), csvText.slice(1, 40));
   check('CSV 条数与筛选一致', Number(csv.rows) === countCancelled, `导出 ${csv.rows}，列表 ${countCancelled}`);
+
+  // ------------------------------------------------ 隐藏列：界面藏掉的，导出里也不许出现
+  // 2026-12-21 他加的功能。"有哪些列、叫什么、界面对应导出哪几列"只住在
+  // `src/shared/history-columns.ts`；这里打的是真接口，证明"参数 → 表头 → 数据"三段没错位。
+  const csvHead = (text) => text.replace(/^\uFEFF/, '').split('\r\n')[0].split(',');
+  const ALL_HEAD = '业务日期,操作时间,方向,单号,类型,状态,型号,配置,序列号,同单序次,该单台数,金额(元),仓库,操作人,往来单位,入库人,备注';
+  const h1 = await fetchFile('/history/export?status=VALID&hidden=status,orderNo');
+  const head1 = csvHead(h1.buf.toString('utf8'));
+  check('hidden=status,orderNo 之后这两列从表头消失',
+    h1.status === 200 && !head1.includes('状态') && !head1.includes('单号'), head1.join('|').slice(0, 120));
+  check('隐藏两列后表头正好少两个（17 → 15）', head1.length === 15, `${head1.length} 列`);
+  const h2 = await fetchFile('/history/export?status=VALID&hidden=sameOrder');
+  const head2 = csvHead(h2.buf.toString('utf8'));
+  check('界面那一列「同单」对应导出的两列，藏掉就两列一起走',
+    !head2.includes('同单序次') && !head2.includes('该单台数') && head2.length === 15, head2.join('|').slice(0, 120));
+  const h3 = await fetchFile('/history/export?status=VALID&hidden=nosuch');
+  check('未知的列名报 400 并指着名字说清（不静默忽略）',
+    h3.status === 400 && h3.buf.toString('utf8').includes('未知的列'), `${h3.status} ${h3.buf.toString('utf8').slice(0, 70)}`);
+  const h4 = await fetchFile('/history/export?status=VALID&hidden=time');
+  check('锁定列不许藏：报 400 并说明原因',
+    h4.status === 400 && h4.buf.toString('utf8').includes('不能隐藏'), `${h4.status} ${h4.buf.toString('utf8').slice(0, 70)}`);
+  const h5 = await fetchFile('/history/export?status=VALID');
+  check('不带 hidden 时导出与从前逐字一致（17 列表头、顺序未动）', csvHead(h5.buf.toString('utf8')).join(',') === ALL_HEAD,
+    csvHead(h5.buf.toString('utf8')).join('|').slice(0, 120));
+  const h6 = await fetchFile('/history/export.xlsx?status=VALID&hidden=remark,handler');
+  check('Excel 同样接受 hidden（两个导出共用 buildHistorySheet）',
+    h6.status === 200 && h6.buf.length > 1500 && h6.buf.length < xlsx.buf.length,
+    `${h6.status} ${h6.buf.length} 字节 vs 全列 ${xlsx.buf.length}`);
+
+  // ------------------------------------------------ 隐藏列：界面藏掉的，导出里也不许出现
+  // 2026-12-21 他加的功能。键名与列的对应只住在 `src/shared/history-columns.ts`，
+  // 这里打的是真接口，证明"参数 → 表头 → 数据"三段没有错位。
   // 导出的时间列必须**精确到秒**：一台一行之后，同一张单拆出来的几行靠的就是"同一秒"表明它们
   // 是同一次操作。只到分的话这一列和上一批单子分不清，拆行也就白拆了。
   check(

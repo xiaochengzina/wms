@@ -1,8 +1,9 @@
 import type { FastifyInstance } from 'fastify';
-import { listQuery, paged, pageParams, parse } from '../lib/http.ts';
+import { badRequest, listQuery, paged, pageParams, parse } from '../lib/http.ts';
 import { requirePermission } from '../lib/auth.ts';
 import { sheetToCsv, sheetToXlsx, sendSheet } from '../lib/sheet.ts';
 import { INBOUND_TYPES, OUTBOUND_TYPES, ORDER_STATUS, SERIAL_STATUS } from '../../shared/constants.ts';
+import { parseHiddenColumns } from '../../shared/history-columns.ts';
 import { EXPORT_LIMIT, fetchHistory, historySchema } from './history/query.ts';
 import { buildMoveSheet, buildHistorySheet } from './history/sheets.ts';
 import { queryMoveBatches } from './history/moves.ts';
@@ -23,6 +24,17 @@ import { queryMoveBatches } from './history/moves.ts';
  * `docs/接口清单.md` 的，路由挪进循环或子文件它就会看不见，于是文档可以随便漂。
  */
 
+/**
+ * 读 `?hidden=a,b,c`。校验放在这里而不是塞进 `historySchema`：zod 的报错是给开发者的
+ * （`Invalid enum value` 那一类），而这一条要指着列名说人话
+ * （「未知的列「foo」，可隐藏的列是：time=操作时间、…」），未知与锁定两种情况还各有说法。
+ */
+function hiddenOr400(q: Record<string, string | undefined>): string[] {
+  const parsed = parseHiddenColumns(q.hidden);
+  if (!parsed.ok) throw badRequest(parsed.message);
+  return parsed.keys;
+}
+
 export default async function historyRoutes(app: FastifyInstance) {
   app.get('/', { preHandler: requirePermission('stock:read') }, async (req) => {
     const q = listQuery(req);
@@ -42,9 +54,10 @@ export default async function historyRoutes(app: FastifyInstance) {
   app.get('/export.xlsx', { preHandler: requirePermission('stock:read') }, async (req, reply) => {
     const q = listQuery(req);
     const f = parse(historySchema, q);
+    const hidden = hiddenOr400(q);
     // 一条记录 = 一台机器，所以上限限的是**行数**（以前限的是单据数，一张 50 台的单只算 1 行）
     const { rows, total } = await fetchHistory(f, { take: EXPORT_LIMIT });
-    const sheet = buildHistorySheet(rows.slice(0, EXPORT_LIMIT));
+    const sheet = buildHistorySheet(rows.slice(0, EXPORT_LIMIT), hidden);
     const buffer = await sheetToXlsx(sheet);
     sendSheet(reply, sheet, 'xlsx', sheet.rows.length < total);
     return reply.send(buffer);
@@ -54,9 +67,10 @@ export default async function historyRoutes(app: FastifyInstance) {
   app.get('/export', { preHandler: requirePermission('stock:read') }, async (req, reply) => {
     const q = listQuery(req);
     const f = parse(historySchema, q);
+    const hidden = hiddenOr400(q);
     const { rows, total } = await fetchHistory(f, { take: EXPORT_LIMIT });
 
-    const sheet = buildHistorySheet(rows.slice(0, EXPORT_LIMIT));
+    const sheet = buildHistorySheet(rows.slice(0, EXPORT_LIMIT), hidden);
     sendSheet(reply, sheet, 'csv', sheet.rows.length < total);
     return reply.send(sheetToCsv(sheet));
   });
