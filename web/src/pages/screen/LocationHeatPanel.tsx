@@ -12,6 +12,7 @@
 import { AppstoreOutlined } from '@ant-design/icons';
 import { Card, Empty, Flex, Skeleton, Tag, Tooltip, Typography } from 'antd';
 import { BRAND } from '../../theme';
+import { useIsMobile } from '../../hooks/useIsMobile';
 import type { ScreenData } from '../../types';
 import { HEAT_LEGEND, heatColor } from '../../utils';
 
@@ -31,6 +32,9 @@ interface Props {
 }
 
 export default function LocationHeatPanel({ groups, heatAll, totals, onSelect, panelHeight }: Props) {
+  // 窄屏上卡片头只有 ~180px 给右侧那一串：完整那句「未归位 201 台 · 请入库时指定库位」
+  // 会把标签自己撑成两行。手机端留数字，那句指路的话在入库页与库位页都还有
+  const isMobile = useIsMobile();
   return (
     <Card
       className="wms-card"
@@ -48,24 +52,29 @@ export default function LocationHeatPanel({ groups, heatAll, totals, onSelect, p
         <Flex align="center" gap={12} wrap style={{ rowGap: 6, justifyContent: 'flex-end' }}>
           {(totals?.unassigned ?? 0) > 0 && (
             <Tag color="error" style={{ marginInlineEnd: 0 }}>
-              未归位 {totals?.unassigned} 台 · 请入库时指定库位
+              未归位 {totals?.unassigned} 台{isMobile ? '' : ' · 请入库时指定库位'}
             </Tag>
           )}
-          {/* 色阶图例 + 实际区间：光说"越深越多"看不出这批库位到底差在哪 */}
-          <Flex align="center" gap={5}>
-            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              少
-            </Typography.Text>
-            {HEAT_LEGEND.map((c) => (
-              <span
-                key={c.bg}
-                style={{ width: 18, height: 12, borderRadius: 3, background: c.bg, border: `1px solid ${c.border}` }}
-              />
-            ))}
-            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              多
-            </Typography.Text>
-            <Typography.Text type="secondary" className="wms-num" style={{ fontSize: 12, marginLeft: 4 }}>
+          {/* 色阶图例 + 实际区间：光说"越深越多"看不出这批库位到底差在哪。
+              两组各自 `nowrap`：窄屏上卡片头只剩 ~165px 给这里，不断开的话
+              "69~367 台/库位" 会被拆成"69~367 / 台/库位"两截（2026-12-21 手机端就是这个样子）。
+              换行只发生在"色阶"与"区间"之间。 */}
+          <Flex align="center" gap={5} wrap={false}>
+            <Flex align="center" gap={5} wrap={false}>
+              <Typography.Text type="secondary" style={{ fontSize: 12, whiteSpace: 'nowrap' }}>
+                少
+              </Typography.Text>
+              {HEAT_LEGEND.map((c) => (
+                <span
+                  key={c.bg}
+                  style={{ width: 18, height: 12, borderRadius: 3, background: c.bg, border: `1px solid ${c.border}`, flex: '0 0 auto' }}
+                />
+              ))}
+              <Typography.Text type="secondary" style={{ fontSize: 12, whiteSpace: 'nowrap' }}>
+                多
+              </Typography.Text>
+            </Flex>
+            <Typography.Text type="secondary" className="wms-num" style={{ fontSize: 12, marginLeft: 4, whiteSpace: 'nowrap' }}>
               {heatAll.min}~{heatAll.max} 台/库位
             </Typography.Text>
           </Flex>

@@ -124,6 +124,22 @@ body {
   margin-top: 16px;
 }
 
+/* 卡片头：标题不许被右侧 extra 挤没。
+   antd 的默认是 `title{flex:1}` + `extra{flex:0 0 auto}` —— extra 的内容不收缩，
+   于是窄屏上（手机端大屏「库位分布」实测标题宽度 **0px**）整张卡看不出是什么，
+   只剩右上角那枚标签浮着。
+   但标题**必须继续占满剩余空间**：写成 `flex:0 1 auto` 的话，「查看全部 →」「全部记录 →」
+   这类 extra 会贴到标题屁股后面而不是卡片最右（2026-12-21 第一版就是这么回归的，他截图指出）。
+   所以只给它加一个内容下限（挤得动但挤没），收缩让给 extra 去做。 */
+.wms-card .ant-card-head-title {
+  flex: 1 1 auto;
+  min-width: max-content;
+}
+.wms-card .ant-card-extra {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
 /* ---------- 页面入场 ---------- */
 .wms-page {
   animation: wms-fade-up 0.28s ease both;
