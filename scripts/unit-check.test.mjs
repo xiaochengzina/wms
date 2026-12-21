@@ -246,6 +246,7 @@ import {
   unquoteLauncher,
   underDir,
 } from '../src/shared/autostart.ts';
+import { dateRange, endOfDay, startOfDay, toDate } from '../src/server/lib/http.ts';
 import { buildHistorySheet } from '../src/server/routes/history/sheets.ts';
 import { exportColumnsOf, HISTORY_COLUMN_KEYS, HISTORY_EXPORT_COLUMNS, parseHiddenColumns } from '../src/shared/history-columns.ts';
 import { decodeRegValue, psArgv } from '../src/server/services/autostart.ts';
@@ -695,4 +696,42 @@ test('隐藏列参数：未知列名与被锁定的列都要明确拒绝', () =>
   const locked = parseHiddenColumns('time');
   assert.equal(locked.ok, false);
   assert.match(locked.message, /不能隐藏/);
+});
+
+test('日期入参只给日时按本地日历天，两端口径必须一致', () => {
+  // P0-4 的根：裸 `new Date('2026-12-21')` 是 UTC 零点（UTC+8 = 本地 08:00），
+  // 而 `bookingTimeOf` 判"是不是今天"用本地分量 —— 两边不一致，
+  // 于是"今天"的筛选静默漏掉 00:00–08:00。这条不依赖时区偏移大小都成立。
+  const d = toDate('2026-12-21', '日期');
+  assert.equal(d.getFullYear(), 2026, d.toISOString());
+  assert.equal(d.getMonth(), 11);
+  assert.equal(d.getDate(), 21);
+  assert.equal(d.getHours(), 0, '只给日期时必须落在本地零点，不是 UTC 零点');
+  assert.equal(d.getMinutes(), 0);
+
+  // 斜杠与横杠必须同一个天（引擎默认行为不同：'2026-12-21' 是 UTC，'2026/12/21' 是本地）
+  assert.equal(toDate('2026/12/21', '日期').getTime(), toDate('2026-12-21', '日期').getTime(),
+    '同一格里的两种写法归到不同天');
+
+  // 明确给了时刻的不要动它
+  assert.equal(toDate('2026-12-21T13:45:00', '日期').getHours(), 13);
+
+  const a = startOfDay('2026-12-21');
+  const b = endOfDay('2026-12-21');
+  assert.equal(b.getTime() - a.getTime(), 86_400_000 - 1, '一天必须是 24 小时减 1 毫秒');
+  assert.equal(b.getHours(), 23);
+  assert.equal(b.getDate(), 21, '截止日不能滚到第二天');
+
+  const r = dateRange('2026-12-21', '2026-12-21');
+  assert.equal(r.gte.getTime(), a.getTime());
+  assert.equal(r.lte.getTime(), b.getTime());
+  assert.equal(dateRange(null, null), undefined, '两端都没给就不该产生过滤条件');
+
+  let threw = '';
+  try {
+    toDate('abc', '起始日期');
+  } catch (err) {
+    threw = err.message;
+  }
+  assert.match(threw, /不是合法日期/, '坏日期必须 400 而不是滚到 Invalid Date');
 });

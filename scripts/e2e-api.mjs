@@ -573,7 +573,15 @@ async function main() {
   const quickSerial = await call(`/stock/serials?q=${quickSn}`);
   const qs = quickSerial.data?.items?.[0];
   check('序列号已建档且在库', qs?.status === 'IN_STOCK');
-  check('序列号记录的业务日期', qs?.inboundAt?.slice(0, 10) === '2026-11-20', qs?.inboundAt);
+  // 按**本地日历天**比，不看 ISO 串的前 10 个字符：bizDate 存的是本地零点，
+  // 在 UTC+8 下 `toISOString().slice(0,10)` 会显示成前一天。
+  // 旧断言写的正是那个切片 —— 它把"按 UTC 零点存"这个 bug 的形状当成了事实（P0-4 修完就红在这里）
+  {
+    const inboundDay = new Date(qs?.inboundAt ?? 0);
+    check('序列号记录的业务日期（本地日历天 2026-11-20）',
+      inboundDay.getFullYear() === 2026 && inboundDay.getMonth() === 10 && inboundDay.getDate() === 20,
+      qs?.inboundAt);
+  }
   // 备注必须落在机器本身上（原来只写到单据，库位查询里看不到）
   check(
     '备注写到序列号记录上',
@@ -1901,6 +1909,40 @@ async function main() {
       `今天 ${today} 那一格竟然命中了 —— 说明筛选走的是 createdAt`,
     );
   }
+  // P0-4：日期区间的**下界**必须和上界同一时区口径。
+  // 旧写法 `new Date('2026-12-21')` 得到 UTC 零点 = UTC+8 的本地 08:00，
+  // 于是每天 00:00–08:00 之间确认的单在"今天"这一格里**静默消失**，
+  // 而界面照样显示"共 N 条"、没有任何报错。这条把那个窗口钉住。
+  {
+    const { PrismaClient: PCd } = await import('@prisma/client');
+    const pdb = new PCd();
+    try {
+      const target = await pdb.inboundOrder.findFirst({ where: { status: 'CONFIRMED' }, select: { id: true, orderNo: true, bizDate: true } });
+      if (!target) throw new Error('临时库里没有已确认的入库单，这条日期断言构造不出来');
+      const now = new Date();
+      const early = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 20, 0, 0);
+      await pdb.inboundOrder.update({ where: { id: target.id }, data: { bizDate: early } });
+      const t0 = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+      const hit = await call(`/history?from=${t0}&to=${t0}&q=${encodeURIComponent(target.orderNo)}`);
+      const found = (hit.data?.items ?? []).some((i) => i.orderNo === target.orderNo);
+      check(`凌晨 00:20 的单必须出现在「今天」(${t0}) 的筛选里`, found,
+        `total=${hit.data?.total}（下界若按 UTC 零点，UTC+8 下这一格会漏掉 00:00–08:00）`);
+
+      const y = new Date(early.getTime() - 86400_000);
+      await pdb.inboundOrder.update({ where: { id: target.id }, data: { bizDate: y } });
+      const yd = `${y.getFullYear()}-${String(y.getMonth() + 1).padStart(2, '0')}-${String(y.getDate()).padStart(2, '0')}`;
+      const inToday = await call(`/history?from=${t0}&to=${t0}&q=${encodeURIComponent(target.orderNo)}`);
+      const inYesterday = await call(`/history?from=${yd}&to=${yd}&q=${encodeURIComponent(target.orderNo)}`);
+      check('改到昨天 23:30 之后，今天查不到、昨天查得到（两端都按本地日历天）',
+        !(inToday.data?.items ?? []).some((i) => i.orderNo === target.orderNo)
+        && (inYesterday.data?.items ?? []).some((i) => i.orderNo === target.orderNo),
+        `今天 ${inToday.data?.total} 条 / 昨天 ${inYesterday.data?.total} 条`);
+      await pdb.inboundOrder.update({ where: { id: target.id }, data: { bizDate: target.bizDate } });
+    } finally {
+      await pdb.$disconnect();
+    }
+  }
+
   const wrongRange = await call('/history?from=2027-01-01&to=2027-01-02');
   check('未来日期区间应为空（证明不是全放行）', wrongRange.data?.total === 0, String(wrongRange.data?.total));
 
@@ -2077,9 +2119,10 @@ async function main() {
   check(
     '补录单的记账时间落在业务日期那天，不是今天',
     !!pastBooked &&
-      pastBooked.getUTCFullYear() === 2026 &&
-      pastBooked.getUTCMonth() === 10 &&
-      pastBooked.getUTCDate() === 20,
+      // 同上：业务日期是本地日历天概念，用 getUTC* 会在 UTC+8 下少一天
+      pastBooked.getFullYear() === 2026 &&
+      pastBooked.getMonth() === 10 &&
+      pastBooked.getDate() === 20,
     JSON.stringify({ bookedAt: pastOrder?.bookedAt, bizDate: pastOrder?.bizDate }),
   );
   // 单据的 bookedAt 必须就是该单流水的 occurredAt，否则"撤销时复用 bookedAt"这个前提是假的

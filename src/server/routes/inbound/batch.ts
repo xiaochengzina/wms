@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { prisma, writeTx } from '../../db.ts';
-import { AppError, badRequest } from '../../lib/http.ts';
+import { AppError, badRequest, toDate } from '../../lib/http.ts';
 import { confirmInboundOrder, TX_OPTIONS } from '../../services/stock.ts';
 import { findOrCreateProduct, nextOrderNo, specKeyOf } from '../../lib/sku.ts';
 import { listDraftHolds } from '../../services/orderSerials.ts';
@@ -161,7 +161,7 @@ export async function createBatchInbound(body: BatchBody, user: { id: string; us
 
   let bizDate = new Date();
   if (body.bizDate) {
-    bizDate = new Date(body.bizDate);
+    bizDate = toDate(body.bizDate, '业务日期');
     if (Number.isNaN(bizDate.getTime())) throw badRequest(`业务日期「${body.bizDate}」无法识别`);
   }
   const { order, lineCount, createdProducts, serials } = await writeTx(async (tx) => {

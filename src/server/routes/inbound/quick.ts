@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { prisma, writeTx } from '../../db.ts';
-import { badRequest, conflict } from '../../lib/http.ts';
+import { badRequest, conflict, toDate } from '../../lib/http.ts';
 import { confirmInboundOrder, TX_OPTIONS } from '../../services/stock.ts';
 import { findOrCreateProduct, nextOrderNo } from '../../lib/sku.ts';
 import { parsePastedRow } from '../../../shared/pastedRow.ts';
@@ -67,11 +67,10 @@ export async function createQuickInbound(
   if (!model) throw badRequest('没有识别出型号，请检查粘贴的内容是否完整');
   if (!sn) throw badRequest('没有识别出序列号，请检查粘贴的内容是否完整');
 
+  // 走 `toDate` 而不是裸 `new Date(dateStr)`：横杠写法会得到 UTC 零点、斜杠写法得到本地零点，
+  // 同一格里两种写法能把同一笔归到不同天（P0-4 的写入侧）
   let bizDate = new Date();
-  if (dateStr) {
-    bizDate = new Date(dateStr);
-    if (Number.isNaN(bizDate.getTime())) throw badRequest(`入库日期「${dateStr}」无法识别`);
-  }
+  if (dateStr) bizDate = toDate(dateStr, '入库日期');
 
   if (!body.locationId && !body.allowNoLocation) {
     throw badRequest('请选择库位；确实要"未归位入库"请打开「允许不指定库位」开关');

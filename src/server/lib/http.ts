@@ -153,16 +153,41 @@ export function pageParams(query: Record<string, unknown>) {
 }
 
 /**
+ * 只写了日期、没写时刻的形状：`2026-12-21`、`2026/12/21`（Excel 粘过来常见斜杠）。
+ * 带 `T` 或空格的（ISO 与 `YYYY-MM-DD HH:mm:ss`）不算，那是明确给了时刻。
+ */
+const DATE_ONLY = /^\d{4}[-/]\d{1,2}[-/]\d{1,2}$/;
+
+/**
  * 把日期入参翻译成 Date，无效值直接 400。
  *
  * 原来各处都是裸的 `new Date(q.from)`：填个 'abc' 得到 Invalid Date，一路传到 Prisma
  * 才炸，抛的是 PrismaClientValidationError（没有 statusCode），于是命中兜底分支变成 500，
  * 而 isProd 为假时还会把含完整请求体的 Prisma 原文回给客户端 —— 一个错别字换来一条泄露。
+ *
+ * **只给日期时按服务端本地日历天解释**（2026-12-21 修 P0-4）：裸 `new Date('2026-12-21')`
+ * 走的是 UTC 零点，在 UTC+8 等于本地 08:00 —— 于是"今天"的筛选静默漏掉 00:00–08:00 那一截，
+ * 而 `bookingTimeOf` 判定"是不是今天"用的是本地日历天，两边口径不一致且不报错。
+ * 斜杠写法 `new Date('2026/12/21')` 又是本地零点，所以**同一个界面里的两种写法会归到不同天**。
+ * 这条统一在这里做，写入侧（`/inbound`、`/inbound/quick`、`/inbound/batch`）也走同一个函数。
  */
 export function toDate(value: unknown, label: string): Date {
-  const d = new Date(value as string | number);
+  const raw = typeof value === 'string' ? value.trim() : '';
+  let d: Date;
+  if (DATE_ONLY.test(raw)) {
+    const parts = raw.split(/[-/]/).map(Number);
+    d = new Date(parts[0] as number, (parts[1] as number) - 1, parts[2] as number);
+  } else {
+    d = new Date((typeof value === 'string' ? raw : (value as string | number)) as string | number);
+  }
   if (Number.isNaN(d.getTime())) throw badRequest(`${label}不是合法日期：${String(value)}`);
   return d;
+}
+
+/** 当天的第一刻（服务端本地时区）。与 `endOfDay` 成对，缺一半就会漏掉一天的头或尾 */
+export function startOfDay(value: unknown, label = '起始日期'): Date {
+  const d = toDate(value, label);
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, 0, 0, 0);
 }
 
 /**
@@ -171,9 +196,13 @@ export function toDate(value: unknown, label: string): Date {
  * 这个形状以前在 6 处各拼一遍「日期字符串 + 23:59:59」：日期字段名不同（bizDate / occurredAt / at），
  * 但"含最后一天"是同一个规则。抄六份的后果和抄限额一样——改一处（比如改成当天 23:59:59.999）
  * 其余五处不会跟着变，也不报错，只会让不同页面的"截止日期"含义悄悄分叉。
+ *
+ * 不再拼字符串交给引擎猜（`'2026-12-21 23:59:59'` 的解析归属是引擎行为），
+ * 改成取本地日历分量自己拼 —— 与 `startOfDay` 同一个口径，看得见。
  */
 export function endOfDay(value: unknown, label = '截止日期'): Date {
-  return toDate(`${String(value)} 23:59:59`, label);
+  const d = toDate(value, label);
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate(), 23, 59, 59, 999);
 }
 
 /**
@@ -187,7 +216,7 @@ export function endOfDay(value: unknown, label = '截止日期'): Date {
  */
 export function dateRange(from?: string | null, to?: string | null): Prisma.DateTimeFilter | undefined {
   const r: Prisma.DateTimeFilter = {};
-  if (from) r.gte = toDate(from, '起始日期');
+  if (from) r.gte = startOfDay(from);
   if (to) r.lte = endOfDay(to);
   return r.gte || r.lte ? r : undefined;
 }
