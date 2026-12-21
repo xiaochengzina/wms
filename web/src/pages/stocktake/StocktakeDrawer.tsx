@@ -289,7 +289,11 @@ export default function StocktakeDrawer({ s }: { s: StocktakeState }) {
             rowKey="id"
             size="small"
             dataSource={s.filteredItems}
-            scroll={{ x: 700 }}
+            // 860 = 五列宽度之和。**每一列都必须给宽度**：`scroll.x` 等于"有宽度的那几列之和"时，
+            // 没给宽度的那一列在窄屏上会被算成 0 宽（antd 是 tableLayout: fixed），
+            // 于是型号名竖着一字一行排下来，一行 215px 高（2026-12-21 他在手机上拍到的就是这个）。
+            // 桌面抽屉 832px 时它拿到余量 132px，所以这个坑只在手机端露出来。
+            scroll={{ x: 860 }}
             pagination={localPagination({ pageSize: 50, unit: '行' })}
             locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有符合条件的记录" /> }}
             columns={[
@@ -297,6 +301,8 @@ export default function StocktakeDrawer({ s }: { s: StocktakeState }) {
               {
                 title: '型号',
                 dataIndex: 'productName',
+                width: 160,
+                ellipsis: true,
                 render: (v?: string | null) =>
                   v ?? <Typography.Text type="secondary">系统中无此机器</Typography.Text>,
               },
