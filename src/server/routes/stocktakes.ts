@@ -221,7 +221,7 @@ export default async function stocktakeRoutes(app: FastifyInstance) {
     //
     // **配置去重后单独给一份 `products`，不再逐行挂 `product` 对象**（审查 P2-20）：
     // 万台库里那张 6,030 行的整仓盘点单涉及 207 个不同商品，逐行挂等于把同一份配置复制 6030 遍，
-    // 详情响应实测 1,871,369 字节 → 去重后 930,010 字节（每台 310 → 154 字节）。
+    // 详情响应现量 1,871,369 字节 → 去重后 935,461 字节（每台 310 → 155 字节）。
     // 手机上这就是"点开抽屉转好几秒"的直接原因。行内只留 `productId`，前端拿这张表按 id 查。
     const pids = [...new Set(st.items.map((i) => i.productId).filter(Boolean))] as string[];
     const products = pids.length
