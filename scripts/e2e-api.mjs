@@ -1698,6 +1698,18 @@ async function main() {
   check('health 报出写队列积压（pending / oldestWaitMs 两个字段都在）',
     Number.isInteger(health.data?.queue?.pending) && Number.isInteger(health.data?.queue?.oldestWaitMs),
     JSON.stringify(health.data?.queue ?? null));
+
+  // P2-13：安全响应头。值本身不重要，重要的是**每个响应都带上**（静态资源也一样）
+  const headRes = await fetch(`${BASE}/`, { redirect: 'manual' });
+  const hdr = (k) => String(headRes.headers.get(k) ?? '');
+  check('响应带 nosniff', hdr('x-content-type-options') === 'nosniff', hdr('x-content-type-options'));
+  check('响应带 X-Frame-Options=SAMEORIGIN', hdr('x-frame-options') === 'SAMEORIGIN', hdr('x-frame-options'));
+  check('响应带 Referrer-Policy=same-origin（内网地址不随外链外泄）',
+    hdr('referrer-policy') === 'same-origin', hdr('referrer-policy'));
+  check('CSP 允许内联样式但脚本只允许同源（index.html 有一段内联 style）',
+    hdr('content-security-policy').includes("script-src 'self'")
+    && hdr('content-security-policy').includes("style-src 'self' 'unsafe-inline'"),
+    hdr('content-security-policy').slice(0, 90));
   const lanUrl = String(health.data?.lanUrl ?? '');
   const lanHttps = health.data?.lanHttpsUrl;
   check('health 返回 lanUrl 且确实是 http', lanUrl.startsWith('http://') && !lanUrl.startsWith('https://'), lanUrl);

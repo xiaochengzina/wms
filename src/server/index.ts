@@ -106,6 +106,28 @@ export function buildApp(opts: { https?: { key: string; cert: string } } = {}) {
   app.register(cookie);
   applyRequestHandlers(app);
 
+  // 安全响应头（审查 P2-13）。本项目是纯局域网服务，这些不是攻防工事，
+  // 而是三条几乎零成本的默认值：
+  // - nosniff：不让浏览器把 .db 下载之类的响应猜成 HTML 去渲染；
+  // - frame-ancestors / X-Frame-Options：别的站点不能把系统嵌进去做点击劫持
+  //   （Cookie 是 SameSite=lax，本来也带不进跨站 iframe，这里是把话说在明处）；
+  // - Referrer-Policy：内网地址（192.168.x.x）不随外链泄露出去。
+  // CSP 刻意放宽到能用为止：`web/index.html` 里有一段内联 <style>，
+  // antd 也大量用内联 style 属性，所以 style-src 必须留 'unsafe-inline'；
+  // 脚本只允许同源（打包后是一个 module 文件），这条是真约束。
+  app.addHook('onSend', async (_req, reply, payload) => {
+    if (!reply.hasHeader('X-Content-Type-Options')) reply.header('X-Content-Type-Options', 'nosniff');
+    if (!reply.hasHeader('X-Frame-Options')) reply.header('X-Frame-Options', 'SAMEORIGIN');
+    if (!reply.hasHeader('Referrer-Policy')) reply.header('Referrer-Policy', 'same-origin');
+    if (!reply.hasHeader('Content-Security-Policy')) {
+      reply.header(
+        'Content-Security-Policy',
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'",
+      );
+    }
+    return payload;
+  });
+
   // ---------------------------------------------------------------- 业务路由
   app.register(authRoutes, { prefix: '/api/auth' });
   app.register(productRoutes, { prefix: '/api/products' });
