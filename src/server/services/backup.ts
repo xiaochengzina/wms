@@ -178,15 +178,35 @@ export async function createBackup(reason: 'manual' | 'auto' | 'version' | 'befo
   fs.mkdirSync(BACKUP_DIR, { recursive: true });
 
   const now = new Date();
-  const name = `wms-${stamp(now)}.db`;
-  const target = path.join(BACKUP_DIR, name);
+  const name0 = `wms-${stamp(now)}.db`;
+  let target = path.join(BACKUP_DIR, name0);
+  let name = name0;
   // 同一秒内重复点「立即备份」是可预期的用户行为，不是系统故障。
   // 原来这里抛裸 Error（没有 statusCode）→ 被全局兜底翻译成 **500「服务器内部错误」**，
   // 而 `restore.ts` 还要靠正则匹配这句中文来决定要不要等一秒重试——
   // 一个错误同时背着"给用户看"和"给代码判断"两个职责，改文案就会悄悄弄坏恢复流程。
   // 现在给它专门的 409 语义，恢复侧改用显式的 `code` 判断。
   if (fs.existsSync(target)) {
-    throw new AppError('同一秒内已经备份过一次，请等一秒再试', 409, 'BACKUP_TOO_FAST');
+    // 手工连点撞同一秒：给 409 是对的（用户就该知道"刚才那下已经备过了"）。
+    // 但**自动/版本备份**没有人在等回答，撞名只可能是时钟或同一秒内的两次触发 ——
+    // 这时候抛错等于"这一份备份没了"，所以让它自己往后让一秒（审查 P2-22）。
+    if (reason === 'manual') {
+      throw new AppError('同一秒内已经备份过一次，请等一秒再试', 409, 'BACKUP_TOO_FAST');
+    }
+    let moved = 0;
+    let alt = target;
+    while (fs.existsSync(alt) && moved < 120) {
+      moved += 1;
+      alt = path.join(BACKUP_DIR, `wms-${stamp(new Date(now.getTime() + moved * 1000))}.db`);
+    }
+    if (fs.existsSync(alt)) {
+      throw new AppError('备份文件名连续 120 秒都已被占用，放弃本次自动备份', 500, 'BACKUP_NAME_CLASH');
+    }
+    // 返回体里的 name 必须是**真正写出来那一份**的名字。
+    // 第一版只改了 target、没改 name，于是返回 `wms-…005923.db` 而文件其实落在下一秒那个名字上
+    // —— 界面点「立即备份」会报一个不存在的文件名（自己写坏的，复验时才抓到）
+    target = alt;
+    name = path.basename(alt);
   }
 
   // VACUUM INTO 生成的是事务一致的快照，服务运行中调用也安全。
@@ -289,8 +309,16 @@ export function startBackupScheduler(): void {
       if (!s.enabled) return;
 
       const last = s.lastRunAt ? new Date(s.lastRunAt).getTime() : 0;
-      const due = Date.now() - last >= s.intervalHours * 3_600_000;
-      if (!due) return;
+      const delta = Date.now() - last;
+      // 时钟被往回拨（NTP 纠正、手动改日期、虚拟机恢复）时 `delta` 会是负数，
+      // 按原来的写法"没到期"—— 于是自动备份**从此再也不跑**，而且一句提示都没有。
+      // 回拨超过一个备份周期就当作已到期，并留下警告让人知道发生了什么（审查 P2-22）。
+      if (delta < -s.intervalHours * 3_600_000) {
+        console.warn(`[backup] ⚠️ 系统时钟比上次备份时间还早 ${Math.round(-delta / 3_600_000)} 小时`
+          + '（时钟被回拨过？），本次按到期处理，避免自动备份从此静默停摆');
+      } else if (delta < s.intervalHours * 3_600_000) {
+        return;
+      }
 
       const r = await createBackup('auto');
       console.log(`[backup] 自动备份完成：${r.name}（${Math.round(r.size / 1024)} KB）`);

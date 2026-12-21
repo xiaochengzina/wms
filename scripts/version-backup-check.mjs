@@ -99,6 +99,24 @@ try {
     `备份没成功就不换新记录（现在仍是 ${await lastVersion()}）—— 换了等于"以后不再提醒"，而这件事恰恰要一直提醒`);
   ok(child.tail().includes('自动备份没成功'), '警告里说清是"备份没成功"，不是含糊的一句"版本变了"');
   ok(backupFiles().length === 1, '失败的备份没有留下半截文件');
+  // P2-22：时钟跳变 / 同一秒撞名
+  {
+    const { createBackup } = await import('../src/server/services/backup.ts');
+    const a = await createBackup('auto');
+    const b = await createBackup('auto');
+    ok(a.name !== b.name, `同一秒内两次自动备份必须落在不同文件名上（现在都是 ${a.name}）`);
+    const listed = backupFiles();
+    ok(listed.includes(a.name) && listed.includes(b.name),
+      `返回的文件名必须真在目录里（只改路径不改名字 = 界面报一个不存在的备份）：${listed.join(',')}`);
+    let code = '';
+    try {
+      await createBackup('manual');
+      await createBackup('manual');
+    } catch (err) {
+      code = String(err?.code ?? '');
+    }
+    ok(code === 'BACKUP_TOO_FAST', `手工连点仍然要被 409 挡住（实际拿到 ${code || '没有报错'}）`);
+  }
 } finally {
   if (child) {
     try {
