@@ -132,6 +132,7 @@ export function useLoansState() {
    * 现在取数与列都收在 routes/loans.ts 的 buildLoanRows，和列表同一套口径。
    */
   const exportNow = async (kind: 'xlsx' | 'csv') => {
+    if (exporting) return; // 连点会同时发多份整表查询
     setExporting(true);
     try {
       const search = new URLSearchParams();

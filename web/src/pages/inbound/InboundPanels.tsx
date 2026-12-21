@@ -319,7 +319,11 @@ export function DraftsCard({
             render: (_, o) =>
               canWrite ? (
                 <Flex gap={8}>
+                  {/* 以前只是把透明度降到 0.5 —— 连点照样发两次请求。
+                      后端有"草稿必须还是 DRAFT"的条件更新兜着（第二次拿 409），
+                      但给用户一个必然报错的按钮不是防线，是噪声 */}
                   <Typography.Link
+                    disabled={confirmPending && confirmingId === o.id}
                     onClick={() => onConfirm(o.id)}
                     style={{ opacity: confirmPending && confirmingId === o.id ? 0.5 : 1 }}
                   >

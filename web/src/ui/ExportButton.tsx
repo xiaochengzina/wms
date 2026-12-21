@@ -40,7 +40,7 @@ export default function ExportButton({ loadingKind, onPick, tooltip }: Props) {
           导出 Excel
         </Button>
         <Dropdown menu={{ items: EXPORT_MENU_ITEMS, onClick: ({ key }) => onPick(key as ExportKind) }}>
-          <Button aria-label="选择导出格式" loading={loadingKind === 'csv'} icon={<DownOutlined />} style={{ paddingInline: 8 }} />
+          <Button aria-label="选择导出格式" disabled={busy} loading={loadingKind === 'csv'} icon={<DownOutlined />} style={{ paddingInline: 8 }} />
         </Dropdown>
       </Space.Compact>
     </Tooltip>

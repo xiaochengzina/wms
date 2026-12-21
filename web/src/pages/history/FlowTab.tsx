@@ -97,6 +97,9 @@ export function FlowTab() {
   };
 
   const exportNow = async (kind: 'xlsx' | 'csv') => {
+    // 导出是整表取数，几十秒也有可能；连点会同时发多份大查询
+    // （对照 `ModelStats.tsx` 那处早就有的这道闸）
+    if (exporting) return;
     setExporting(true);
     try {
       await downloadSheet(
