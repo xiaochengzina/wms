@@ -32,7 +32,13 @@ export const quickSchema = z.object({
   handler: z.string().optional().nullable(),
   remark: z.string().optional().nullable(),
   warehouseId: z.string().min(1, '请选择仓库'),
-  locationId: z.string().min(1, '请选择库位'),
+  locationId: z.string().optional().nullable(),
+  /**
+   * 确实要"未归位入库"时**必须显式带这个**。界面上对应「允许不指定库位」开关（默认关）。
+   * 不把 `locationId` 直接改成可选就完事：那样前端哪天出个 bug 没传库位，
+   * 就会静默建出一堆未归位机器 —— 而"没落位"在列表里看着和"还没摆"一样，没人会发现。
+   */
+  allowNoLocation: z.boolean().optional().nullable(),
 });
 
 /**
@@ -67,9 +73,16 @@ export async function createQuickInbound(
     if (Number.isNaN(bizDate.getTime())) throw badRequest(`入库日期「${dateStr}」无法识别`);
   }
 
-  const location = await prisma.location.findUnique({ where: { id: body.locationId } });
-  if (!location) throw badRequest('库位不存在');
-  if (location.warehouseId !== body.warehouseId) throw badRequest('库位不属于所选仓库');
+  if (!body.locationId && !body.allowNoLocation) {
+    throw badRequest('请选择库位；确实要"未归位入库"请打开「允许不指定库位」开关');
+  }
+  let location = null;
+  if (body.locationId) {
+    const found = await prisma.location.findUnique({ where: { id: body.locationId } });
+    if (!found) throw badRequest('库位不存在');
+    if (found.warehouseId !== body.warehouseId) throw badRequest('库位不属于所选仓库');
+    location = found;
+  }
 
   // 先查序列号，避免建了单才发现重复；VOIDED 档案（采购单被撤销）允许重新采购建档
   const existed = await prisma.serialItem.findUnique({ where: { sn } });
@@ -95,7 +108,7 @@ export async function createQuickInbound(
         type: 'PURCHASE',
         status: 'DRAFT',
         warehouseId: body.warehouseId,
-        locationId: body.locationId,
+        locationId: body.locationId || null,
         bizDate,
         remark: remarkText || null,
         // 入库人进自己的列；extra 只留诊断信息（来源 + 粘贴的原始整行）

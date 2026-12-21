@@ -2510,6 +2510,88 @@ async function main() {
     check('撤销不删档案：那台机器转成 VOIDED 而不是消失', bVoid.data?.items?.[0]?.status === 'VOIDED', String(bVoid.data?.items?.[0]?.status));
   }
 
+  // ---------------------------------------------------------------- 大屏的出入库台数不能把作废单算进去
+  // 2026-12-21 他实机报的：折线图上的入库数/出库数不是实际值，作废数据被算了进去。
+  // 机制：撤销写的是**同 bizNo 的反向腿**（direction OUT、qty -1），而趋势 SQL 里
+  // 出库 = SUM(-qty)，于是那条冲销腿被算成"+1 台出库"；一张作废单还会同时进入
+  // inOrders 与 outOrders。净额没受影响（所以余额与对账一直是对的），坏的是"台数"。
+  {
+    const gScreen = async () => {
+      const d = (await call('/stock/screen')).data;
+      const t = (d?.trend ?? []).at(-1) ?? {};
+      return { inQty: t.inQty ?? -1, outQty: t.outQty ?? -1, inOrders: t.inOrders ?? -1, outOrders: t.outOrders ?? -1 };
+    };
+    const gStats = async () => {
+      const arr = (await call('/stock/stats?days=7')).data ?? [];
+      const today = arr.at(-1) ?? {};
+      return { in: today.in ?? -1, out: today.out ?? -1 };
+    };
+    const s0 = await gScreen();
+    const t0 = await gStats();
+    const snC = `E2ECXL${Date.now().toString(36).toUpperCase()}`;
+    const mk = await call('/inbound/quick', 'POST', {
+      raw: ['2026-12-21', 'E2E 作废计数检查', 'i5', '', '8+256', '1000', snC, '张三', '', '', '', '作废计数'].join('\t'),
+      warehouseId,
+      locationId,
+    });
+    const s1 = await gScreen();
+    const t1 = await gStats();
+    check('入库一台后，大屏趋势与统计同步 +1', s1.inQty === s0.inQty + 1 && t1.in === t0.in + 1,
+      `趋势 ${s0.inQty}→${s1.inQty} / 统计 ${t0.in}→${t1.in}`);
+    const cx = await call(`/inbound/${mk.data?.orderId}/cancel`, 'POST');
+    const s2 = await gScreen();
+    const t2 = await gStats();
+    check('作废之后大屏趋势回到原值（入库数不虚增）', cx.status === 200 && s2.inQty === s0.inQty,
+      `${s0.inQty} → ${s1.inQty} → ${s2.inQty}`);
+    check('作废的那台**不算出库**（反向冲销腿不得计入出库台数）', s2.outQty === s0.outQty,
+      `${s0.outQty} → ${s2.outQty}`);
+    check('作废单不计入入库单数也不计入出库单数', s2.inOrders === s0.inOrders && s2.outOrders === s0.outOrders,
+      `in ${s0.inOrders}→${s2.inOrders} / out ${s0.outOrders}→${s2.outOrders}`);
+    check('作废之后统计接口也回到原值', t2.in === t0.in && t2.out === t0.out,
+      `统计 ${t0.in}/${t0.out} → ${t1.in}/${t1.out} → ${t2.in}/${t2.out}`);
+    check('大屏趋势与统计两个接口口径一致（同一天的入库台数相等）', s2.inQty === t2.in,
+      `趋势 ${s2.inQty} vs 统计 ${t2.in}`);
+  }
+
+  // ---------------------------------------------------------------- 未归位入库：默认必须选库位
+  {
+    const nStamp = Date.now().toString(36).toUpperCase().slice(-5);
+    const nRow = (sn) => ['2026-12-21', 'E2E 未归位检查', 'i5', '', '8+256', '1000', sn, '张三', '', '', '', '未归位'].join('\t');
+    const unassigned0 = (await call('/stock/screen')).data?.totals?.unassigned ?? 0;
+
+    const noLoc = await call('/inbound/quick', 'POST', { raw: nRow(`NOL${nStamp}A`), warehouseId });
+    check('不选库位也不声明 → 拒绝，并说清怎么放开', expectFail(noLoc, '请选择库位'), JSON.stringify(noLoc.data ?? noLoc.status).slice(0, 120));
+
+    const declared = await call('/inbound/quick', 'POST', { raw: nRow(`NOL${nStamp}B`), warehouseId, allowNoLocation: true });
+    check('声明 allowNoLocation 才允许未归位入库', declared.status === 200 && declared.data?.location === null,
+      JSON.stringify(declared.data?.location ?? declared.data ?? declared.status).slice(0, 120));
+    const nSerial = (await call(`/stock/serials?sn=NOL${nStamp}B`)).data?.items?.[0];
+    check('未归位的机器确实没有库位、但状态是在库', nSerial && !nSerial.location, JSON.stringify(nSerial?.location ?? null));
+    const unassigned1 = (await call('/stock/screen')).data?.totals?.unassigned ?? 0;
+    check('大屏「未归位」计数跟着 +1', unassigned1 === unassigned0 + 1, `${unassigned0} → ${unassigned1}`);
+
+    const batchNoLoc = await call('/inbound/batch', 'POST', {
+      raw: [nRow(`NOL${nStamp}C`), nRow(`NOL${nStamp}D`)].join('\n'),
+      warehouseId,
+    });
+    check('批量同样：不声明就拒绝', expectFail(batchNoLoc, '请选择库位'), JSON.stringify(batchNoLoc.data ?? batchNoLoc.status).slice(0, 120));
+    const batchOk = await call('/inbound/batch', 'POST', {
+      raw: [nRow(`NOL${nStamp}C`), nRow(`NOL${nStamp}D`)].join('\n'),
+      warehouseId,
+      allowNoLocation: true,
+    });
+    check('批量声明后可以整批未归位', batchOk.status === 200 && batchOk.data?.qty === 2,
+      JSON.stringify(batchOk.data ?? batchOk.status).slice(0, 160));
+    const vN = await call('/stock/verify');
+    check('未归位入库之后对账仍然干净', vN.data?.ok === true, JSON.stringify(vN.data?.issues ?? []).slice(0, 160));
+
+    // 收尾：把这几台撤掉，别留未归位机器影响后面的台数断言
+    for (const orderNo of [declared.data?.orderNo, batchOk.data?.orderNo].filter(Boolean)) {
+      const o = (await call(`/inbound?q=${encodeURIComponent(orderNo)}`)).data?.items?.[0];
+      if (o) await call(`/inbound/${o.id}/cancel`, 'POST');
+    }
+  }
+
   // 配置组合查重：同「型号+CPU+显卡+内存+硬盘」不允许再建一个型号（库存会混，不能保存）
   const dupCfg = await call('/products', 'POST', { name: 'E2E 自动化测试机', brand: 'TEST2', costCents: 1 });
   check('相同配置组合不能重复建档', expectFail(dupCfg, '相同配置'), JSON.stringify(dupCfg.data?.message ?? dupCfg.status));

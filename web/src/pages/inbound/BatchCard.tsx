@@ -132,7 +132,9 @@ export function BatchSubmit({ batch }: { batch: BatchState }) {
 
 export function BatchSuccessCard({ result, onPrint, printing }: { result: BatchResult; onPrint: () => void; printing: boolean }) {
   return (
-    <Card className="wms-card">
+    // 底部间距与单机那张 SuccessCard 一致：结果卡挂在 Row 之上，页面没有别的机制给它撑开，
+    // 少了这一行它就会和「① 粘贴」卡贴在一起
+    <Card className="wms-card" style={{ marginBottom: 16 }}>
       <Flex vertical gap={8}>
         <Flex gap={10} align="center" wrap>
           <Typography.Text strong style={{ fontSize: 15 }}>
@@ -142,7 +144,11 @@ export function BatchSuccessCard({ result, onPrint, printing }: { result: BatchR
           {result.createdProducts > 0 && <Tag>{result.createdProducts} 个新型号</Tag>}
         </Flex>
         <Typography.Text type="secondary">
-          {result.qty} 台已放进 <b>{result.location.code}</b>（{result.location.name}）· 明细 {result.lineCount} 行
+          {result.qty} 台
+          {result.location
+            ? <>已放进 <b>{result.location.code}</b>（{result.location.name}）</>
+            : '进了「未归位」，之后在库位管理里摆架'}
+          · 明细 {result.lineCount} 行
         </Typography.Text>
         <Button icon={<PrinterOutlined />} onClick={onPrint} disabled={printing} loading={printing} style={{ alignSelf: 'flex-start' }}>
           打印这 {result.qty} 张标签{printJobs(result.qty) > 1 ? `（分 ${printJobs(result.qty)} 次）` : ''}

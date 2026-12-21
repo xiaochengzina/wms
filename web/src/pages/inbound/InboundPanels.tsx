@@ -9,89 +9,20 @@
  */
 import type { ReactNode } from 'react';
 import {
-  Alert, Button, Card, Col, Empty, Flex, Row, Select, Table, Tag, Tooltip, Typography, theme,
+  Alert, Button, Card, Empty, Flex, Select, Table, Tooltip, Typography, theme,
 } from 'antd';
-import { CheckCircleFilled, PrinterOutlined, ReloadOutlined } from '@ant-design/icons';
+import { ReloadOutlined } from '@ant-design/icons';
 import { fmtDate } from '../../api';
 import { INBOUND_TYPES } from '@shared/constants';
 import { specLine } from '@shared/spec';
 import { heatColor, heatRange } from '../../utils';
-import { LABEL, type LabelData } from '../../label';
-import SerialLabel from '../../components/SerialLabel';
 import { EmptyCell, Money, SnText } from '../../ui/Bits';
 import type { Order, ScreenData } from '../../types';
 
 /** 仓库下拉只需要这三列：/options 与 /stock/screen 的仓库投影字段集不一样，别混用 */
 type WarehouseOption = { id: string; code: string; name: string };
 import type { PastedRow } from '@shared/pastedRow';
-import type { QuickResult } from './types';
 
-/** 入库成功后的那张绿卡：放哪、贴什么标签，都在这一屏说完 */
-export function SuccessCard({
-  result,
-  labelData,
-  onPrint,
-}: {
-  result: QuickResult;
-  labelData: LabelData | null;
-  onPrint: () => void;
-}) {
-  const { token } = theme.useToken();
-  return (
-    <Card
-      className="wms-card"
-      style={{ border: `1px solid ${token.colorSuccessBorder}`, background: token.colorSuccessBg, marginBottom: 16 }}
-      styles={{ body: { padding: 20 } }}
-    >
-      <Row gutter={[16, 16]} align="middle">
-        <Col xs={24} lg={16}>
-          <Flex align="flex-start" gap={14}>
-            <CheckCircleFilled style={{ color: token.colorSuccess, fontSize: 30, marginTop: 2 }} />
-            <Flex vertical gap={6} style={{ flex: 1, minWidth: 0 }}>
-              <Typography.Text strong style={{ fontSize: 15 }}>
-                已入库 · 单据 <span className="wms-num">{result.orderNo}</span>
-                {result.createdProduct && (
-                  <Tag color="blue" style={{ marginLeft: 8 }}>
-                    新建了型号
-                  </Tag>
-                )}
-              </Typography.Text>
-              <div>
-                <Typography.Text>请放到库位</Typography.Text>
-                <span
-                  className="wms-num"
-                  style={{ fontSize: 26, fontWeight: 800, color: token.colorPrimary, margin: '0 8px', verticalAlign: -2 }}
-                >
-                  {result.location.code}
-                </span>
-                <Typography.Text type="secondary">（{result.location.name}）</Typography.Text>
-              </div>
-              <Typography.Text type="secondary">
-                {result.model} · <SnText value={result.sn} />
-              </Typography.Text>
-              <Flex gap={12} align="center" wrap style={{ marginTop: 6 }}>
-                <Button icon={<PrinterOutlined />} onClick={onPrint}>
-                  重新打印标签
-                </Button>
-                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                  标签纸 {LABEL.widthMm}×{LABEL.heightMm}mm 热敏（打印时纸张选 {LABEL.widthMm}×{LABEL.heightMm}
-                  mm，方向会自动横向；显示纵向说明纸张还没选对）
-                </Typography.Text>
-              </Flex>
-            </Flex>
-          </Flex>
-        </Col>
-        <Col xs={24} lg={8}>
-          <Flex justify="center">
-            <SerialLabel data={labelData!} />
-          </Flex>
-        </Col>
-      </Row>
-    </Card>
-  );
-}
-
-/** 右列的"第 N 列是什么"说明卡 */
 export function ColumnHintCard({ hint }: { hint: [string, string][] }) {
   return (
     <Flex vertical gap={6}>
@@ -116,7 +47,7 @@ export function ParseResultCard({ parsed }: { parsed: PastedRow }) {
     ['入库日期', <span className="wms-num">{parsed.date ? fmtDate(parsed.date) : <EmptyCell />}</span>],
     [
       '型号',
-      <Typography.Text ellipsis style={{ maxWidth: '60%' }}>
+      <Typography.Text ellipsis style={{ maxWidth: '100%' }}>
         {parsed.model || <EmptyCell />}
       </Typography.Text>,
     ],
@@ -131,9 +62,14 @@ export function ParseResultCard({ parsed }: { parsed: PastedRow }) {
   return (
     <Flex vertical gap={6} style={{ fontSize: 13 }}>
       {rows.map(([label, value]) => (
-        <Flex key={label} justify="space-between" gap={12}>
-          <Typography.Text type="secondary">{label}</Typography.Text>
-          {value}
+        // 标签定宽、值紧跟其后左对齐。原来用 space-between 把值推到最右，
+        // 标签与值之间空出 200 多像素，读一行要横着扫一趟；`gap` 在 space-between
+        // 下不生效，所以那 12 像素从来没起过作用。
+        <Flex key={label} align="baseline" gap={10}>
+          <Typography.Text type="secondary" style={{ width: 64, flex: 'none' }}>
+            {label}
+          </Typography.Text>
+          <div style={{ flex: 1, minWidth: 0 }}>{value}</div>
         </Flex>
       ))}
     </Flex>

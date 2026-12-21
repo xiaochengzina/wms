@@ -6,6 +6,7 @@ import type { FastifyRequest } from 'fastify';
 import { prisma } from '../../db.ts';
 import { listQuery } from '../../lib/http.ts';
 import { computeModelStats } from '../../services/stats.ts';
+import { docStatusMap, LEDGER_EXCLUDE_CANCELLED } from '../../services/stock.ts';
 import { OUT_ON_LOAN_STATUS } from '../../../shared/constants.ts';
 
 /** 本机时区的第 offsetDays 天零点的 UTC 时刻（offsetDays=0 即今天 00:00） */
@@ -58,8 +59,12 @@ export async function statsHandler(req: FastifyRequest) {
 
   const rows = await prisma.stockLedger.findMany({
     where: { occurredAt: { gte: since } },
-    select: { occurredAt: true, direction: true, qty: true },
+    select: { occurredAt: true, direction: true, qty: true, bizNo: true },
   });
+
+  // 作废单的腿不算台数：撤销写的是同 bizNo 的反向行，留着它一张作废单会同时充入"入库"和"出库"
+  const statuses = await docStatusMap(prisma, rows.map((r) => r.bizNo));
+  const liveRows = rows.filter((r) => statuses.get(r.bizNo) !== 'CANCELLED');
 
   const buckets = new Map<string, { date: string; in: number; out: number }>();
   for (let i = 0; i < days; i += 1) {
@@ -68,7 +73,7 @@ export async function statsHandler(req: FastifyRequest) {
     const key = `${d.getMonth() + 1}/${d.getDate()}`;
     buckets.set(key, { date: key, in: 0, out: 0 });
   }
-  for (const r of rows) {
+  for (const r of liveRows) {
     const d = r.occurredAt;
     const key = `${d.getMonth() + 1}/${d.getDate()}`;
     const b = buckets.get(key);
@@ -153,7 +158,7 @@ export async function screenHandler(req: FastifyRequest) {
                 COUNT(DISTINCT CASE WHEN direction = 'IN'  THEN bizNo END) AS inOrders,
                 COUNT(DISTINCT CASE WHEN direction = 'OUT' THEN bizNo END) AS outOrders
            FROM StockLedger
-          WHERE ${trendWhere.join(' AND ')}
+          WHERE ${trendWhere.join(' AND ')}${LEDGER_EXCLUDE_CANCELLED}
           GROUP BY day
           ORDER BY day`,
         ...trendParams,

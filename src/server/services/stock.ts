@@ -10,7 +10,7 @@
  *
  * bumpBalance 和对账哨兵分在两个文件里，判据必须同口径 —— 见 stock/verify.ts 顶部。
  */
-export { TX_OPTIONS, parseSnList } from './stock/shared.ts';
+export { TX_OPTIONS, parseSnList, docStatusMap, LEDGER_EXCLUDE_CANCELLED } from './stock/shared.ts';
 export { confirmInboundOrder } from './stock/inbound.ts';
 export { cancelInboundOrder } from './stock/inbound-cancel.ts';
 export { confirmOutboundOrder } from './stock/outbound.ts';

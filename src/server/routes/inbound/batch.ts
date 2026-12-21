@@ -35,7 +35,9 @@ export const batchSchema = z.object({
   /** 整段粘贴内容（一行一台）；后端自己再解析一遍，前端不参与判定 */
   raw: z.string().min(1, "请粘贴要入库的行"),
   warehouseId: z.string().min(1, '请选择仓库'),
-  locationId: z.string().min(1, '请选择库位'),
+  locationId: z.string().optional().nullable(),
+  /** 与 `/quick` 同一条规则：未归位必须显式声明，不能靠"没传库位"蒙过去 */
+  allowNoLocation: z.boolean().optional().nullable(),
   bizDate: z.string().optional().nullable(),
   refNo: z.string().trim().max(60).optional().nullable(),
   partnerId: z.string().optional().nullable(),
@@ -136,9 +138,16 @@ async function precheck(body: BatchBody) {
   }
   if (errors.length) throw new BatchPrecheckError(errors);
 
-  const location = await prisma.location.findUnique({ where: { id: body.locationId } });
-  if (!location) throw badRequest('库位不存在');
-  if (location.warehouseId !== body.warehouseId) throw badRequest('库位不属于所选仓库');
+  if (!body.locationId && !body.allowNoLocation) {
+    throw badRequest('请选择库位；确实要"未归位入库"请打开「允许不指定库位」开关');
+  }
+  let location = null;
+  if (body.locationId) {
+    const found = await prisma.location.findUnique({ where: { id: body.locationId } });
+    if (!found) throw badRequest('库位不存在');
+    if (found.warehouseId !== body.warehouseId) throw badRequest('库位不属于所选仓库');
+    location = found;
+  }
 
   return { rows, ok, location };
 }
@@ -200,7 +209,7 @@ export async function createBatchInbound(body: BatchBody, user: { id: string; us
         status: 'DRAFT',
         partnerId: body.partnerId || null,
         warehouseId: body.warehouseId,
-        locationId: body.locationId,
+        locationId: body.locationId || null,
         bizDate,
         refNo: body.refNo || null,
         remark: body.remark?.trim() || null,

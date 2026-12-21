@@ -137,7 +137,7 @@ export default async function inboundRoutes(app: FastifyInstance) {
         ram: r.product.ram,
         disk: r.product.disk,
       },
-      location: { id: r.location.id, code: r.location.code, name: r.location.name },
+      location: r.location ? { id: r.location.id, code: r.location.code, name: r.location.name } : null,
       createdProduct: r.created,
     };
   });
@@ -166,7 +166,7 @@ export default async function inboundRoutes(app: FastifyInstance) {
       createdProducts: r.createdProducts,
       bizDate: r.bizDate,
       handler: r.order.handler,
-      location: { id: r.location.id, code: r.location.code, name: r.location.name },
+      location: r.location ? { id: r.location.id, code: r.location.code, name: r.location.name } : null,
       // 逐台回吐：界面上"打印这 N 张标签"要拿这些内容去建标签，不能再按单号查一遍
       serials: r.serials,
     };

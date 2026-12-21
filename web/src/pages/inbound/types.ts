@@ -14,7 +14,8 @@ export interface QuickResult {
   sn: string;
   model: string;
   product: { sku: string; name: string; cpu?: string | null; gpu?: string | null; ram?: string | null; disk?: string | null };
-  location: { code: string; name: string };
+  /** 未归位入库时为 null */
+  location: { code: string; name: string } | null;
   createdProduct: boolean;
   costYuan?: number | null;
   inboundAt?: string;

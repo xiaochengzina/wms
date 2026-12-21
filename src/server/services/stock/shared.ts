@@ -130,6 +130,21 @@ export async function docStatusMap(tx: Tx, orderNos: unknown[]): Promise<Map<str
 // 只约束"必须有 bizNo"，其余字段用类型参数原样带回去：
 // 这个函数做的是去噪，不是投影 —— 写成固定行类型会把调用方 include 进来的东西抹掉，
 // 而原来这里的 `any[]` 是让两边各自瞎猜。
+/**
+ * 按流水汇总"入了几台 / 出了几台"时**必须排除作废单的腿**。
+ *
+ * 撤销写的是**同一个 bizNo 的反向腿**（`direction: OUT, qty: -1`），所以不过滤的话，
+ * 一张作废的 50 台入库单会在大屏上变成"入库 50 台、出库 50 台"——单据数也一样，
+ * 同一张作废单会同时被算进入库单数和出库单数。
+ * 净额（入 - 出）不受影响，所以余额与对账一直是对的；坏掉的是"台数"这种业务计数。
+ *
+ * JS 侧走 `docStatusMap` 过滤（与 `validLedgerRows` 同一口径），SQL 侧拼这个片段；
+ * 两边是否一致由 `test:api` 里"作废单不进大屏趋势/统计"那两条断言钉住，不靠注释。
+ */
+export const LEDGER_EXCLUDE_CANCELLED =
+  " AND bizNo NOT IN (SELECT orderNo FROM InboundOrder WHERE status = 'CANCELLED')" +
+  " AND bizNo NOT IN (SELECT orderNo FROM OutboundOrder WHERE status = 'CANCELLED')";
+
 export async function validLedgerRows<T extends { bizNo: string }>(tx: Tx, rows: T[], excludeOrderNo: string): Promise<T[]> {
   const statuses = await docStatusMap(tx, rows.map((r) => r.bizNo));
   return rows.filter((r) => r.bizNo !== excludeOrderNo && statuses.get(r.bizNo) !== 'CANCELLED');

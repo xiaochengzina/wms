@@ -11,7 +11,7 @@
  */
 import { type CSSProperties } from 'react';
 import {
-  Alert, Button, Card, Col, DatePicker, Flex, Form, Input, InputNumber, Row, Tag, Tooltip, Typography, theme,
+  Alert, Button, Card, Col, DatePicker, Flex, Form, Input, InputNumber, Row, Switch, Tag, Tooltip, Typography, theme,
 } from 'antd';
 import { CameraOutlined, RollbackOutlined, ScanOutlined } from '@ant-design/icons';
 import CameraScanner from '../components/CameraScanner';
@@ -26,8 +26,8 @@ import {
   DraftsCard,
   LocationPickerCard,
   ParseResultCard,
-  SuccessCard,
 } from './inbound/InboundPanels';
+import { SuccessCard } from './inbound/SuccessCard';
 import { ReturnModal } from './inbound/ReturnModal';
 import { BatchCard, BatchSubmit, BatchSuccessCard } from './inbound/BatchCard';
 import { unwrapScan } from '@shared/label-payload';
@@ -237,6 +237,23 @@ export default function Inbound() {
             onWarehouseChange={s.onPickWarehouse}
             onRetry={() => s.screen.refetch()}
           />
+
+          {/* 未归位入库的闸门：默认关（必须先选一格）。开着时后端仍要求请求里显式带
+              allowNoLocation —— 不是"没传库位就默认未归位"，那样界面一旦出 bug 就会
+              静默造出一堆没落位的机器，而那在列表里看着和"还没摆"一模一样。 */}
+          <Flex align="center" gap={8} wrap style={{ marginTop: 12 }}>
+            <Switch
+              checked={s.allowNoLocation}
+              onChange={s.setAllowNoLocation}
+              aria-label="允许不指定库位"
+            />
+            <Typography.Text>允许不指定库位（未归位入库）</Typography.Text>
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              {s.allowNoLocation
+                ? '没选库位也能入库；机器进「未归位」，之后在库位管理里摆架'
+                : '默认必须先选一格才能入库'}
+            </Typography.Text>
+          </Flex>
 
           {s.batch.batchMode && <BatchSubmit batch={s.batch} />}
 

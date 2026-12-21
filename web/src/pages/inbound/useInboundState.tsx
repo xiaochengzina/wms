@@ -22,6 +22,7 @@ import { parseSn, validateOrNone } from '../../utils';
 
 import { useLabelPrint } from '../../labelPrint';
 import { useBatchInbound } from './useBatchInbound';
+import { useAllowNoLocation } from './allowNoLocation';
 import { LABEL, type LabelData } from '../../label';
 import { refreshStockViews } from '../../refresh';
 import { stockKey } from '../../queryKeys';
@@ -40,6 +41,8 @@ export function useInboundState() {
   const [locationId, setLocationId] = useState<string | undefined>();
   const [result, setResult] = useState<QuickResult | null>(null);
   const [scanOpen, setScanOpen] = useState(false);
+  /** 默认关：不勾就必须选库位（勾了才允许未归位入库） */
+  const [allowNoLocation, setAllowNoLocation] = useAllowNoLocation();
   /** 相机扫码的结果写进哪张表单：核对信息（主表单）还是客户退货入库弹窗 */
   const [scanTarget, setScanTarget] = useState<'main' | 'return'>('main');
 
@@ -153,6 +156,7 @@ export function useInboundState() {
     rawText,
     warehouseId: activeWarehouseId ?? null,
     locationId,
+    allowNoLocation,
     notify: (m) => message.error(m),
     onDone: (r) => {
       message.success(`批量入库成功：${r.orderNo} 共 ${r.qty} 台`);
@@ -208,7 +212,8 @@ export function useInboundState() {
         handler: values.handler,
         remark: values.remark,
         warehouseId: activeWarehouseId,
-        locationId,
+        locationId: locationId ?? null,
+        allowNoLocation,
       }),
     onSuccess: (res, values) => {
       // 今天的单子带上时刻（打标签用）；补录的历史单只有日期
@@ -224,7 +229,7 @@ export function useInboundState() {
       setParsed(null);
       form.resetFields();
       refreshStockViews(queryClient);
-      message.success(`已入库，请放到 ${res.location.code}`);
+      message.success(res.location ? `已入库，请放到 ${res.location.code}` : `已入库（未归位）· ${res.orderNo}`);
       // 连续入库：焦点回到粘贴框，可以直接粘下一行
       setTimeout(() => pasteRef.current?.focus(), 120);
     },
@@ -237,7 +242,9 @@ export function useInboundState() {
     const values = await validateOrNone(form);
     if (values === null) return;
     if (!activeWarehouseId) return message.warning('请先选择仓库');
-    if (!locationId) return message.warning('请选择机器放在哪个库位');
+    if (!locationId && !allowNoLocation) {
+      return message.warning('请选择机器放在哪个库位；确实要先收货再上架，请打开「允许不指定库位」');
+    }
     quick.mutate(values);
   };
 
@@ -291,6 +298,8 @@ export function useInboundState() {
     locations,
     selectedLocation,
     locationId,
+    allowNoLocation,
+    setAllowNoLocation,
     onPickLocation: setLocationId,
     onPickWarehouse: (id: string) => {
       setWarehouseId(id);

@@ -29,7 +29,8 @@ export interface BatchResult {
   createdProducts: number;
   bizDate: string;
   handler: string | null;
-  location: { id: string; code: string; name: string };
+  /** 未归位入库时为 null */
+  location: { id: string; code: string; name: string } | null;
   serials: { sn: string; model: string; cpu: string; gpu: string; ram: string; disk: string; priceYuan: number; remark: string | null }[];
 }
 
@@ -37,12 +38,14 @@ interface Deps {
   rawText: string;
   warehouseId: string | null;
   locationId: string | undefined;
+  /** 「允许不指定库位」开关（默认关）：关着时必须选一格，开着才允许整批未归位 */
+  allowNoLocation: boolean;
   notify: (msg: string) => void;
   /** 入库成功后的收尾：刷新库存视图 + 按开关决定是否自动打印 */
   onDone: (r: BatchResult) => void;
 }
 
-export function useBatchInbound({ rawText, warehouseId, locationId, notify, onDone }: Deps) {
+export function useBatchInbound({ rawText, warehouseId, locationId, allowNoLocation, notify, onDone }: Deps) {
   const [biz, setBiz] = useState(() => dayjs());
   /** DatePicker 的回调类型允许 null（清空），但这一格 `allowClear={false}`：落回今天，不让整批没有日期 */
   const setBizDate = (d: dayjs.Dayjs | null) => setBiz(d ?? dayjs());
@@ -80,7 +83,7 @@ export function useBatchInbound({ rawText, warehouseId, locationId, notify, onDo
 
   const submit = async () => {
     if (!warehouseId) return notify('请先选择仓库');
-    if (!locationId) return notify('请先选择这批机器要放进的库位');
+    if (!locationId && !allowNoLocation) return notify('请先选择这批要放进的库位；确实要先收货再上架，请打开「允许不指定库位」');
     if (tooMany) return notify(`一次最多 ${LIMITS.batchInbound} 台，这次粘了 ${rows.length} 行，请分几次提交`);
     setBusy(true);
     setRowErrors(null);
@@ -88,7 +91,8 @@ export function useBatchInbound({ rawText, warehouseId, locationId, notify, onDo
       const r = await api.post<BatchResult>('/inbound/batch', {
         raw: rawText,
         warehouseId,
-        locationId,
+        locationId: locationId ?? null,
+        allowNoLocation,
         bizDate: biz.format('YYYY-MM-DD'),
       });
       setResult(r);
