@@ -1,8 +1,9 @@
 import fs from 'node:fs';
 import { auditStats } from '../lib/audit.ts';
+import { DISK_WARN_GB, freeGbFor } from '../lib/disk.ts';
 import path from 'node:path';
 import { prisma } from '../db.ts';
-import { ROOT_DIR } from '../env.ts';
+import { config, ROOT_DIR } from '../env.ts';
 import { verifyBalances } from './stock.ts';
 import { sweepUploads } from './restore.ts';
 import { withWriteQueue } from './writeQueue.ts';
@@ -31,6 +32,8 @@ export interface HealthReport {
   verify: { ok: boolean; checked: number; issues: number };
   /** 运行日志过大时的一句提醒，正常时没有这个字段 */
   logWarn?: string;
+  /** 库所在盘的剩余 GB（拿不到就没有这个字段） */
+  diskFreeGb?: number;
   /** 累计审计写入失败次数（只在 >0 时出现，见审查 P2-32） */
   auditFailures?: number;
   ms: number;
@@ -164,6 +167,19 @@ export async function runMaintenance(reason: 'startup' | 'daily'): Promise<Healt
     if (removed > 0) console.log(`[maintenance] 清理没人取的上传临时文件 ${removed} 个（${report.reason}）`);
   } catch (err) {
     console.warn('[maintenance] 上传临时文件清理失败：', errMessage(err));
+  }
+
+  // 6.5 磁盘剩余空间（审查 P2-23）
+  // 以前只在**启动那一刻**看一眼：装完之后跑几个月、备份堆到几十 GB 把盘写满，
+  // 没有任何地方会说。备份默认与库同盘 —— 写满等于同时失去"备份"和"能启动"两件事。
+  {
+    const freeGb = freeGbFor(config.dbFile);
+    if (freeGb !== null) {
+      report.diskFreeGb = Number(freeGb.toFixed(2));
+      if (freeGb < DISK_WARN_GB) {
+        console.warn(`[maintenance] ⚠️ 磁盘剩余仅 ${freeGb.toFixed(1)} GB，建议清理 backups/ 或换盘`);
+      }
+    }
   }
 
   // 7. 审计写入是否在静默失败（审查 P2-32）

@@ -1807,6 +1807,19 @@ async function main() {
   check('health 报出审计写入失败累计次数', Number.isInteger(health.data?.audit?.failures),
     JSON.stringify(health.data?.audit ?? null));
 
+  // P2-23：磁盘余量必须进例行维护（以前只在启动那一刻看一眼）。
+  // 维护是启动 60 秒后才跑，所以这里允许"还没跑过"，但跑过就必须带 diskFreeGb。
+  {
+    const rep = await call('/system/health-report');
+    const h = rep.data?.health;
+    if (!h) {
+      console.log('  · 体检报告还没生成（维护在启动 60 秒后跑），diskFreeGb 这条本轮跳过');
+    } else {
+      check('系统体检带磁盘余量（备份与库同盘，写满等于同时失去备份）',
+        typeof h.diskFreeGb === 'number' && h.diskFreeGb >= 0, JSON.stringify({ diskFreeGb: h.diskFreeGb }));
+    }
+  }
+
   // P2-13：安全响应头。值本身不重要，重要的是**每个响应都带上**（静态资源也一样）
   const headRes = await fetch(`${BASE}/`, { redirect: 'manual' });
   const hdr = (k) => String(headRes.headers.get(k) ?? '');

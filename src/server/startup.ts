@@ -9,13 +9,13 @@
  * 所以这里动的只能是结构，不能是字。
  */
 import fs from 'node:fs';
-import path from 'node:path';
 import { config } from './env.ts';
 import { prisma } from './db.ts';
 import { checkSchemaDrift, driftMessage } from './services/schema-check.ts';
 import { snapshotIfVersionChanged } from './services/backup.ts';
 import { APP_VERSION } from './version.ts';
 import { lanAddresses } from './lan-url.ts';
+import { DISK_WARN_GB, freeGbFor } from './lib/disk.ts';
 import { errMessage } from './lib/http.ts';
 import { verifyPassword } from './lib/auth.ts';
 import { describeFreshness, webFreshness } from './lib/web-fresh.ts';
@@ -73,18 +73,12 @@ export async function selfCheck(): Promise<string[]> {
     warnings.push(`结构自检未能完成（${errMessage(err)}）—— 不影响启动，但请手工确认库结构`);
   }
 
-  // 3. 磁盘剩余空间（Node 20.12+ 提供 statfs）
-  try {
-    // Node 20.12+ 才有 statfsSync，类型里也可能还没有：用可选签名而不是 any，
-    // 这样 bavail / bsize 两个字段仍然是被检查的（写错成 bAvail 就会红）
-    const statfsSync = (fs as unknown as { statfsSync?: (p: string) => { bavail: number; bsize: number } }).statfsSync;
-    if (typeof statfsSync === 'function') {
-      const st = statfsSync(path.dirname(config.dbFile));
-      const freeGb = (st.bavail * st.bsize) / 1073741824;
-      if (freeGb < 1) warnings.push(`磁盘剩余仅 ${freeGb.toFixed(1)} GB，建议清理 backups/ 或换盘`);
+  // 3. 磁盘剩余空间。判据在 `lib/disk.ts` 一份（例行维护也读它，见 P2-23）
+  {
+    const freeGb = freeGbFor(config.dbFile);
+    if (freeGb !== null && freeGb < DISK_WARN_GB) {
+      warnings.push(`磁盘剩余仅 ${freeGb.toFixed(1)} GB，建议清理 backups/ 或换盘`);
     }
-  } catch {
-    // 拿不到就不检查，不阻塞启动
   }
 
   // 4.5 Prisma Client 是否与 schema 同步（**按内容判**）。
