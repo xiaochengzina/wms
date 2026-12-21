@@ -99,6 +99,39 @@ async function main() {
   check('登录后下发会话 Cookie', cookie.startsWith('wms_sid='));
   check('错误密码被拒绝', expectFail(await call('/auth/login', 'POST', { username: 'admin', password: 'wrong' }), '用户名或密码错误'));
 
+  // P2-14：库里只存会话令牌的 SHA-256，不存本体。
+  // 备份文件、.db 拷贝、任何能读表的注入，都不该等于拿到一批可用会话。
+  {
+    const raw = /wms_sid=([0-9a-f]+)/.exec(cookie)?.[1] ?? '';
+    if (!raw) throw new Error('没从 Cookie 里取出会话令牌，这条断言等于没跑');
+    const { PrismaClient: PCSess } = await import('@prisma/client');
+    const ps = new PCSess();
+    try {
+      const rows = await ps.session.findMany({ select: { tokenHash: true } });
+      const mine = rows.find((r) => r.tokenHash.length === 64);
+      check('会话在库里存的是 64 位十六进制哈希', rows.length > 0 && rows.every((r) => /^[0-9a-f]{64}$/.test(r.tokenHash)),
+        `共 ${rows.length} 条，样本 ${String(mine?.tokenHash).slice(0, 12)}…`);
+      check('库里不存在等于原始令牌的行（备份泄露 ≠ 拿到可用会话）',
+        !rows.some((r) => r.tokenHash === raw), raw.slice(0, 8));
+      // 带着同一个 Cookie 再打一次受保护接口：必须仍然认得出（哈希查得到）
+      const again = await call('/auth/me');
+      check('按哈希查会话后登录态照常', again.status === 200 && again.data?.user?.role === 'ADMIN', String(again.status));
+      // 滑动过期：把这条会话的到期时间改到"剩余不足一半"，下一次请求应当自动续回来
+      const days = Number(process.env.SESSION_DAYS ?? 7);
+      const tokenHash = (await import('node:crypto')).createHash('sha256').update(raw).digest('hex');
+      const soon = new Date(Date.now() + Math.floor((days * 24 * 3600_000) / 4));
+      const updated = await ps.session.updateMany({ where: { tokenHash }, data: { expiresAt: soon } });
+      if (updated.count !== 1) throw new Error(`没能定位到当前会话（改了 ${updated.count} 条）`);
+      await call('/auth/me');
+      const after = await ps.session.findFirst({ where: { tokenHash }, select: { expiresAt: true } });
+      const extended = !!after && after.expiresAt.getTime() > soon.getTime() + 3600_000;
+      check('剩余不足一半时会自动续期（活跃用户不会在操作中途被踢）', extended,
+        `改到 ${soon.toISOString()} 之后读到 ${after ? new Date(after.expiresAt).toISOString() : '无'}（窗口 ${days} 天）`);
+    } finally {
+      await ps.$disconnect();
+    }
+  }
+
   // ---------------------------------------------------------------- 基础资料
   const wh = await call('/warehouses');
   const warehouseId = wh.data?.[0]?.id;

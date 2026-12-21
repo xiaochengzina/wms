@@ -74,7 +74,9 @@ model User {
 
 model Session {
   id        String   @id @default(cuid())
-  token     String   @unique
+  /// 会话令牌的 **SHA-256**（十六进制），不是浏览器送来的原始值。
+  /// 库里那份被读到（备份、.db 拷贝、SQL 注入）也不等于拿到可用会话（审查 P2-14）。
+  tokenHash String   @unique
   userId    String
   expiresAt DateTime
   createdAt DateTime @default(now())

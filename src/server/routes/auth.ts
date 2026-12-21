@@ -98,8 +98,8 @@ export default async function authRoutes(app: FastifyInstance) {
 
   app.post('/logout', async (req, reply) => {
     const user = await resolveUser(req);
-    if (user && req.sessionToken) {
-      await queuedWrite(() => prisma.session.deleteMany({ where: { token: req.sessionToken } }));
+    if (user && req.sessionTokenHash) {
+      await queuedWrite(() => prisma.session.deleteMany({ where: { tokenHash: req.sessionTokenHash } }));
       req.user = user;
       await writeAudit(req, { action: 'LOGOUT', targetType: 'User', targetId: user.id });
     }
@@ -141,7 +141,9 @@ export default async function authRoutes(app: FastifyInstance) {
         data: { passwordHash: hashPassword(body.newPassword) },
       });
       // 修改密码后，其它设备上的会话全部失效（保留当前这一个）
-      return tx.session.deleteMany({ where: { userId: user.id, token: { not: req.sessionToken ?? '' } } });
+      // 改密要踢掉**其它**会话，留下当前这条（否则用户改完立刻被登出，像改坏了）。
+      // 比对的是库里的 tokenHash，浏览器那串原始令牌不进 SQL。
+      return tx.session.deleteMany({ where: { userId: user.id, tokenHash: { not: req.sessionTokenHash ?? '' } } });
     });
     await writeAudit(req, { action: 'CHANGE_PASSWORD', targetType: 'User', targetId: user.id });
     return { ok: true };
