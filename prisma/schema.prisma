@@ -245,6 +245,10 @@ model SerialItem {
   @@index([locationId])
   // 在库口径的查询到处都是（status + warehouseId 一起过滤），单独一条复合索引比两条单列更省
   @@index([warehouseId, status])
+  // 库位查询默认按 `updatedAt` 倒序（`routes/stock/query.ts` 的 serialsHandler），
+  // 而这条排序以前没有任何索引支撑 —— 最大的一张表每次翻页都全表扫再排序（审查 P2-18）。
+  // 同一列还被 `/stock/serials?sort=` 之外的多处"最近变动"用到，值得这一条写放大。
+  @@index([updatedAt])
   // 注意：不再单独给 sn 建索引 —— 上面的 `sn String @unique` 已经让 SQLite 建了唯一索引，
   // 重复一条 @@index([sn]) 只是白付写放大。
 }

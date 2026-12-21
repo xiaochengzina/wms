@@ -50,6 +50,19 @@ export async function checkDemoData(prisma, verify, opts = {}) {
     lines.push(`${n ? '✗' : '✓'} ${name}${n ? `（${n} 处）` : ''}`);
   };
 
+  // ---------- 0. 排序列有没有索引（审查 P2-18）----------
+  // 库位查询默认按 `updatedAt` 倒序，那是全站最大的一张表。
+  // 少了这条索引，表现不是报错而是"翻页越翻越慢"，在万台库里也只会慢慢显形 ——
+  // 所以它必须是一条会红的断言，而不是一次性的手工 EXPLAIN。
+  {
+    const idx = await prisma.$queryRawUnsafe(
+      "SELECT COUNT(*) AS n FROM sqlite_master WHERE type='index' AND tbl_name='SerialItem' AND sql LIKE '%updatedAt%'",
+    );
+    const has = Number(idx[0]?.n ?? 0) > 0;
+    if (!has) fails.push('SerialItem.updatedAt 没有索引（库位查询的默认排序会全表扫 + 排序）');
+    lines.push(`${has ? '✓' : '✗'} SerialItem.updatedAt 有索引（默认排序不吃全表扫）`);
+  }
+
   // ---------- 1. 产品自己的对账 ----------
   const kinds = {};
   for (const i of verify.issues ?? []) kinds[i.type] = (kinds[i.type] ?? 0) + 1;
