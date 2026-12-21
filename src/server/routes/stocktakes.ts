@@ -282,29 +282,38 @@ export default async function stocktakeRoutes(app: FastifyInstance) {
   /** 结束盘点 */
   app.post('/:id/finish', { preHandler: requirePermission('stock:adjust') }, async (req) => {
     const { id } = req.params as { id: string };
-    const st = await prisma.stocktake.findUnique({ where: { id }, include: { items: true } });
-    if (!st) throw notFound('盘点单不存在');
-    if (st.status !== 'DRAFT') throw badRequest('这单已经结束了');
-
-    const stat = summarize(st.items);
-    // 条件更新：并发双击"结束"时只有一次真正改到状态（与单据确认/撤销同一套防线）
-    const claimed = await queuedWrite(() => prisma.stocktake.updateMany({
-      where: { id, status: 'DRAFT' },
-      data: {
-        status: 'DONE',
-        finishedAt: new Date(),
-        expectedCount: stat.expected,
-        scannedCount: stat.scanned,
-      },
-    }));
-    if (claimed.count !== 1) throw badRequest('这单已经结束了');
-    const updated = await prisma.stocktake.findUniqueOrThrow({ where: { id } });
+    // 抢状态与算台数必须在**同一个事务里**（审查 P2-29）。
+    // 以前是先把明细全捞出来算好 stat，再去条件更新 —— 这中间别人扫的码会落进明细，
+    // 却不会落进 `expectedCount` / `scannedCount` 这两个缓存列。
+    // 详情每次重算所以看着是对的，而列表读缓存列 —— 表现是"列表说盘到 41，点开详情 43"，
+    // 且不报错。事务内先抢到再说，读到什么就写什么。
+    const { stat, updated, code } = await writeTx(async (tx) => {
+      const claimed = await tx.stocktake.updateMany({
+        where: { id, status: 'DRAFT' },
+        data: { status: 'DONE', finishedAt: new Date() },
+      });
+      if (claimed.count !== 1) {
+        const exists = await tx.stocktake.count({ where: { id } });
+        throw exists ? badRequest('这单已经结束了') : notFound('盘点单不存在');
+      }
+      const items = await tx.stocktakeItem.findMany({
+        where: { stocktakeId: id },
+        select: { expected: true, scannedAt: true },
+      });
+      const s = summarize(items);
+      await tx.stocktake.update({
+        where: { id },
+        data: { expectedCount: s.expected, scannedCount: s.scanned },
+      });
+      const row = await tx.stocktake.findUniqueOrThrow({ where: { id } });
+      return { stat: s, updated: row, code: row.code };
+    }, TX_OPTIONS);
 
     await writeAudit(req, {
       action: 'STOCKTAKE_FINISH',
       targetType: 'Stocktake',
       targetId: id,
-      detail: { code: st.code, ...stat },
+      detail: { code, ...stat },
     });
 
     return { ...updated, stat };

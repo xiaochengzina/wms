@@ -1080,6 +1080,22 @@ async function main() {
   const finishSt = await call(`/stocktakes/${stId}/finish`, 'POST');
   check('结束盘点', finishSt.status === 200 && finishSt.data?.status === 'DONE', JSON.stringify(finishSt.data?.status));
 
+  // P2-29：结束之后，缓存列必须等于**重算出来的**那一份。
+  // 以前台数是在事务外算好再写进去的，中间扫进来的码会进明细却不进缓存 ——
+  // 详情（每次重算）与列表（读缓存列）就此分叉，而且不报错。
+  {
+    const doneRow = finishSt.data ?? {};
+    const detailAfter = await call(`/stocktakes/${stId}`);
+    const listRow = ((await call('/stocktakes?pageSize=50')).data?.items ?? []).find((x) => x.id === stId);
+    check('结束后缓存列等于重算结果（expectedCount / scannedCount）',
+      doneRow.expectedCount === detailAfter.data?.stat?.expected && doneRow.scannedCount === detailAfter.data?.stat?.scanned,
+      JSON.stringify({ 缓存: [doneRow.expectedCount, doneRow.scannedCount], 重算: detailAfter.data?.stat }));
+    check('结束后列表与详情仍然同口径',
+      listRow?.stat?.expected === detailAfter.data?.stat?.expected
+      && listRow?.stat?.scannedExpected === detailAfter.data?.stat?.scannedExpected,
+      JSON.stringify({ 列表: listRow?.stat, 详情: detailAfter.data?.stat }));
+  }
+
   const scanAfterDone = await call(`/stocktakes/${stId}/scan`, 'POST', { sns: ['ANY-SN'] });
   check('结束后不能再扫码', expectFail(scanAfterDone, '已经结束'), JSON.stringify(scanAfterDone.data));
 
