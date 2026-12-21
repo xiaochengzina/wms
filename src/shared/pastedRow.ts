@@ -109,6 +109,68 @@ export function parseMemoryCell(input: string): { ram: string; disk: string } {
   };
 }
 
+/**
+ * 把整段粘贴文本切成「一行一台」。
+ *
+ * 必须认双引号：Excel 里用 Alt+Enter 换过行的单元格，复制出来是
+ *   "16G+512G↵SSD"
+ * 这种带引号的跨行文本。不认引号的话一行会被劈成两行 —— 前半截只有型号/CPU/显卡，
+ * 价格与序列号整段跑到下一行去，表现是"除了第一行，后面的行都少半截"，
+ * 而且**每一行都会跟着错位**（把上一行别人的名字当成自己的 SN）。
+ * 空行与只有空白/制表符的行丢掉，不占行号。
+ */
+export function splitPastedLines(text: string): string[] {
+  const src = (text ?? '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').replace(/\u3000/g, ' ');
+  const out: string[] = [];
+  let line = '';
+  // `cell` 只记"这一格到目前为止有没有实际内容"，用来判断一个双引号是不是"整格被 Excel 加了引号"
+  let cell = '';
+  let quoted = false;
+
+  const flush = () => {
+    if (line.replace(/[\s\t]/g, '')) out.push(line);
+    line = '';
+    cell = '';
+    quoted = false;
+  };
+
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i] ?? '';
+    if (ch === '\n' && !quoted) {
+      flush();
+      continue;
+    }
+    if (quoted) {
+      if (ch === '"') {
+        if (src[i + 1] === '"') {
+          line += '"'; // 成对的双引号是转义，落回内容里只留一个
+          i++;
+        } else quoted = false; // 收尾的那对引号是标记，不进单元格内容
+      } else if (ch === '\n') {
+        line += ' '; // 格内的换行折成空格，别让它留在单元格里
+      } else line += ch;
+      continue;
+    }
+    line += ch;
+    if (ch === '"') {
+      // 只有"这一格还没有任何实际内容"时的引号才是 Excel 的包裹引号；
+      // 出现在内容中间的引号是数据本身，原样留着
+      if (cell === '') {
+        line = line.slice(0, -1);
+        quoted = true;
+      } else cell += ch;
+    } else if (ch === '\t') cell = '';
+    else if (ch.trim()) cell += ch;
+  }
+  flush();
+  return out;
+}
+
+/** 一行 = 一台机器；`line` 是**看得见**的行号（空行不占号），预检报错按它点名 */
+export function parsePastedRows(text: string): (PastedRow & { line: number })[] {
+  return splitPastedLines(text).map((raw, i) => ({ ...parsePastedRow(raw), line: i + 1 }));
+}
+
 export function parsePastedRow(raw: string): PastedRow {
   const cells = splitCells(raw ?? '');
   const at = (i: number) => (cells[i] ?? '').trim();

@@ -1,37 +1,21 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import JsBarcode from 'jsbarcode';
-import { LABEL, formatLabelTime, formatMoney } from '../label';
+import '../label-print/label.css';
+import { LABEL, type LabelData, type LabelShow } from '../label';
+import { buildLabel } from '../label-print/build';
+import { fitLabel } from '../label-print/fit';
+import { useLabelPrefs, type LabelPrefs } from '../label-print/prefs';
 
-export interface LabelData {
-  sn: string;
-  /** 型号（商品名称） */
-  model: string;
-  /** CPU */
-  cpu?: string | null;
-  /** 显卡；空 = 核显 */
-  gpu?: string | null;
-  /** 内存，如 16G */
-  ram?: string | null;
-  /** 硬盘，如 512G */
-  disk?: string | null;
-  /** 入库时间（ISO 或 Date），显示规则见 formatLabelTime */
-  inboundAt?: string | Date | null;
-  /** 入库人 */
-  handler?: string | null;
-  /** 入库价（元） */
-  priceYuan?: number | null;
-}
-
-/**
- * 注：这里原来还有一个 export buildSpec()，是 specLine() 的第二份实现，
- * 而且拼法已经分叉（没有"核显"兜底、内存硬盘顺序也不同）。
- * 全站配置一行的唯一出处是 src/shared/spec.ts 的 specLine()，不要再在这里加第二个。
- */
+/** 1mm 在 96dpi 屏幕上的像素数（预览缩放比要用它换算，不读 offsetWidth） */
+const MM_PX = 96 / 25.4;
 
 let printRootEl: HTMLElement | null = null;
 
-/** 打印容器：挂在 body 下、在 #root 之外，这样打印时可以只让这一块参与排版 */
+/**
+ * 打印容器：挂在 body 下、在 #root 之外，这样打印时可以只让这一块参与排版。
+ * 它平时是**离屏可见**（visibility:hidden 而不是 display:none）—— 标签的自适应
+ * 排版要量宽度，display:none 的树里量出来全是 0，字号就无从缩起。
+ */
 function getPrintRoot(): HTMLElement {
   if (!printRootEl || !document.body.contains(printRootEl)) {
     printRootEl = document.createElement('div');
@@ -41,235 +25,84 @@ function getPrintRoot(): HTMLElement {
   return printRootEl;
 }
 
-/**
- * 真正用于打印的标签。
- * 渲染到 body 下的独立容器，打印时页面上其它元素 display:none，
- * 文档高度就只有一张标签，不会出现"打十几张重复标签"的问题。
- */
-export function PrintLabel({ data }: { data: LabelData | null }) {
-  if (!data) return null;
-  return createPortal(<SerialLabel data={data} preview={false} />, getPrintRoot());
+/** 纸面开关 = label.ts 的固定项 + 这台浏览器的三项偏好（合成一份，别在下游各拼各的） */
+function withPrefs(prefs: LabelPrefs): LabelShow {
+  return { ...LABEL.show, ...prefs };
 }
 
 /**
- * 序列号标签：50×30mm 热敏纸。
- *
- * 版式（从上到下）：
- *   ① 型号                大字加粗
- *   ② CPU · 显卡
- *   ③ 内存/硬盘      ¥价格  ← 左右分列
- *   ④ 入库时间      入库人  ← 左右分列
- *   ⑤ 条码（居中，宽度 96%，不顶纸边）
- *   ⑥ SN 文字（条码扫不出来时兜底）
- *
- * 只用纯黑，不依赖任何背景色。屏幕上等比预览，打印时由 print.css 钉到纸张左上角。
+ * 建一张真尺寸标签并跑自适应排版。
+ * 内容用命令式建 DOM：版式要「先量后改」（fit 会逐行改字号、必要时截断），
+ * 交给 React 渲染就得把测量结果再回流成 state，反而多一轮闪烁。
  */
-export default function SerialLabel({
-  data,
-  preview = true,
-}: {
-  data: LabelData;
-  preview?: boolean;
-}) {
-  const svgRef = useRef<SVGSVGElement>(null);
-  const [barcodeFailed, setBarcodeFailed] = useState(false);
+function LabelSheet({ data, show }: { data: LabelData; show: LabelShow }) {
+  const host = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = host.current;
+    if (!el) return;
+    const page = buildLabel(data, show);
+    el.replaceChildren(page);
+    fitLabel(page);
+  }, [data, show]);
+  return <div ref={host} />;
+}
+
+/**
+ * 真正用于打印的标签：**一批一个打印作业**。
+ *
+ * 渲染到 body 下的独立容器，打印时页面上其它元素 display:none，文档高度就只有这几张标签
+ * 的高度；每张标签靠 `label.css` 的 `break-after: page` 各占一页（N 张 = N 页）。
+ * 一次 `window.print()` 只弹**一个**打印框，不是 N 个。
+ */
+export function PrintLabel({ items }: { items: LabelData[] | null }) {
+  const [prefs] = useLabelPrefs();
+  const show = useMemo(() => withPrefs(prefs), [prefs]);
+  if (!items?.length) return null;
+  return createPortal(
+    <>
+      {items.map((d) => (
+        // 一批里 SN 不重复（服务端预检就拦了），拿它当键最稳；下标会让 fit 结果串到别的标签上
+        <LabelSheet key={d.sn} data={d} show={show} />
+      ))}
+    </>,
+    getPrintRoot(),
+  );
+}
+
+/**
+ * 序列号标签：100×30mm 热敏纸，版式见 `web/src/label.ts`（换纸改那里）。
+ *
+ * 屏上是预览：按真实毫米建好、量好字号，再用 transform 缩到放得下。
+ * 缩放必须用 transform 而不是 zoom —— fit 要量 clientWidth / offsetTop，
+ * zoom 会改动这些布局值在不同内核下的语义，transform 不会。
+ */
+export default function SerialLabel({ data }: { data: LabelData }) {
+  const box = useRef<HTMLDivElement>(null);
+  const [scale, setScale] = useState(1);
+  const [prefs] = useLabelPrefs();
+  const show = useMemo(() => withPrefs(prefs), [prefs]);
 
   useEffect(() => {
-    const svg = svgRef.current;
-    if (!svg || !LABEL.show.barcode || !data.sn) return;
+    const el = box.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const fit = () => setScale(Math.min(1, el.clientWidth / (LABEL.widthMm * MM_PX)));
+    fit();
+    const ro = new ResizeObserver(fit);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
-    try {
-      JsBarcode(svg, data.sn, {
-        format: LABEL.barcode.format,
-        width: 2,
-        height: 90,
-        displayValue: false,
-        margin: 0,
-        background: '#ffffff',
-        lineColor: '#000000',
-      });
-
-      // 让条码随标签宽度自适应：把 px 尺寸转成 viewBox，再由 CSS 决定实际大小
-      const w = Number(svg.getAttribute('width'));
-      const h = Number(svg.getAttribute('height'));
-      if (w > 0 && h > 0) {
-        svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
-        svg.removeAttribute('width');
-        svg.removeAttribute('height');
-      }
-      svg.setAttribute('preserveAspectRatio', 'none');
-      setBarcodeFailed(false);
-    } catch {
-      // SN 里出现 CODE128 不支持的字符时，退化成纯文字标签，不至于打空白
-      setBarcodeFailed(true);
-    }
-  }, [data.sn]);
-
-  const { show, fontPt } = LABEL;
-
-  const gpu = data.gpu?.trim() ? data.gpu.trim() : '核显';
-  const memory = [data.ram, data.disk].filter(Boolean).join('/');
-  const specLine = [show.cpu ? data.cpu : '', show.gpu ? gpu : ''].filter(Boolean).join(' · ');
-  const price = show.price ? formatMoney(data.priceYuan) : '';
-  const when = show.date ? formatLabelTime(data.inboundAt) : '';
+  const w = LABEL.widthMm * MM_PX;
+  const h = LABEL.heightMm * MM_PX;
 
   return (
-    <div
-      className={`serial-label${preview ? ' serial-label-preview' : ''}`}
-      style={{
-        width: `${LABEL.widthMm}mm`,
-        height: `${LABEL.heightMm}mm`,
-        padding: `${LABEL.paddingMm}mm`,
-        boxSizing: 'border-box',
-        display: 'flex',
-        flexDirection: 'column',
-        gap: '0.3mm',
-        overflow: 'hidden',
-        background: '#ffffff',
-        color: '#000000',
-        fontFamily: '"Microsoft YaHei", "PingFang SC", "Noto Sans SC", sans-serif',
-        lineHeight: 1.12,
-        // 热敏打印：纯黑、不做抗锯齿灰阶
-        WebkitFontSmoothing: 'none',
-        printColorAdjust: 'exact',
-      }}
-    >
-      {/* 打印时指定纸张尺寸，改 label.ts 的宽高即可 */}
-      <style>{`@page { size: ${LABEL.widthMm}mm ${LABEL.heightMm}mm; margin: ${LABEL.pageMarginMm}mm; }`}</style>
-
-      {/* ① 型号 */}
-      {show.model && (
-        <div
-          style={{
-            fontSize: `${fontPt.model}pt`,
-            fontWeight: 700,
-            whiteSpace: 'nowrap',
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-            flex: '0 0 auto',
-          }}
-        >
-          {data.model}
+    <div ref={box} style={{ width: '100%', maxWidth: w }}>
+      {/* 只是预览：打印正文是 #print-root 里那一张，这里再画一张会打出两张 */}
+      <div className="label-preview" style={{ width: w * scale, height: h * scale, overflow: 'hidden' }}>
+        <div style={{ width: w, height: h, transform: `scale(${scale})`, transformOrigin: 'top left' }}>
+          <LabelSheet data={data} show={show} />
         </div>
-      )}
-
-      {/* ② CPU · 显卡 */}
-      {specLine && (
-        <div
-          style={{
-            fontSize: `${fontPt.spec}pt`,
-            fontWeight: 600,
-            whiteSpace: 'nowrap',
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-            flex: '0 0 auto',
-          }}
-        >
-          {specLine}
-        </div>
-      )}
-
-      {/* ③ 内存/硬盘 + 价格：硬盘可能很长（512G+1T机械硬盘），让它省略，价格必须完整 */}
-      {(memory || price) && (
-        <div
-          style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'baseline',
-            gap: '1.5mm',
-            fontSize: `${fontPt.meta}pt`,
-            fontWeight: 600,
-            flex: '0 0 auto',
-            minWidth: 0,
-          }}
-        >
-          <span
-            style={{
-              flex: '1 1 auto',
-              minWidth: 0,
-              whiteSpace: 'nowrap',
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-            }}
-          >
-            {memory}
-          </span>
-          {price && <span style={{ flex: '0 0 auto', fontWeight: 700 }}>{price}</span>}
-        </div>
-      )}
-
-      {/* ④ 入库时间 + 入库人：时间优先完整，姓名过长则省略 */}
-      {(when || (show.handler && data.handler)) && (
-        <div
-          style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'baseline',
-            gap: '1.5mm',
-            fontSize: `${fontPt.meta}pt`,
-            fontWeight: 600,
-            flex: '0 0 auto',
-            minWidth: 0,
-          }}
-        >
-          <span style={{ flex: '0 0 auto', whiteSpace: 'nowrap' }}>{when}</span>
-          {show.handler && data.handler && (
-            <span
-              style={{
-                flex: '1 1 auto',
-                minWidth: 0,
-                textAlign: 'right',
-                whiteSpace: 'nowrap',
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-              }}
-            >
-              {data.handler}
-            </span>
-          )}
-        </div>
-      )}
-
-      {/* ⑤ 条码：占满剩余高度，宽度 96% 居中，不顶纸边 */}
-      {show.barcode && !barcodeFailed && (
-        <div
-          style={{
-            flex: '1 1 auto',
-            minHeight: '6mm',
-            display: 'flex',
-            alignItems: 'stretch',
-            justifyContent: 'center',
-            paddingTop: '0.4mm',
-          }}
-        >
-          <svg
-            ref={svgRef}
-            style={{
-              width: `${LABEL.barcode.widthPct}%`,
-              height: '100%',
-              display: 'block',
-            }}
-          />
-        </div>
-      )}
-
-      {/* ⑥ SN 文字 */}
-      {show.sn && (
-        <div
-          style={{
-            fontSize: `${fontPt.sn}pt`,
-            fontWeight: 700,
-            fontFamily: 'Consolas, "Courier New", monospace',
-            textAlign: 'center',
-            letterSpacing: '0.12mm',
-            whiteSpace: 'nowrap',
-            overflow: 'hidden',
-            flex: '0 0 auto',
-          }}
-        >
-          {data.sn}
-        </div>
-      )}
+      </div>
     </div>
   );
 }

@@ -5,6 +5,7 @@ import { useAuth } from './auth';
 import ErrorBoundary from './components/ErrorBoundary';
 import AppShell, { NAV, type NavKey } from './ui/AppShell';
 import Login from './pages/Login';
+import Decode from './pages/Decode';
 import Screen from './pages/Screen';
 import Inbound from './pages/Inbound';
 import Outbound from './pages/Outbound';
@@ -85,8 +86,17 @@ function Shell() {
   );
 }
 
+/**
+ * 不需要登录就能打开的路径。
+ * 标签解码页给"拿着手机扫标签"的人用，他们不会先有一个仓库账号；
+ * 这一页只把码本身解出来，不读任何库存数据，所以没有可越权的东西。
+ */
+const PUBLIC_PATHS = ['/decode'];
+
 export default function App() {
   const { user } = useAuth();
+  const { pathname } = useLocation();
+  if (PUBLIC_PATHS.includes(pathname)) return <Decode />;
   if (!user) return <Login />;
   return (
     <Routes>

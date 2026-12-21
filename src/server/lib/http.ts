@@ -45,12 +45,18 @@ export function localEndpointAllowed(req: FastifyRequest): boolean {
 export class AppError extends Error {
   statusCode: number;
   code: string;
+  /**
+   * 随错误一起回给前端的结构化内容（批量预检那种"哪几行错、错在哪"）。
+   * 只有 message 的话，界面只能弹一句"参数有误"，人得一行一行试才知道错在哪。
+   */
+  data?: unknown;
 
-  constructor(message: string, statusCode = 400, code = 'BAD_REQUEST') {
+  constructor(message: string, statusCode = 400, code = 'BAD_REQUEST', data?: unknown) {
     super(message);
     this.name = 'AppError';
     this.statusCode = statusCode;
     this.code = code;
+    this.data = data;
   }
 }
 

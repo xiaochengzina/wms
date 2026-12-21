@@ -138,6 +138,8 @@ export function expandOrder(o: OrderRow, direction: 'IN' | 'OUT'): HistoryRow[] 
       product: l.product ?? null,
       amountCents: unitCents,
       remark: l.remark ?? orderRemark,
+      // 批量入库时收货人是**逐行**的（一批可能不止一个人收）；读不到再退回单据那一份
+      handler: 'unitCostCents' in l ? l.handler ?? null : null,
     }));
   });
 
@@ -169,6 +171,8 @@ export function expandOrder(o: OrderRow, direction: 'IN' | 'OUT'): HistoryRow[] 
     amountCents: c.amountCents,
     product: c.product,
     remark: c.remark,
+    // 行上有收货人就用行的；没有（老数据、单机入库）就保留 shell 里单据那一份
+    handler: direction === 'IN' ? c.handler ?? shell.handler : null,
   }));
 }
 

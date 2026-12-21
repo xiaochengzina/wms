@@ -55,6 +55,7 @@ export default function Outbound() {
             itemCount={s.items.length}
             snsCount={s.sns.length}
             tooMany={s.tooMany}
+            rejected={s.rejected}
             showWaiting={s.showWaiting}
             hasNotices={s.hasNotices}
             problemCount={s.problems.length}

@@ -12,6 +12,7 @@ import { api } from '../../api';
 import type { LedgerRow, ScreenData, SerialItem } from '../../types';
 import { LIMITS, SERIAL_STATUS } from '@shared/constants';
 import { heatRange } from '../../utils';
+import { snFromScan } from '@shared/label-payload';
 import { stockKey } from '../../queryKeys';
 import { dayLabel, niceCeil } from './Trend';
 
@@ -76,8 +77,15 @@ export function useScreenState() {
   const heatAll = useMemo(() => heatRange((data?.locations ?? []).map((l) => l.qty)), [data?.locations]);
 
   const locate = async (raw?: string) => {
-    const sn = (raw ?? keyword).trim().toUpperCase();
-    if (!sn) return;
+    const text = (raw ?? keyword).trim();
+    if (!text) return;
+    // 扫码枪扫到自家标签的二维码会拿到一串混淆文本；还原成序列号再查，
+    // 与相机那条通道同一个判据（src/shared/label-payload.ts）
+    const sn = snFromScan(text);
+    if (!sn) {
+      message.warning('扫到的内容里没有序列号（不是本系统的标签码，也不像一个序列号）');
+      return;
+    }
     setLocating(true);
     setMiss(null);
     setHit(null);

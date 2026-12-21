@@ -1,0 +1,109 @@
+/* 入库标签本体（100×30mm 纸 / 30×100 竖版画布，转 90° 来读）与打印规则。
+   这个文件里的尺寸一律用毫米，改这里就是改标签的物理版式。
+   纸张长/短边只在下面 :root 里定义一次：fit.ts 与 @page 都从这里读，别处不再写死。 */
+
+:root {
+  --labelPad: 2mm; /* 竖版画布内边距 */
+  --labelGap: 0.9mm; /* 行间距，整体缩小时会跟着缩 */
+
+  /* 换纸只改这两行。页面盒子比纸小 0.1mm，免得边缘压线被挤到下下页 */
+  --sheetW: 100mm;
+  --sheetH: 30mm;
+  --pageW: calc(var(--sheetW) - 0.1mm);
+  --pageH: calc(var(--sheetH) - 0.1mm);
+
+  /* 竖版画布 = 纸的短边当宽、长边当高，排完再整体旋转 90° 折进纸里 */
+  --canvasW: var(--sheetH);
+  --canvasH: var(--sheetW);
+}
+
+.page {
+  width: var(--pageW);
+  height: var(--pageH);
+  position: relative;
+  overflow: hidden;
+  background: #fff;
+}
+
+/* 竖版画布：30 宽 × 100 高的「流式」排版，再整体旋转 90° 折进 100×30 的标签。
+   用流式而不是绝对定位，是为了让高度随内容变化——行与行之间靠 gap 撑开，
+   内容变多时自动整体缩小，永远不会顶出标签。
+
+   锚点必须用 bottom: 0，不能用 top: 0：画布 100mm 高、盒子只有 29.9mm，
+   top:0 会让画布向下溢出 70.1mm，而 Chrome 分页看的是溢出方向——它会认为
+   「后面还有内容」，把这一段画到纸外（实测末页会多出整张标签的下半截）。
+   改成向上溢出，盒子下边缘贴住纸边，分页就看不到任何待排放的内容。
+   旋转量跟着平移补回来，视觉位置不变（平移量已写成变量，纸变长不用改公式）。 */
+.portrait {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: var(--canvasW);
+  height: var(--canvasH);
+  padding: var(--labelPad) var(--labelPad);
+  display: flex;
+  flex-direction: column;
+  gap: var(--labelGap);
+  overflow: hidden;
+  transform-origin: 0 0;
+}
+/* 画布原点在 (0, 纸高−画布高)：rot90 往右下折，rot270 往左上折 */
+.rot90 {
+  transform: rotate(90deg) translate(calc(var(--canvasH) - var(--pageH)), calc(-1 * var(--canvasH)));
+}
+.rot270 {
+  transform: rotate(270deg) translate(calc(-1 * var(--canvasH)), 0mm);
+}
+
+.ln {
+  flex: none;
+  overflow: hidden;
+  color: #000;
+  text-align: left;
+  line-height: 1.15;
+  white-space: nowrap;
+  overflow-wrap: break-word; /* 折行时优先在空格处断，别把「R7-7840」劈成两半 */
+}
+.divider {
+  flex: none;
+  border-top: 0.3mm solid #000;
+  margin: 0;
+}
+
+/* 码组：条码与二维码打包成一个块，内部固定间距——分开排会被 fit 的
+   space-between 摊到两端、彼此贴住（皮肤实测踩过） */
+.syms {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2.5mm;
+}
+.syms svg {
+  display: block;
+}
+
+/* 屏幕上的预览：按真实尺寸画，外面套一层 transform 缩放到容器宽度。
+   缩放必须用 transform 而不是 zoom —— fit.ts 要量 clientWidth/offsetTop，
+   zoom 会改动这些布局值在不同内核下的语义，transform 不会。 */
+.label-preview {
+  outline: 1px dashed #d9d9d9;
+  outline-offset: 2px;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
+}
+
+@media print {
+  .page {
+    outline: none;
+    margin: 0;
+    contain: paint; /* 旋转前 100mm 高的画布不许参与分页 */
+    break-inside: avoid;
+    page-break-inside: avoid;
+    break-after: page;
+    page-break-after: always;
+  }
+  .page:last-child {
+    break-after: auto;
+    page-break-after: auto;
+  }
+}

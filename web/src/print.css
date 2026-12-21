@@ -1,18 +1,29 @@
 /* ==========================================================================
    打印标签专用样式。
-   
-   关键点：打印时其它内容必须 display:none（完全不参与排版），
+
+   关键点一：打印时其它内容必须 display:none（完全不参与排版），
    而不是 visibility:hidden。
    —— 用 visibility 隐藏时，元素仍然占着排版空间，整个页面会被切成十几页，
       而 position:fixed 的标签会在每一页都画一次，结果就是打出一堆重复标签。
-   
    所以标签单独挂到 body 下的 #print-root 里，打印时只让它参与排版，
    文档高度就只有一张标签的高度，必然只有一页。
+
+   关键点二：#print-root 平时**不能**是 display:none。
+   标签的自适应排版（label-print/fit.ts）要量画布宽度和行高才能决定字号，
+   display:none 的树里这些值全是 0 —— 于是标签会按最小字号建出来，
+   屏幕上看着正常（那是另一棵预览树），打出来却是缩成一团。
+   这里用离屏 + visibility:hidden：不占版面、不参与绘制，但照样参与布局。
    ========================================================================== */
 
-/* 平时不显示，也不占位置 */
 #print-root {
-  display: none;
+  position: fixed;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  pointer-events: none;
 }
 
 @media print {
@@ -31,21 +42,15 @@
   }
 
   #print-root {
-    display: block !important;
-    position: static !important;
-    margin: 0 !important;
-    padding: 0 !important;
+    position: static;
+    width: auto;
+    height: auto;
+    overflow: visible;
+    visibility: visible;
   }
 
   * {
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
   }
-}
-
-/* 屏幕上的预览：按真实尺寸显示，加个虚线框方便看边界 */
-.serial-label-preview {
-  outline: 1px dashed #d9d9d9;
-  outline-offset: 2px;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
 }

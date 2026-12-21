@@ -1,15 +1,20 @@
 /**
- * 标签打印效果检查。
- * 用浏览器的 print 媒体模拟，把视口设成 50×30mm 对应的像素，
- * 截图即为"真正打出来"的样子（不用接打印机）。
+ * 标签打印效果检查（100×30mm 版式）。
+ *
+ * 守住的几件事：
+ *   - 一张标签只占一页（多页 = 同一张纸重复打印）
+ *   - 纸面行集与设置页三项开关一致（默认只印 6 行，勾了才多）
+ *   - 短 SN 出一维码；超过 6 位的 SN 走"提示行"而不是硬画一条扫不出来的码
+ *   - 二维码恒在，且模块宽锁在 203dpi 栅格上
  *
  * 运行：node scripts/label-check.mjs
  */
-import { launchBrowser, WAIT } from './lib/browser.mjs';
+import { launchBrowser } from './lib/browser.mjs';
 import { checkTarget } from './lib/instance.mjs';
+import { cleanupDbUrl } from './lib/db-url.mjs';
+import { PRINT_STUB, loginToInbound, inboundRow } from './lib/label-flow.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
-import { cleanupDbUrl } from './lib/db-url.mjs';
 
 // 标签版式是渲染出来的结果，必须跑在当前前端代码上：自建临时实例 + 按需重建 dist/web
 const inst = await checkTarget({ name: 'label', web: true });
@@ -18,94 +23,126 @@ const OUT = path.resolve('.artifacts');
 fs.mkdirSync(OUT, { recursive: true });
 
 const stamp = Date.now().toString(36).toUpperCase().slice(-4);
-// 用真实长度的 SN（联想/戴尔的机器一般是 8~12 位）验证条码密度
-const SN = `PF${stamp}${Math.random().toString(36).toUpperCase().slice(2, 6)}`;
-const MODEL = `ThinkPad X1 Carbon Gen 12 标签测试`;
+const SHORT_SN = `L${stamp}`; // 5~6 位：一维码该画出来
+const LONG_SN = `L${stamp}XYZW`; // 超出 6 位：该退化成提示行
+const MODEL_A = `版式检查型号甲${stamp}`;
+const MODEL_B = `版式检查型号乙${stamp}`;
+const row = (model, sn) =>
+  `2026-11-22\t${model}\ti7-1365U\tRTX 4050\t16+512\t3800\t${sn}\t张三\t\t\t\t客户预留`;
 
 const browser = await launchBrowser();
 const context = await browser.newContext({ viewport: { width: 1600, height: 900 }, locale: 'zh-CN' });
-
-// 拦截 window.print，否则无头浏览器会卡在打印对话框
-await context.addInitScript(() => {
-  window.print = () => {
-    window.__printed = (window.__printed || 0) + 1;
-  };
-});
-
+await context.addInitScript(PRINT_STUB);
 const page = await context.newPage();
-page.on('pageerror', (e) => console.log('  ! 页面异常:', e.message));
+const errors = [];
+page.on('pageerror', (e) => errors.push(e.message));
 
-await page.goto(BASE, { waitUntil: 'networkidle' });
-await page.getByPlaceholder('用户名').fill('admin');
-await page.getByPlaceholder('密码').fill('123456');
-await page.getByRole('button', { name: /登\s*录/ }).click();
-await page.getByText('在库机器', { exact: true }).waitFor({ timeout: WAIT });
+await loginToInbound(page, BASE);
 
-await page.locator('.ant-menu-item', { hasText: '入库' }).first().click();
-await page.getByText('粘贴 Excel 里的一整行').first().waitFor({ timeout: WAIT });
+const problems = [];
+const check = (ok, msg) => {
+  console.log(`  ${ok ? '✓' : '✗'} ${msg}`);
+  if (!ok) problems.push(msg);
+};
 
-const row = `2026-11-22\t${MODEL}\ti7-1365U\t\t32+1T\t8999\t${SN}\t张三\t\t\t\t标签测试`;
-await page.locator('textarea').first().fill(row);
-await page.waitForTimeout(500);
-await page.getByText('A-01-01', { exact: true }).first().click();
-await page.getByRole('button', { name: '确认入库' }).click();
-await page.getByText(/已入库 · 单据/).first().waitFor({ timeout: WAIT });
-await page.waitForTimeout(900);
+// ---------------------------------------------------------------- ① 默认纸面（三项关）
+console.log('\n① 默认纸面（价格 / 入库人 / 备注 都关着）');
+const a = await inboundRow(page, row(MODEL_A, SHORT_SN));
+console.log(`  标签 ${a?.page.w}×${a?.page.h}mm，行：${a?.lines.map((l) => l.key).join('、')}`);
+check(a?.page.w === 99.9 && a?.page.h === 29.9, `纸张应为 100×30mm（量得 ${a?.page.w}×${a?.page.h}）`);
+check(
+  ['model', 'cpu', 'gpu', 'memory', 'sn', 'date'].every((k) => a?.lines.some((l) => l.key === k)),
+  '型号 / CPU / 显卡 / 配置 / SN / 入库时间 六行都要在',
+);
+check(['price', 'handler', 'remark'].every((k) => (a?.skipped || '').includes(k)), '三项开关关着 → 三行都不进版式');
+check(!!a?.barcode, `短 SN（${SHORT_SN}）应画出一维码`);
+check(!!a?.qr, '二维码恒在');
+check(!a?.lines.some((l) => l.cut), '内容不该被截断（fit 会先缩字号）');
+check(!a?.warn, `无告警（实得「${a?.warn}」）`);
 
-const printed = await page.evaluate(() => window.__printed ?? 0);
-console.log(`  window.print 被调用 ${printed} 次（自动打印）`);
+// ---------------------------------------------------------------- ② 勾上三项再补打
+// 走真实界面（系统设置 → 标签打印），而不是直接写 localStorage：
+// 偏好存在这台浏览器里，换页之后还得生效，这条也要一起验。
+console.log('\n② 在设置页打开三项开关 → 单据中心补打');
+await page.locator('.ant-menu-item', { hasText: '系统设置' }).first().click();
+await page.getByRole('tab', { name: /标签打印/ }).click();
+for (const label of ['纸面印价格', '纸面印入库人', '纸面印备注']) {
+  await page.getByRole('switch', { name: label }).click();
+}
+await page.locator('.ant-menu-item', { hasText: '单据中心' }).first().click();
+await page.getByPlaceholder('扫码枪扫一下，或输入 / 粘贴序列号').fill(SHORT_SN);
+await page.getByRole('button', { name: '查履历' }).click();
+const beforeReprint = await page.evaluate(() => window.__printed ?? 0);
+await page.getByRole('button', { name: '打印这张标签' }).waitFor({ timeout: 45_000 });
+await page.getByRole('button', { name: '打印这张标签' }).click();
+await page.waitForFunction((n) => (window.__printed ?? 0) > n, beforeReprint, { timeout: 45_000 }).catch(() => {});
+const b = await page.evaluate(() => window.__snap);
+console.log(`  行：${b?.lines.map((l) => l.key).join('、')}`);
+check(
+  ['price', 'handler', 'remark'].every((k) => b?.lines.some((l) => l.key === k)),
+  '勾上之后价格 / 入库人 / 备注 三行进版式',
+);
+check(b?.lines.some((l) => l.key === 'price' && l.text.includes('¥3,800')), '价格行用界面的金额口径（¥3,800）');
+check(!b?.lines.some((l) => l.cut), '九行仍然放得下（100×30 纸）');
 
-await page.screenshot({ path: path.join(OUT, '12-label-preview.png') });
+// ---------------------------------------------------------------- ③ 超长 SN 的退化
+console.log('\n③ 超过 6 位的 SN');
+// 上一步跳去了设置页与单据中心，回到入库页再走一次粘贴入库
+await page.locator('.ant-menu-item', { hasText: '收货入库' }).first().click();
+await page.getByText('粘贴 Excel 里的一整行').first().waitFor({ timeout: 45_000 });
+const c = await inboundRow(page, row(MODEL_B, LONG_SN));
+console.log(`  行：${c?.lines.map((l) => l.key).join('、')}；warn：${c?.warn || '(无)'}`);
+check(!c?.barcode, `长 SN（${LONG_SN}）不该硬画一条扫不出来的码`);
+check(!!c?.qr, '二维码仍然在');
+check(
+  !!c?.lines.some((l) => l.key === '条码' && l.text === 'SN长度超出无法生成'),
+  '原位置要有「SN长度超出无法生成」这一行，不能静默少一块',
+);
+check(/未生成条码/.test(c?.warn ?? ''), '退化原因要留在 dataset 上（自检与排查都靠它）');
 
-// 关键一步：模拟打印媒体，视口设成 50mm × 30mm（96dpi 下 1mm = 3.7795px）
-const MM = 3.7795275591;
+// ---------------------------------------------------------------- ④ 真实页数
+// 队列印完就清空 #print-root，此刻它是空的；把刚才那张原样放回去再生成 PDF，
+// 量到的才是"真会出纸的那一张"的页数（直接 pdf() 会得到一张空白页 = 假绿）。
+await page.evaluate((html) => {
+  const root = document.getElementById('print-root');
+  if (root) root.innerHTML = html;
+}, b.html);
 await page.emulateMedia({ media: 'print' });
-await page.setViewportSize({ width: Math.round(50 * MM), height: Math.round(30 * MM) });
-await page.waitForTimeout(500);
+await page.setViewportSize({ width: 378, height: 113 }); // 100×30mm @96dpi
+await page.waitForTimeout(300);
 await page.screenshot({ path: path.join(OUT, '13-label-printed.png') });
-
-// 数一下实际会打出几页（必须是 1 页，否则就是重复打印）
 const pdf = await page.pdf({ preferCSSPageSize: true, printBackground: true });
 const pages = (pdf.toString('latin1').match(/\/Type\s*\/Page[^s]/g) ?? []).length;
-console.log('  打印页数:', pages);
-if (pages !== 1) {
-  console.log('  ✗ 页数不为 1，标签会被重复打印');
-  process.exitCode = 1;
-}
-
-// 量一下实际尺寸与可见元素
-const metrics = await page.evaluate(() => {
-  // 打印用的标签在 #print-root 里；页面上那张预览此时是 display:none，不要量它
-  const el = document.querySelector('#print-root .serial-label') ?? document.querySelector('.serial-label');
-  if (!el) return { found: false };
-  const r = el.getBoundingClientRect();
-  return {
-    found: true,
-    width: Math.round((r.width / 3.7795275591) * 10) / 10,
-    height: Math.round((r.height / 3.7795275591) * 10) / 10,
-    left: Math.round(r.left),
-    top: Math.round(r.top),
-    inPrintRoot: !!document.querySelector('#print-root .serial-label'),
-    barcode: !!el.querySelector('svg'),
-  };
+// MediaBox 是 PDF 自己的页面尺寸（pt，1pt = 1/72in），它才是"驱动里会看到多大的纸"
+const media = /\/MediaBox\s*\[\s*0\s+0\s+([\d.]+)\s+([\d.]+)/.exec(pdf.toString('latin1'));
+const ptToMm = (v) => +((Number(v) * 25.4) / 72).toFixed(1);
+console.log(`\n④ 打印页数: ${pages}，PDF 纸张 ${media ? `${ptToMm(media[1])}×${ptToMm(media[2])}mm` : '(读不到)'}`);
+check(pages === 1, `单张标签必须只占一页（实得 ${pages} 页）`);
+check(media && Math.abs(ptToMm(media[1]) - 100) < 0.6 && Math.abs(ptToMm(media[2]) - 30) < 0.6,
+  `PDF 纸张应为 100×30mm（实得 ${media ? `${ptToMm(media[1])}×${ptToMm(media[2])}` : '读不到'}）`);
+await page.evaluate(() => {
+  const root = document.getElementById('print-root');
+  if (root) root.innerHTML = '';
 });
-console.log('  标签尺寸:', `${metrics.width}mm × ${metrics.height}mm`);
-console.log('  位置:', `left=${metrics.left}px top=${metrics.top}px`);
-console.log('  在打印容器内:', metrics.inPrintRoot);
-console.log('  条码已生成:', metrics.barcode);
+await page.emulateMedia({ media: 'screen' });
+await page.setViewportSize({ width: 1600, height: 900 });
+await page.screenshot({ path: path.join(OUT, '12-label-preview.png') });
 
+check(errors.length === 0, `页面无脚本异常（实得 ${errors[0] ?? '无'}）`);
 await browser.close();
 
-// 清理测试数据
+// ---------------------------------------------------------------- 清理
 const login = await fetch(`${BASE}/api/auth/login`, {
   method: 'POST',
   headers: { 'Content-Type': 'application/json' },
   body: JSON.stringify({ username: 'admin', password: '123456' }),
 });
 const cookie = login.headers.getSetCookie().find((c) => c.startsWith('wms_sid='))?.split(';')[0];
-const serials = await fetch(`${BASE}/api/stock/serials?q=${encodeURIComponent(SN)}`, { headers: { Cookie: cookie } }).then((r) => r.json());
-const orderNo = serials.items?.[0]?.inboundOrderNo;
-if (orderNo) {
+for (const sn of [SHORT_SN, LONG_SN]) {
+  const serials = await fetch(`${BASE}/api/stock/serials?q=${encodeURIComponent(sn)}`, { headers: { Cookie: cookie } }).then((r) => r.json());
+  const hit = (serials.items ?? []).find((x) => x.sn === sn);
+  const orderNo = hit?.inboundOrderNo;
+  if (!orderNo) continue;
   const list = await fetch(`${BASE}/api/inbound?q=${encodeURIComponent(orderNo)}`, { headers: { Cookie: cookie } }).then((r) => r.json());
   const target = (list.items ?? []).find((o) => o.orderNo === orderNo);
   if (target) {
@@ -118,17 +155,27 @@ const { PrismaClient } = await import('@prisma/client');
 // 同 ui-check：清理段跟着本次实跑的库走，不能钉死在默认库
 process.env.DATABASE_URL = cleanupDbUrl();
 const prisma = new PrismaClient();
-const stale = await prisma.product.findMany({ where: { name: { startsWith: MODEL } } });
-for (const p of stale) {
-  const used = await prisma.serialItem.count({ where: { productId: p.id } });
-  if (used > 0) continue;
-  // 撤销单据后流水仍引用商品，必须一起清掉，否则外键报错
-  await prisma.stockLedger.deleteMany({ where: { productId: p.id } });
-  await prisma.stockBalance.deleteMany({ where: { productId: p.id } });
-  await prisma.outboundLine.deleteMany({ where: { productId: p.id } });
-  await prisma.inboundLine.deleteMany({ where: { productId: p.id } });
-  await prisma.product.delete({ where: { id: p.id } });
+for (const name of [MODEL_A, MODEL_B]) {
+  const stale = await prisma.product.findMany({ where: { name: { startsWith: name } } });
+  for (const p of stale) {
+    const used = await prisma.serialItem.count({ where: { productId: p.id } });
+    if (used > 0) continue;
+    // 撤销单据后流水仍引用商品，必须一起清掉，否则外键报错
+    await prisma.stockLedger.deleteMany({ where: { productId: p.id } });
+    await prisma.stockBalance.deleteMany({ where: { productId: p.id } });
+    await prisma.outboundLine.deleteMany({ where: { productId: p.id } });
+    await prisma.inboundLine.deleteMany({ where: { productId: p.id } });
+    await prisma.product.delete({ where: { id: p.id } });
+  }
+  console.log(`  已清理测试型号 ${stale.length} 个`);
 }
-console.log(`  已清理测试型号 ${stale.length} 个`);
 await prisma.$disconnect();
 await inst.stop();
+
+console.log('');
+if (problems.length) {
+  for (const p of problems) console.log(`✗ ${p}`);
+  process.exitCode = 1;
+} else {
+  console.log('✓ 标签版式与打印链路正确');
+}

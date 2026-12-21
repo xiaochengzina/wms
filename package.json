@@ -1,6 +1,6 @@
 {
   "name": "wms-laptop",
-  "version": "0.1.9",
+  "version": "0.2.0",
   "private": true,
   "description": "笔记本电脑仓库管理系统 (Warehouse Management System for Laptops)",
   "type": "module",
@@ -97,6 +97,7 @@
     "jsbarcode": "^3.12.3",
     "playwright-core": "^1.65.1",
     "prisma": "^6.19.3",
+    "qrcode-generator": "^2.0.4",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "react-router-dom": "^6.30.6",

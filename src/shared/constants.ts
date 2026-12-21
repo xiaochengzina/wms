@@ -376,6 +376,8 @@ export const LIMITS = {
   serialResolve: 500,
   /** 盘点一次登记多少条扫码结果 */
   stocktakeScan: 2000,
+  /** 批量入库一次最多多少台（粘贴多行 → 一张单） */
+  batchInbound: 500,
   /** 导出接口的行数上限，超出时在响应头标记截断，不静默丢行 */
   exportRows: 20_000,
   /** /options 商品下拉条数上限，超限返回 productsTruncated=true 让界面明示 */

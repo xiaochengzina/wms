@@ -21,6 +21,7 @@ import { handlerFromRemark, orderHandler } from '../../../shared/remark.ts';
 export async function attachHandler<
   T extends { remark: string | null; inboundOrderNo: string | null },
 >(items: T[]) {
+  const sns = Array.from(new Set(items.map((i) => (i as { sn?: string }).sn).filter(Boolean))) as string[];
   const orderNos = Array.from(new Set(items.map((i) => i.inboundOrderNo).filter(Boolean))) as string[];
   const orders = orderNos.length
     ? await prisma.inboundOrder.findMany({
@@ -28,11 +29,30 @@ export async function attachHandler<
         select: { orderNo: true, handler: true, extra: true, remark: true },
       })
     : [];
+  // 批量入库时"谁收的这台"是**逐行**的（一批可能不止一个人收货），真相在 `InboundLine.handler`。
+  // 一次整批改一条查询：逐台查就是每台一次往返，而这里服务的是列表接口。
+  // 只按 sn + 单号过滤，不掺否定条件 —— `in:[长列表]` 与同层否定写在一条里会撞 P2029。
+  const lineRows = sns.length
+    ? await prisma.inboundSerial.findMany({
+        where: { sn: { in: sns } },
+        select: { sn: true, line: { select: { handler: true, order: { select: { orderNo: true } } } } },
+      })
+    : [];
+  const lineHandler = new Map(
+    lineRows.map((r) => [`${r.sn}|${r.line.order.orderNo}`, r.line.handler] as const),
+  );
   const orderByNo = new Map(orders.map((o) => [o.orderNo, o]));
   return items.map((i) => {
     const stripped = handlerFromRemark(i.remark);
     const order = i.inboundOrderNo ? orderByNo.get(i.inboundOrderNo) : undefined;
-    return { ...i, handler: (order ? orderHandler(order) : null) ?? stripped.handler, remark: stripped.remark };
+    const fromLine = i.inboundOrderNo
+      ? lineHandler.get(`${(i as { sn?: string }).sn ?? ''}|${i.inboundOrderNo}`) ?? null
+      : null;
+    return {
+      ...i,
+      handler: fromLine ?? (order ? orderHandler(order) : null) ?? stripped.handler,
+      remark: stripped.remark,
+    };
   });
 }
 

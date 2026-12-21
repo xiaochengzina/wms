@@ -12,6 +12,7 @@ import { buildListWhere } from './inbound/list.ts';
 import { normalizeLines, orderSchema, validateRefs } from './inbound/draft.ts';
 import { createQuickInbound, quickSchema } from './inbound/quick.ts';
 import { createReturnInbound, returnSchema } from './inbound/return.ts';
+import { batchSchema, createBatchInbound } from './inbound/batch.ts';
 
 /**
  * 入库。
@@ -138,6 +139,36 @@ export default async function inboundRoutes(app: FastifyInstance) {
       },
       location: { id: r.location.id, code: r.location.code, name: r.location.name },
       createdProduct: r.created,
+    };
+  });
+
+  /**
+   * 批量入库：一次粘贴多行 → **一张单 N 台**（解析、整批预检、建单、确认在 `inbound/batch.ts`）。
+   * 预检不通过时 400 的 `data.rows` 带逐行原因，界面按行号点名，一批里一台都不会落库。
+   */
+  app.post('/batch', { preHandler: requirePermission('inbound:write') }, async (req) => {
+    const user = currentUser(req);
+    const body = parse(batchSchema, req.body);
+    const r = await createBatchInbound(body, user);
+
+    await writeAudit(req, {
+      action: 'INBOUND_BATCH',
+      targetType: 'InboundOrder',
+      targetId: r.order.id,
+      detail: { orderNo: r.order.orderNo, qty: r.qty, lines: r.lineCount, createdProducts: r.createdProducts },
+    });
+
+    return {
+      id: r.order.id,
+      orderNo: r.order.orderNo,
+      qty: r.qty,
+      lineCount: r.lineCount,
+      createdProducts: r.createdProducts,
+      bizDate: r.bizDate,
+      handler: r.order.handler,
+      location: { id: r.location.id, code: r.location.code, name: r.location.name },
+      // 逐台回吐：界面上"打印这 N 张标签"要拿这些内容去建标签，不能再按单号查一遍
+      serials: r.serials,
     };
   });
 

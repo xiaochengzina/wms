@@ -52,6 +52,7 @@ export const ACTION_LABELS: Record<string, string> = {
   INBOUND_CONFIRM: '确认入库单',
   INBOUND_CANCEL: '作废入库单',
   INBOUND_QUICK: '快速入库',
+  INBOUND_BATCH: '批量入库',
   OUTBOUND_CREATE: '创建出库单',
   OUTBOUND_UPDATE: '修改出库单',
   OUTBOUND_CONFIRM: '确认出库单',

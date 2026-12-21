@@ -1,6 +1,8 @@
 /**
- * 检查打印时到底会出几页。
- * 用 Chromium 生成 PDF 并数页数 —— 页数 > 1 就说明标签会在每一页重复打印。
+ * 检查一批补打到底出几页、弹几个打印框。
+ * 用 Chromium 生成 PDF 并数页数 —— **页数必须等于勾选台数**：
+ * 少一页 = 现场丢一张标签，多一页 = 同一张纸重复打。
+ * 同时数 `window.print` 的调用次数：一批必须是**一个作业（1 次）**，多一次就是多弹一个确认框。
  *
  * 运行：node scripts/label-pages-check.mjs
  */
@@ -16,11 +18,11 @@ const context = await browser.newContext({ viewport: { width: 1600, height: 900 
 /**
  * 拦截 window.print：既数调用次数，又能"让第一次打印卡住"。
  *
- * 为什么要能卡住：打印引擎是 `setTimeout(() => { window.print(); setQueue(rest) }, 250)`
- * （见 web/src/labelPrint.tsx），一张印完就换下一张。如果 print 正常返回，等脚本再调
- * page.pdf() 时队列早空了，PDF 里是一张标签都没有的空白页 —— "1 页"就成了假绿。
- * 让 print 抛错，引擎就不往下走（setQueue 执行不到），当前这张标签留在 DOM 里，
- * 这时生成的 PDF 才是"真正会出纸的那一张"。
+ * 为什么要能卡住：打印引擎是「一批一个作业」——`setTimeout(() => { window.print(); setBatches(next) }, 250)`
+ * （见 web/src/labelPrint.tsx），print 返回后就把这一批换掉。如果 print 正常返回，等脚本再调
+ * page.pdf() 时容器早空了，PDF 里是一张标签都没有的空白页 —— "页数对得上"就成了假绿。
+ * 让 print 抛错，引擎就不往下走（setBatches 执行不到），**整批标签都留在 DOM 里**，
+ * 这时生成的 PDF 才是"真会出纸的那一批"，页数必须等于台数。
  */
 await context.addInitScript(() => {
   window.__printed = 0;
@@ -96,30 +98,29 @@ if (await printBtn.isDisabled()) {
 await printBtn.click();
 await page.waitForTimeout(1200);
 
-// 打印引擎是「一张一次 window.print，串行出纸」（web/src/labelPrint.tsx 的队列，每张间隔 250ms），
-// 所以正确期望是 print 次数 == 勾选台数，而不是恒等于 1。
-// 这里要守住的回归是另一件事：单张标签的打印 CSS 会不会把同一张纸打重复（页数 > 1）。
-await page.waitForFunction(
-  (want) => (window.__printed ?? 0) >= want,
-  btnCount,
-  { timeout: Math.max(8000, btnCount * 600) },
-).catch(() => {});
+// 打印引擎是「**一批一个打印作业**」（`web/src/labelPrint.tsx`）：整批渲染进 #print-root，
+// 调一次 window.print()，每张靠 `break-after: page` 各占一页。
+// 所以期望是 print 次数 == 1，**不是 == 勾选台数** —— 上一版写的正是旧设计
+// （一张一个确认框），批量入库一上就是几十个框，那条断言会把修好的行为报成缺陷。
+await page.waitForFunction(() => (window.__printed ?? 0) >= 1, undefined, { timeout: WAIT }).catch(() => {});
 const printed = await page.evaluate(() => window.__printed ?? 0);
-console.log(`window.print 调用次数: ${printed}（勾选 ${btnCount} 台 → 期望 ${btnCount} 次串行出纸）`);
+console.log(`window.print 调用次数: ${printed}（勾选 ${btnCount} 台 → 期望 1 个作业、只弹一次确认框）`);
 
-// ---------------------------------------------------------------- 阶段 B：单张标签的真实页数
-// 让 print 抛错冻结队列，把"正在打印的那一张"留在 #print-root 里，这时生成的 PDF 才是真会出纸的那张。
+// ---------------------------------------------------------------- 阶段 B：整批的真实页数
+// 让 print 抛错冻结队列，这一批标签就全部留在 #print-root 里；这时生成的 PDF
+// 才是"真会出纸的那一批"。**页数必须等于台数**：少一页 = 丢张，多一页 = 同一张纸打重复。
 await page.evaluate(() => {
   window.__freezeOnPrint = true;
 });
 const printedBefore = printed;
 await printBtn.click();
 await page.waitForFunction((n) => (window.__printed ?? 0) > n, printedBefore, { timeout: WAIT }).catch(() => {});
-await page.waitForTimeout(300);
+await page.waitForTimeout(600);
 
 const labelHtml = await page.evaluate(() => (document.querySelector('#print-root')?.textContent ?? '').trim());
+const pagesInDom = await page.evaluate(() => document.querySelectorAll('#print-root .page').length);
 
-// 按打印媒体生成 PDF（preferCSSPageSize 让 @page 的 50×30mm 生效）
+// 按打印媒体生成 PDF（preferCSSPageSize 让 @page 的 100×30mm 生效）
 await page.emulateMedia({ media: 'print' });
 const pdf = await page.pdf({ preferCSSPageSize: true, printBackground: true });
 
@@ -135,15 +136,19 @@ await inst.stop();
 
 const problems = [];
 if (printed === 0) problems.push('没有调用 window.print —— 补打动作没发生，页数判定无意义');
-else if (printed !== btnCount) problems.push(`print 调用 ${printed} 次、勾选 ${btnCount} 台，串行出纸没走完整批`);
+else if (printed !== 1)
+  problems.push(`补打 ${btnCount} 台驱动了 ${printed} 个打印作业（应为 1 个）—— 每个作业就是一个打印确认框`);
 // 这一条是防"假绿"的：#print-root 空着的话 PDF 必然是 1 页空白，页数判定就成了自欺欺人
 if (!labelHtml) problems.push('生成 PDF 时 #print-root 是空的 —— 页数不是真实标签的页数');
-if (pages > 1) problems.push(`单张标签打出 ${pages} 页 —— 会被重复打印`);
+if (pagesInDom !== btnCount)
+  problems.push(`#print-root 里只有 ${pagesInDom} 张标签，勾选了 ${btnCount} 台 —— 有机器没进这一批`);
+if (pages !== btnCount)
+  problems.push(`${btnCount} 张标签打出 ${pages} 页 —— 必须一张一页（少一页就是现场丢一张标签，多一页就是同一张纸重复打）`);
 
 if (problems.length) {
   console.log('');
   for (const p of problems) console.log(`✗ ${p}`);
   process.exitCode = 1;
 } else {
-  console.log(`\n✓ ${btnCount} 张逐张串行出纸、每张只占一页，正常`);
+  console.log(`\n✓ ${btnCount} 张进同一个打印作业、只弹一次确认框，PDF 恰好 ${pages} 页（一张一页），正常`);
 }

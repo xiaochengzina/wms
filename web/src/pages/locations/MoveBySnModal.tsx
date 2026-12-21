@@ -12,6 +12,7 @@ import type { ScreenLocation, SerialItem } from '../../types';
 import { SERIAL_STATUS } from '@shared/constants';
 import { specLine } from '@shared/spec';
 import { EmptyCell, ResolveErrorAlert, SerialStatusTag, SnText, TableEmpty } from '../../ui/Bits';
+import ScanRejectHint from '../../ui/ScanRejectHint';
 import { useSnResolve, type ResolvedSn } from '../../hooks/useSnResolve';
 
 export function MoveBySnModal({
@@ -124,6 +125,9 @@ export function MoveBySnModal({
             {' · 一次最多 '}
             <b className="wms-num">{snView.maxResolve}</b> 个
           </Typography.Text>
+          <div style={{ marginTop: 8 }}>
+            <ScanRejectHint rejected={snView.rejected} />
+          </div>
         </div>
         <Select
           style={{ width: '100%' }}

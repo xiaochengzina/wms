@@ -2410,6 +2410,106 @@ async function main() {
     }
   }
 
+  // ---------------------------------------------------------------- 批量入库（一次粘贴 → 一张单 N 台）
+  {
+    const bStamp = Date.now().toString(36).toUpperCase();
+    const rowOf = (sn, model, price) =>
+      ['2026-11-22', model, 'i7-1365U', '', '16+512', price, sn, '张三', '', '', '', '批量用例'].join('\t');
+    const b1 = `E2EB${bStamp}1`;
+    const b2 = `E2EB${bStamp}2`;
+    const b3 = `E2EB${bStamp}3`;
+    const bModelA = `E2E 批量甲 ${bStamp}`;
+    const bModelB = `E2E 批量乙 ${bStamp}`;
+
+    const batch = await call('/inbound/batch', 'POST', {
+      raw: [rowOf(b1, bModelA, 3000), rowOf(b2, bModelA, 3200), rowOf(b3, bModelB, 500)].join('\n'),
+      warehouseId,
+      locationId,
+      bizDate: '2026-11-22',
+      handler: '张三',
+    });
+    check('批量入库：三行 → 一张单 3 台', batch.status === 200 && batch.data?.qty === 3, JSON.stringify(batch.data ?? batch.status));
+    check(
+      '批量入库：同型号但单价不同拆成不同明细（每台成本跟着机器走，不许挤成一行取同一个价）',
+      batch.data?.lineCount === 3,
+      String(batch.data?.lineCount),
+    );
+    check('批量入库：逐台回吐给界面打标签用', (batch.data?.serials ?? []).length === 3, String((batch.data?.serials ?? []).length));
+    const bSerial = await call(`/stock/serials?sn=${b2}`);
+    check('批量入库：机器真的落库了', bSerial.data?.items?.length === 1, JSON.stringify(bSerial.data?.total ?? bSerial.status));
+    check(
+      '批量入库：那台机器用的是它自己那一行的成本',
+      bSerial.data?.items?.[0]?.costCents === 320000,
+      String(bSerial.data?.items?.[0]?.costCents),
+    );
+    check('批量入库：入库人落在单据上（整批一个）', bSerial.data?.items?.[0]?.inboundOrderNo === batch.data?.orderNo, '');
+    const bVerify = await call('/stock/verify');
+    check('批量入库之后对账仍然干净', bVerify.data?.ok === true, JSON.stringify(bVerify.data?.issues ?? []).slice(0, 160));
+
+    // 批内重复：同一台机器不能进同一张单两次
+    const dupInBatch = await call('/inbound/batch', 'POST', {
+      raw: [rowOf(`E2EB${bStamp}X`, bModelB, 1), rowOf(`E2EB${bStamp}X`, bModelB, 1)].join('\n'),
+      warehouseId,
+      locationId,
+    });
+    check(
+      '批内序列号重复被拦，且报出行号',
+      dupInBatch.status >= 400 && (dupInBatch.data?.data?.rows ?? []).some((r) => r.line === 2 && r.reason.includes('重复')),
+      JSON.stringify(dupInBatch.data ?? dupInBatch.status).slice(0, 160),
+    );
+
+    // 与库里已有的机器重复：整批不入库
+    const dupDb = await call('/inbound/batch', 'POST', {
+      raw: [rowOf(`E2EB${bStamp}Y`, bModelB, 1), rowOf(b1, bModelB, 1)].join('\n'),
+      warehouseId,
+      locationId,
+    });
+    check(
+      '与已入库的 SN 重复被拦，按行号点名第 2 行',
+      dupDb.status >= 400 && (dupDb.data?.data?.rows ?? []).some((r) => r.line === 2 && r.sn === b1),
+      JSON.stringify(dupDb.data ?? dupDb.status).slice(0, 200),
+    );
+    check(
+      '一行错 = 整批不落库（第 1 行那台也不许进系统）',
+      (await call(`/stock/serials?sn=E2EB${bStamp}Y`)).data?.total === 0,
+      '第 1 行被写进去了',
+    );
+
+    // 缺列的行（只有两列）
+    const shortRow = await call('/inbound/batch', 'POST', {
+      raw: [`2026-11-22\t${bModelB}`, rowOf(`E2EB${bStamp}Z`, bModelB, 1)].join('\n'),
+      warehouseId,
+      locationId,
+    });
+    check(
+      '列数不够的行被拦下并说明原因',
+      shortRow.status >= 400 && (shortRow.data?.data?.rows ?? []).some((r) => r.line === 1),
+      JSON.stringify(shortRow.data ?? shortRow.status).slice(0, 160),
+    );
+
+    // 超过一次上限
+    const manyRows = Array.from({ length: 501 }, (_, i) => rowOf(`E2EM${bStamp}${i}`, bModelB, 1)).join('\n');
+    const tooMany = await call('/inbound/batch', 'POST', { raw: manyRows, warehouseId, locationId });
+    check(
+      '一次超过 500 台被拒并说清上限',
+      tooMany.status >= 400 && String(tooMany.data?.message ?? '').includes('500'),
+      JSON.stringify(tooMany.data ?? tooMany.status).slice(0, 120),
+    );
+    check('超限那一批一台都没入（按前缀查不到任何一台）', (await call(`/stock/serials?q=E2EM${bStamp}`)).data?.total === 0, '');
+
+    // 撤销这张批量单：三台都转 VOIDED 档案、在库口径里消失
+    const bOrder = await call(`/inbound?q=${encodeURIComponent(batch.data?.orderNo ?? '')}`);
+    const bOrderId = bOrder.data?.items?.[0]?.id;
+    const bBefore = (await call(`/stock/serials?q=E2EB${bStamp}`)).data?.total ?? -1;
+    const bCancel = await call(`/inbound/${bOrderId}/cancel`, 'POST');
+    check('批量单可以整单撤销', bCancel.status === 200, String(bCancel.status));
+    const bAfter = (await call(`/stock/serials?q=E2EB${bStamp}`)).data?.total ?? -1;
+    check('撤销之后这三台都不在库里了', bBefore - bAfter === 3, `${bBefore} → ${bAfter}`);
+    // `/stock/serials` 不传 status 时**排除 VOIDED**（接口清单第 152 行），所以要显式点名
+    const bVoid = await call(`/stock/serials?sn=${b3}&status=VOIDED`);
+    check('撤销不删档案：那台机器转成 VOIDED 而不是消失', bVoid.data?.items?.[0]?.status === 'VOIDED', String(bVoid.data?.items?.[0]?.status));
+  }
+
   // 配置组合查重：同「型号+CPU+显卡+内存+硬盘」不允许再建一个型号（库存会混，不能保存）
   const dupCfg = await call('/products', 'POST', { name: 'E2E 自动化测试机', brand: 'TEST2', costCents: 1 });
   check('相同配置组合不能重复建档', expectFail(dupCfg, '相同配置'), JSON.stringify(dupCfg.data?.message ?? dupCfg.status));

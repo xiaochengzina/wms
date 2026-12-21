@@ -218,7 +218,12 @@ export async function startWalk({ name = 'walk' } = {}) {
         // 顺手记下"被打印那一刻打印区里是什么"：`#print-root` 装的是**队列当前那一张**，
         // 打完就换下一张、队列空了就是空的 —— 事后再去读只能读到空字符串，
         // 于是"打印次数对但内容不对"这种错看不见（2026-11-30 第一次跑就是这么红的）
-        window.__prints.push((document.getElementById('print-root')?.innerText ?? '').replace(/\s+/g, ' '));
+        //
+        // 必须用 textContent 而不是 innerText：自适应排版要量宽度，#print-root 是
+        // **离屏可见**（visibility:hidden）而不是 display:none，而 innerText 尊重渲染 ——
+        // 在这棵树上它返回空串，于是"标签里没有序列号"这条会把正确界面报成缺陷
+        //（2026-12-21 换 100×30 版式那天实测到）。
+        window.__prints.push((document.getElementById('print-root')?.textContent ?? '').replace(/\s+/g, ' '));
       };
     });
     const page = await context.newPage();
@@ -847,6 +852,29 @@ export function makeToolkit({ page, role, ledger, apiCall, apiCallPost, baseUrl,
       await box.click({ timeout: WAIT });
       await page.waitForTimeout(500);
       if (!ledger.touch(pageKey, hit.key, role)) throw new Error(`[${role}] 勾了行却记不进台账（键 ${hit.key}）`);
+      return hit;
+    },
+
+    /**
+     * 点一个开关（antd v6 的 Switch 是 `<button role="switch">`，`tap()` 按文本匹配点不到它）。
+     * 台账里的键是 `开关|<标签>`，标签来自 aria-label 或可见文本，两种都支持。
+     */
+    async tapSwitch(pageKey, label) {
+      const items = await inventory(page);
+      ledger.observe(pageKey, role, items);
+      const hit = items.find((i) => i.kind === '开关' && norm(i.label).includes(norm(label)));
+      if (!hit) {
+        throw new Error(
+          `[${role}] ${pageKey} 上找不到开关「${label}」｜现有：` +
+            (items.filter((i) => i.kind === '开关').map((i) => i.label).join(' / ') || '（这一页没有开关）'),
+        );
+      }
+      const byAria = page.locator(`.ant-switch[aria-label="${hit.label}"]`);
+      const sw = hit.hasOwnText ? page.locator('.ant-switch').filter({ hasText: hit.label }) : byAria;
+      if ((await sw.count()) === 0) throw new Error(`[${role}] 台账里有开关「${label}」，按它自己的标签却找不到`);
+      await sw.first().click({ timeout: WAIT });
+      await page.waitForTimeout(600);
+      if (!ledger.touch(pageKey, hit.key, role)) throw new Error(`[${role}] 点了开关「${label}」却记不进台账（键 ${hit.key}）`);
       return hit;
     },
 

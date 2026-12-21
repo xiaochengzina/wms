@@ -39,7 +39,7 @@ import { refreshStockViews } from '../refresh';
 import { specLine } from '@shared/spec';
 import { stockKey } from '../queryKeys';
 import { useLabelPrint, labelOfSerial } from '../labelPrint';
-import { parseSn } from '../utils';
+import { parseSnStrict } from '../utils';
 import { EmptyCell, Money, SerialStatusTag } from '../ui/Bits';
 import PageContainer from '../ui/PageContainer';
 import CameraScanner from '../components/CameraScanner';
@@ -111,9 +111,11 @@ export default function Machine() {
   };
 
   const lookup = (value: string) => {
-    const only = parseSn(value)[0];
+    const { sns, rejected } = parseSnStrict(value);
+    const only = sns[0];
     if (!only) {
-      message.warning('请先扫描或输入序列号');
+      // "框里是空的"与"框里有东西但不是序列号"是两回事，混成一句会让人反复扫同一个错码
+      message.warning(rejected.length ? '扫到的内容里没有序列号（不是本系统的标签码，也不像一个序列号）' : '请先扫描或输入序列号');
       return;
     }
     setSnText(only);
@@ -310,7 +312,8 @@ export default function Machine() {
         onClose={() => setScanOpen(false)}
         title="相机扫码（序列号）"
         onDetect={(code) => {
-          const hit = parseSn(code)[0];
+          // 相机那条通道已经把标签码还原成序列号了，这里只是取第一个号
+          const hit = parseSnStrict(code).sns[0];
           if (hit) lookup(hit);
         }}
       />

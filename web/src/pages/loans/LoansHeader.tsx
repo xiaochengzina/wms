@@ -6,6 +6,7 @@ import { Button, Card, Col, Flex, Form, Input, Row, Select, Tooltip, Typography,
 import { CameraOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons';
 import type { FormInstance } from 'antd';
 import { StatCard } from '../../ui/Bits';
+import { unwrapScan } from '@shared/label-payload';
 import { INITIAL, type Filters, type LoanSummary } from './types';
 
 export function SummaryCards({ summary, loading }: { summary: LoanSummary | undefined; loading: boolean }) {
@@ -78,7 +79,13 @@ export function FilterCard({
                 allowClear
                 prefix={<SearchOutlined />}
                 placeholder="序列号 / 型号 / 客户，留空查全部"
-                onPressEnter={() => form.submit()}
+                // 扫码枪扫完会带一个回车：扫到自家标签的混淆码时先换成序列号再提交，
+                // 其余内容原样放过（这里同时能搜型号与客户名，不能按"不像序列号"拦下）
+                onPressEnter={(e) => {
+                  const v = unwrapScan(e.currentTarget.value);
+                  if (v !== e.currentTarget.value) form.setFieldValue('q', v);
+                  form.submit();
+                }}
                 suffix={
                   <Tooltip title="相机扫码">
                     <Button

@@ -10,6 +10,7 @@ import { fmtDateTime } from '../../api';
 import { specLine } from '@shared/spec';
 import { localPagination } from '../../ui/pagination';
 import { EmptyCell, SnText, StatCard } from '../../ui/Bits';
+import ScanRejectHint from '../../ui/ScanRejectHint';
 import { SCAN_LIMIT, takeStatusMeta, type ItemFilter, type StocktakeItem } from './types';
 import type { StocktakeState } from './useStocktakeState';
 
@@ -119,6 +120,11 @@ export default function StocktakeDrawer({ s }: { s: StocktakeState }) {
                 placeholder="光标放这里逐台扫码（回车自动登记）；也可一次粘贴多个序列号，换行 / 逗号 / 空格分隔"
                 style={{ fontFamily: 'Consolas, monospace', fontSize: 14 }}
               />
+              {s.scanRejected.length > 0 && (
+                <div style={{ marginTop: 10 }}>
+                  <ScanRejectHint rejected={s.scanRejected} />
+                </div>
+              )}
               <Flex justify="space-between" align="center" gap={8} wrap style={{ marginTop: 10 }}>
                 <Typography.Text type="secondary" style={{ fontSize: 12 }}>
                   本次待登记 <b className="wms-num">{s.scanCount}</b> 个

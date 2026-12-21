@@ -1,0 +1,219 @@
+/**
+ * 建一张标签：竖版 30×100 画布 → 行 → 分隔线 → 码组，排完交给 fit.ts 自适应。
+ *
+ * 这里只**建 DOM 并量纸**，不做缩放（缩放是 fitLabel 的事，调用方负责在它之后跑）。
+ * mm 数全部来自 `web/src/label.ts` 的 LABEL：applyPaper 把它们写进 :root 的 CSS 变量，
+ * label.css 里同名变量只是兜底，@page 也从这里生成 —— 换纸不需要改第二个地方。
+ */
+import qrcode from 'qrcode-generator';
+import {
+  barcodeText,
+  FONT_MONO,
+  FONT_SANS,
+  formatLabelTime,
+  formatMoney,
+  LABEL,
+  LINES,
+  qrText,
+  type LabelData,
+  type LabelShow,
+} from '../label';
+import { barcodeSvg } from './code93';
+
+let paperApplied = false;
+
+/** 把 LABEL 的 mm 数落到 :root 与 @page（幂等，建第一张标签前调用） */
+export function applyPaper(): void {
+  if (paperApplied) return;
+  const root = document.documentElement.style;
+  root.setProperty('--sheetW', `${LABEL.widthMm}mm`);
+  root.setProperty('--sheetH', `${LABEL.heightMm}mm`);
+  root.setProperty('--labelPad', `${LABEL.paddingMm}mm`);
+  root.setProperty('--labelGap', `${LABEL.gapMm}mm`);
+
+  const style = document.createElement('style');
+  style.id = 'wms-label-page';
+  style.textContent = `@page { size: ${LABEL.widthMm}mm ${LABEL.heightMm}mm; margin: ${LABEL.pageMarginMm}mm; }`;
+  document.head.appendChild(style);
+  paperApplied = true;
+}
+
+/** 内容区宽（毫米）= 纸短边 − 2×内边距。码组与行的可用宽度都受它限制 */
+function contentWidthMm(): number {
+  return LABEL.heightMm - 2 * LABEL.paddingMm;
+}
+
+/** 一维码放不下的兜底文字（它自己会走 fit 逐级缩字号，绝不会印到纸外） */
+export const BARCODE_TOO_LONG_MSG = 'SN长度超出无法生成';
+
+function lineText(data: LabelData, show: LabelShow, key: string): string {
+  switch (key) {
+    case 'model':
+      return show.model ? data.model || '' : '';
+    case 'cpu':
+      return show.cpu && data.cpu ? `CPU ${data.cpu}` : '';
+    case 'gpu':
+      return show.gpu ? `显卡 ${data.gpu?.trim() || '核显'}` : '';
+    case 'memory':
+      return show.memory ? [data.ram, data.disk].filter(Boolean).join('/') : '';
+    case 'sn':
+      return show.sn && data.sn ? `SN ${data.sn}` : '';
+    case 'price':
+      return data.priceYuan == null ? '' : `价格 ${formatMoney(data.priceYuan)}`;
+    case 'date':
+      return show.date ? formatLabelTime(data.inboundAt) : '';
+    case 'handler':
+      return data.handler ? `入库人 ${data.handler}` : '';
+    case 'remark':
+      return data.remark || '';
+    default:
+      return '';
+  }
+}
+
+/**
+ * 生成 QR 的内联 SVG；返回 null 表示 v1..v25 都装不下。
+ * 模块宽锁到 203dpi 栅格（0.125mm）的整数倍且不超槽宽 —— 和一维码同一个道理。
+ */
+export function qrSvg(text: string, ec: 'L' | 'M' | 'Q' | 'H', slotMm: number) {
+  // 这个库的 ESM 版默认按「每字符取低字节」编码，中文会静默编成废码
+  // （扫得出内容但不是原字符）。UTF-8 编码函数只在它的 CJS 版里有，
+  // 所以自己接上 —— 与库内 CJS 那份等价，且浏览器端一定有 TextEncoder。
+  qrcode.stringToBytes = (s: string) => Array.from(new TextEncoder().encode(s));
+  let q: ReturnType<typeof qrcode> | null = null;
+  for (let v = 1; v <= 25 && !q; v++) {
+    try {
+      const t = qrcode(v as Parameters<typeof qrcode>[0], ec);
+      t.addData(text);
+      t.make();
+      q = t;
+    } catch {
+      /* 容量不够，换更大版本 */
+    }
+  }
+  if (!q) return null;
+  const n = q.getModuleCount();
+  const dot = LABEL.dotMm;
+  const x = Math.max(1, Math.floor(slotMm / n / dot)) * dot;
+  const size = +(n * x).toFixed(3);
+  let rects = '';
+  for (let y = 0; y < n; y++) {
+    for (let cx = 0; cx < n; cx++) {
+      if (!q.isDark(y, cx)) continue;
+      rects += `<rect x="${(cx * x).toFixed(3)}" y="${(y * x).toFixed(3)}" width="${x.toFixed(3)}" height="${x.toFixed(3)}"/>`;
+    }
+  }
+  const svg =
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}" ` +
+    `width="${size}mm" height="${size}mm" shape-rendering="crispEdges">${rects}</svg>`;
+  return { svg, mm: size, modules: n };
+}
+
+function buildSymbols(data: LabelData, show: LabelShow, skipped: string[]): HTMLElement | DocumentFragment | null {
+  if (!show.qr && !show.barcode) return null;
+  const slot = contentWidthMm();
+  if (slot <= 0) return null;
+
+  const g = document.createElement('div');
+  g.className = 'syms';
+  g.style.width = `${slot.toFixed(2)}mm`;
+  const warn: string[] = [];
+  let tooLong = false;
+
+  if (show.barcode) {
+    const text = barcodeText(data.sn);
+    if (!text) {
+      skipped.push('条码');
+    } else if (text.length > LABEL.barcode.maxLen) {
+      // 超过上限就放弃条码：内容区里 6 位已是静区合规上限，再长必然出废码。
+      // 不静默跳过——在原位置放一行提示，它会走 fit 自动缩字号，绝不会印到纸外
+      tooLong = true;
+      warn.push(`SN「${text}」${text.length} 位 > ${LABEL.barcode.maxLen}，未生成条码`);
+    } else {
+      const r = barcodeSvg(text, LABEL.barcode.moduleDots * LABEL.dotMm, LABEL.barcode.heightMm);
+      if (r) {
+        const box = document.createElement('div');
+        box.innerHTML = r.svg;
+        box.style.height = `${LABEL.barcode.heightMm}mm`;
+        g.appendChild(box);
+      } else {
+        warn.push('条码生成失败（内容含不支持字符？）');
+      }
+    }
+  }
+
+  if (show.qr) {
+    const r = qrSvg(qrText(data.sn, data.priceYuan), LABEL.qr.ec, slot);
+    if (r) g.insertAdjacentHTML('beforeend', r.svg);
+    else warn.push('二维码内容超出 v25 容量，已跳过二维码');
+  }
+
+  if (!g.childNodes.length && !tooLong) return null;
+  if (warn.length) g.dataset.warn = warn.join(' / ');
+  if (!tooLong) return g;
+
+  const frag = document.createDocumentFragment();
+  const msg = document.createElement('div');
+  msg.className = 'ln';
+  msg.dataset.key = '条码';
+  msg.dataset.full = BARCODE_TOO_LONG_MSG;
+  msg.textContent = BARCODE_TOO_LONG_MSG;
+  msg.style.fontFamily = FONT_SANS;
+  msg.style.fontWeight = '700';
+  // 基准给足，放不下交给 fit 逐级缩到 floor
+  msg.dataset.base = '9';
+  msg.dataset.max = '9';
+  msg.dataset.wrap = '7';
+  msg.dataset.floor = '5.5';
+  frag.appendChild(msg);
+  if (g.childNodes.length) frag.appendChild(g);
+  return frag;
+}
+
+/** 建一张标签（未 fit）。空掉的行记在 dataset.skipped 上，给自检读 */
+export function buildLabel(data: LabelData, show: LabelShow): HTMLElement {
+  applyPaper();
+  const skipped: string[] = [];
+
+  const page = document.createElement('div');
+  page.className = 'page';
+  const portrait = document.createElement('div');
+  portrait.className = `portrait rot${LABEL.dir}`;
+
+  for (const line of LINES) {
+    if ('divider' in line) {
+      const d = document.createElement('div');
+      d.className = 'divider';
+      portrait.appendChild(d);
+      continue;
+    }
+    if (line.optional && !show[line.optional]) {
+      skipped.push(line.key);
+      continue;
+    }
+    const text = lineText(data, show, line.key);
+    if (!text) {
+      skipped.push(line.key);
+      continue;
+    }
+    const el = document.createElement('div');
+    el.className = 'ln';
+    el.dataset.key = line.key;
+    el.style.fontFamily = line.key === 'sn' ? FONT_MONO : FONT_SANS;
+    el.style.fontWeight = line.bold ? '700' : '400';
+    el.dataset.full = text;
+    el.textContent = text;
+    el.dataset.base = String(line.base);
+    el.dataset.max = String(line.max);
+    el.dataset.wrap = String(line.wrap);
+    el.dataset.floor = String(line.floor);
+    portrait.appendChild(el);
+  }
+
+  const syms = buildSymbols(data, show, skipped);
+  if (syms) portrait.appendChild(syms);
+
+  page.appendChild(portrait);
+  page.dataset.skipped = skipped.join('、');
+  return page;
+}

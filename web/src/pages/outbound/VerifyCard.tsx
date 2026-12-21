@@ -8,12 +8,14 @@ import { Alert, Card, Empty, Flex, Table, Tag, Typography } from 'antd';
 import { specLine } from '@shared/spec';
 import type { ResolvedSn } from '../../hooks/useSnResolve';
 import { EmptyCell, ResolveErrorAlert, SerialStatusTag, SnText } from '../../ui/Bits';
+import ScanRejectHint from '../../ui/ScanRejectHint';
 import { MAX_RESOLVE } from './types';
 
 export default function VerifyCard({
   itemCount,
   snsCount,
   tooMany,
+  rejected,
   showWaiting,
   hasNotices,
   problemCount,
@@ -30,6 +32,8 @@ export default function VerifyCard({
   itemCount: number;
   snsCount: number;
   tooMany: boolean;
+  /** 扫进来却取不出序列号的段（相机那条通道已经在弹窗里说过，这里是扫码枪那条） */
+  rejected: string[];
   showWaiting: boolean;
   hasNotices: boolean;
   problemCount: number;
@@ -58,6 +62,8 @@ export default function VerifyCard({
         {snsCount === 0 && (
           <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="等待扫描…把光标放在上方输入框逐台扫码即可" />
         )}
+
+        <ScanRejectHint rejected={rejected} />
 
         {tooMany && (
           <Alert

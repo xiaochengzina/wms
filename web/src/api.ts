@@ -2,9 +2,15 @@
 
 export class ApiError extends Error {
   status: number;
-  constructor(message: string, status: number) {
+  /**
+   * 服务端随错误一起回的结构化内容（批量预检的逐行错误清单走这里）。
+   * 只有 message 时界面只能弹一句提示，人得一行一行试才知道哪里错。
+   */
+  data?: unknown;
+  constructor(message: string, status: number, data?: unknown) {
     super(message);
     this.status = status;
+    this.data = data;
   }
 }
 
@@ -32,13 +38,13 @@ async function toResult<T>(res: Response): Promise<T> {
 
   if (!res.ok) {
     const msg = (typeof data === 'object' && data !== null && (data.message || data.error)) || `请求失败（HTTP ${res.status}）`;
-    throw new ApiError(msg, res.status);
+    throw new ApiError(msg, res.status, typeof data === 'object' && data !== null ? (data as { data?: unknown }).data : undefined);
   }
   return data as T;
 }
 
 /** 响应体可能的三种样子：JSON 对象、裸文本（服务端没回 JSON 时）、没有体 */
-type ParsedBody = { message?: string; error?: string } | string | null;
+type ParsedBody = { message?: string; error?: string; data?: unknown } | string | null;
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const res = await fetch(`/api${path}`, {

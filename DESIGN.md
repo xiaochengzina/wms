@@ -30,7 +30,7 @@
 | `web/src/ui/Bits.tsx` | `SerialStatusTag` `OrderStatusTag` `SnText` `EmptyCell` `Money` `StatCard` |
 | `web/src/components/CameraScanner.tsx` | 相机扫码（`<CameraScanner open onClose onDetect title? />`） |
 | `web/src/components/LocateModal.tsx` | `<LocateModal hit miss onClose />` —— 「这台机器在哪一格」的结果弹窗，大字库位号。**库存大屏的扫码定位与收货入库的退货入库共用这一个**（2026-11-29 从 `pages/screen/ScreenModals.tsx` 整块搬来，JSX 与文案未改）；别再在页面里复制一份大字样式 |
-| `web/src/components/SerialLabel.tsx` | 单张标签的渲染，`PrintLabel` 与 `LabelData` 都在这里；`label.ts` 只放尺寸与版式开关，`print.css` 管 `@page`。**保持原样** |
+| `web/src/components/SerialLabel.tsx` | 单张标签的渲染（`PrintLabel` 走 portal 进 `#print-root`，默认那张是预览）。尺寸、纸面行、字号档、三项开关全在 `label.ts`；几何与自适应在 `label-print/`（`label.css` + `fit.ts` + `build.ts` + `code93.ts` + `prefs.ts`）；`print.css` 只管打印隔离。**保持原样** |
 | `web/src/labelPrint.tsx` | 全局打印队列（`LabelPrintProvider`、`labelOfSerial`），单据中心补打、批量补打与库位批量补打共用同一个引擎 |
 | `web/src/queryKeys.ts` | `stockKey(...)` —— **库存派生视图的 queryKey 必须用它起头**；`STOCK_VIEWS` 只是给人看的目录，不再参与刷新逻辑 |
 | `web/src/ui/pagination.ts` | `tablePagination({ page, pageSize, total, unit, setPage, setPageSize })` 与 `localPagination({ pageSize, unit })` —— **表格分页不许在页面里就地写**（`showSizeChanger` / `pageSizeOptions` / `showTotal` 三个键由 `test:conventions` 第 10 条拦）。量词留在调用方，行为收在这里 |

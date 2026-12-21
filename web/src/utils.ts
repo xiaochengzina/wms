@@ -1,20 +1,41 @@
 /** 前端通用小工具 */
+// 这里用相对路径而不是 `@shared/...`：本文件被 `scripts/unit-check.test.mjs` 用 Node 直接 import，
+// 而 Node 读不到 tsconfig 的 paths 别名 —— 写成别名会让整套单元测试一个都跑不起来。
+import { snFromScan } from '../../src/shared/label-payload.ts';
 
 /**
  * 解析序列号文本：支持扫码枪逐行扫入、Excel 粘贴、逗号/空格/分号分隔。
- * 统一转大写并去重，与后端 parseSnList 保持完全一致的规则。
+ * 统一转大写并去重，切分规则与后端 `parseSnList` 一致。
+ *
+ * 两处**刻意**不一样，别"顺手统一"：自家标签的二维码是混淆串（`src/shared/label-payload.ts`），
+ * 这里认得出来就还原成序列号，扫标签和扫机器原厂码在界面上是同一个动作。
+ * 后端那份不许还原 —— 它服务的是入库写路径，把一串密文当成序列号建进档案，
+ * 等于凭空造出一台永远找不回来的机器。
+ *
+ * 取不出序列号的那些串会被**丢掉**：要给用户交代的地方用 `parseSnStrict`（它同时回 rejected）。
  */
 export function parseSn(text: unknown): string[] {
-  if (!text) return [];
+  return parseSnStrict(text).sns;
+}
+
+/** 同上，但把"扫到了却不像序列号"的那几串一并带回来，界面好当场说清楚（而不是发出去拿个 404） */
+export function parseSnStrict(text: unknown): { sns: string[]; rejected: string[] } {
   const seen = new Set<string>();
-  const out: string[] = [];
+  const sns: string[] = [];
+  const rejected: string[] = [];
+  if (!text) return { sns, rejected };
   for (const raw of String(text).split(/[\s,;，；、\t]+/)) {
-    const sn = raw.trim().toUpperCase();
-    if (!sn || seen.has(sn)) continue;
+    if (!raw.trim()) continue;
+    const sn = snFromScan(raw);
+    if (!sn) {
+      if (!rejected.includes(raw.trim())) rejected.push(raw.trim());
+      continue;
+    }
+    if (seen.has(sn)) continue;
     seen.add(sn);
-    out.push(sn);
+    sns.push(sn);
   }
-  return out;
+  return { sns, rejected };
 }
 
 /**

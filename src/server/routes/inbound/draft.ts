@@ -20,6 +20,8 @@ export const lineSchema = z.object({
   unitCostCents: z.number().int().min(0).default(0),
   snList: z.union([z.array(z.string()), z.string()]).optional().nullable(),
   remark: z.string().trim().max(300).optional().nullable(),
+  /** 这一行的收货人。留空 = 沿用单据的 `handler`；批量到货"一台一个收货人"时逐行写 */
+  handler: z.string().trim().max(40).optional().nullable(),
 });
 
 export const orderSchema = z.object({
@@ -63,6 +65,7 @@ export function normalizeLines(lines: z.infer<typeof lineSchema>[], type: string
       // 序列号进子表（草稿期间在 heldSn 上占位），不再存 JSON 字符串
       serials: { create: serialCreates(sns, true) },
       remark: line.remark ?? null,
+      handler: line.handler?.trim() || null,
     };
   });
 

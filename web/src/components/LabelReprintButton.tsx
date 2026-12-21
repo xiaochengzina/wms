@@ -5,7 +5,9 @@ import { useQuery } from '@tanstack/react-query';
 import { api, fmtDate } from '../api';
 import type { SerialItem } from '../types';
 import { SERIAL_STATUS } from '@shared/constants';
-import { parseSn } from '../utils';
+import { parseSnStrict } from '../utils';
+import ScanRejectHint from '../ui/ScanRejectHint';
+import { LABEL } from '../label';
 import { specLine } from '@shared/spec';
 import { EmptyCell, SnText } from '../ui/Bits';
 import { useLabelPrint, labelOfSerial } from '../labelPrint';
@@ -23,7 +25,7 @@ export default function LabelReprintButton() {
   const [open, setOpen] = useState(false);
   const [text, setText] = useState('');
 
-  const sns = useMemo(() => parseSn(text), [text]);
+  const { sns, rejected } = useMemo(() => parseSnStrict(text), [text]);
   const resolve = useQuery({
     queryKey: ['label-reprint', sns],
     queryFn: () =>
@@ -90,8 +92,11 @@ export default function LabelReprintButton() {
               style={{ marginTop: 6, fontSize: 14 }}
             />
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              已识别 <b className="wms-num">{sns.length}</b> 个号 · 标签 {`50×30mm`}
+              已识别 <b className="wms-num">{sns.length}</b> 个号 · 标签 {`${LABEL.widthMm}×${LABEL.heightMm}mm`}
             </Typography.Text>
+            <div style={{ marginTop: 8 }}>
+              <ScanRejectHint rejected={rejected} />
+            </div>
           </div>
 
           {sns.length > 0 && (
@@ -130,7 +135,7 @@ export default function LabelReprintButton() {
           )}
 
           <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-            一张打完自动接着打下一张；打印对话框里请选标签打印机、纸张 {`50×30mm`}、缩放 100%。
+            一批一个打印作业（一次确认框打完整批）；打印对话框里请选标签打印机、纸张 {`${LABEL.widthMm}×${LABEL.heightMm}mm`}、缩放 100%。
           </Typography.Text>
         </Flex>
       </Modal>

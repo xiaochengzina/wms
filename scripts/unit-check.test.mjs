@@ -20,7 +20,8 @@ import { specKeyOf } from '../src/server/lib/sku.ts';
 import { handlerFromRemark, orderHandler } from '../src/shared/remark.ts';
 import { yuanToCents, hasPermission, LIMITS, PAGINATION, BIZ_TYPE_LABELS } from '../src/shared/constants.ts';
 import { RESPEC_LEG_BIZ_TYPES, SERIAL_EDIT_FIELDS, SERIAL_EDIT_LABELS, SERIAL_SPEC_FIELDS, serialEditFieldKind } from '../src/shared/serial-edit.ts';
-import { heatColor, heatRange, HEAT_LEGEND } from '../web/src/utils.ts';
+import { heatColor, heatRange, HEAT_LEGEND, parseSn } from '../web/src/utils.ts';
+import { encryptLabelPayload, labelPayloadText, readLabelCode, snFromScan, unwrapScan } from '../src/shared/label-payload.ts';
 
 // ---------------------------------------------------------------- 配置一行
 test('specLine：显卡留空必须显示「核显」，不能整段省略', () => {
@@ -596,4 +597,52 @@ test('改机器档案：履历里"折哪几种流水腿"必须与流水类型清
   for (const k of RESPEC_LEG_BIZ_TYPES) {
     assert.ok(String(BIZ_TYPE_LABELS[k] ?? '').includes('换绑'), `${k} 要有中文名，否则履历会显示一串英文`);
   }
+});
+
+// ---------------------------------------------------------------- 标签二维码载荷
+test('标签二维码：与桌面皮肤的 obf.js 逐字节对得上（旧标签解得开）', () => {
+  // 这三条是"答案向量"，不是自洽检查。密钥或 SALT 一改，已贴出去的标签就永久解不开，
+  // 而那种改动在代码里只有一行、看不出任何危险 —— 只有钉住密文才能当场拦住。
+  assert.equal(encryptLabelPayload('S:AB123|P:8999'), 'EWRGYOQVOGS6NT3GNR34N7I');
+  assert.equal(encryptLabelPayload('S:2MMWHQQUMU|P:'), 'EWRB6NLJCTPMXTQJDENYHFHF');
+  assert.equal(encryptLabelPayload('S:|P:'), 'EWRFCKA6');
+});
+
+test('标签二维码：密文、明文、非标签码三种输入都得到该得的结果', () => {
+  const sn = 'PF-3_X.1';
+  assert.deepEqual(readLabelCode(encryptLabelPayload(labelPayloadText(sn, '3800.5'))), { sn, price: '3800.5' });
+  // 设置里关掉加密时纸上就是明文，解码页与扫码入口要照样认
+  assert.deepEqual(readLabelCode(labelPayloadText(sn, '')), { sn, price: '' });
+  // 机器原厂码、随手输入的一串字：不能猜成标签码，也不能抛
+  assert.equal(readLabelCode('随便一句话'), null);
+  assert.equal(readLabelCode('ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'), null);
+  assert.equal(readLabelCode(''), null);
+});
+
+test('扫标签码：前端还原成序列号，后端入库那条不许跟着还原', () => {
+  // 标签上的二维码是混淆串（见 src/shared/label-payload.ts）。界面上扫它必须等于扫序列号，
+  // 否则换了码制就是"扫码枪扫自家标签扫不出机器"；但后端 parseSnList 服务入库写路径，
+  // 在那里还原等于把一串密文建成一台永远找不回来的机器。两份刻意分叉，谁顺手统一谁错。
+  assert.deepEqual(parseSn('EWRGYOQVOGS6NT3GNR34N7I ABC123'), ['AB123', 'ABC123']);
+  assert.deepEqual(parseSn('S:AB123|P:8999'), ['AB123']);
+  const server = fs.readFileSync(path.join(process.cwd(), 'src/server/services/stock/shared.ts'), 'utf8');
+  assert.ok(!server.includes('readLabelCode'), '后端 parseSnList 出现了标签码还原 —— 入库会把密文建成机器');
+});
+
+test('扫码取号：一维码、标签码、别家二维码三种各走各路', () => {
+  // 三条扫码通道（相机 / 扫码枪 / 粘贴框）共用这一个判据，所以它必须在这里钉住，
+  // 而不是靠九分钟的浏览器跑去找
+  assert.equal(snFromScan('EWRGYOQVOGS6NT3GNR34N7I'), 'AB123', '自家标签的混淆码要还原成序列号');
+  assert.equal(snFromScan('S:AB123|P:8999'), 'AB123', '关掉加密后的明文标签码同样认');
+  assert.equal(snFromScan(' pf-3_x.1 '), 'PF-3_X.1', '机器原厂一维码：trim + 大写后原样');
+  assert.equal(snFromScan('http://192.168.1.5/machine/AB123'), null, '别家的 URL 码不猜，交回界面说清楚');
+  assert.equal(snFromScan('联想拯救者'), null, '中文关键字不是序列号');
+  assert.equal(snFromScan('ab1'), 'AB1', '短序列号照样放过：字符集才是判据，长度不是（设门槛会把真号判成取不出）');
+});
+
+test('关键字框只换标签码，别的内容原样放过', () => {
+  // 库位查询 / 待还清单的框同时能搜型号与客户名，按"不像序列号"拦下就搜不了 ThinkPad X1 了
+  assert.equal(unwrapScan('EWRGYOQVOGS6NT3GNR34N7I'), 'AB123');
+  assert.equal(unwrapScan('ThinkPad X1'), 'ThinkPad X1');
+  assert.equal(unwrapScan('  '), '', '只有空白就当没内容（顺手 trim，别把空格带进查询串）');
 });

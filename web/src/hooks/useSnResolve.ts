@@ -20,7 +20,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../api';
-import { parseSn } from '../utils';
+import { parseSnStrict } from '../utils';
 import { stockKey } from '../queryKeys';
 import { LIMITS } from '@shared/constants';
 import type { SerialItem } from '../types';
@@ -50,10 +50,10 @@ export function useSnResolve(
   /** 提交/清空之后立刻把上一批忘掉，别在 350ms 里去抖出来的空窗里继续显示旧结果 */
   const reset = () => setDebounced('');
 
-  const sns = useMemo(() => parseSn(debounced), [debounced]);
+  const sns = useMemo(() => parseSnStrict(debounced).sns, [debounced]);
   const tooMany = sns.length > LIMITS.serialResolve;
-  /** 输入框当前文本的条数（未去抖）：给"已识别 N 个号"这种即时反馈用 */
-  const typed = useMemo(() => parseSn(text), [text]);
+  /** 输入框当前文本（未去抖）：即时计数，以及"扫到了但取不出序列号"的那几串 */
+  const typed = useMemo(() => parseSnStrict(text), [text]);
 
   const query = useQuery({
     queryKey: stockKey(opts.view, sns),
@@ -71,7 +71,13 @@ export function useSnResolve(
     /** 实际发给后端的那一批（已去抖） */
     sns,
     /** 输入框里现在的条数，用于即时计数 */
-    typedCount: typed.length,
+    typedCount: typed.sns.length,
+    /**
+     * 扫进来却取不出序列号的那些串（既不是自家标签码，也不像一个号）。
+     * 发出去只会换一句"找不到这台机器"，把"扫错码"和"机器真不在系统里"混成一件事，
+     * 所以调用方要把它摊在输入框旁边。
+     */
+    rejected: typed.rejected,
     tooMany,
     maxResolve: LIMITS.serialResolve,
     items,

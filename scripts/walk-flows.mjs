@@ -372,6 +372,39 @@ export const FLOWS = [
     },
   },
   {
+    page: '/settings',
+    role: 'ADMIN',
+    label: '标签打印：勾上纸面三项，预览里必须真的多出那三行（再关回去）',
+    async run(t) {
+      // 这三只开关是"存这台浏览器的偏好 → 标签建 DOM 时读它"，中间没有接口，
+      // 所以接口回归一条都碰不到；不点它，"勾了没反应"这种缺陷界面上也看不出来。
+      await t.goto('/settings');
+      await t.tapTab('/settings', '标签打印');
+      const lines = async () => t.page.locator('.label-preview .ln').allTextContents();
+      const before = await lines();
+      for (const label of ['纸面印价格', '纸面印入库人', '纸面印备注']) await t.tapSwitch('/settings', label);
+      const on = await lines();
+      for (const want of ['价格', '入库人', '客户预留']) {
+        if (!on.some((x) => x.includes(want))) {
+          t.fail(`三项都勾了，纸面却没有含「${want}」的那一行（现在：${on.join(' / ')}）`);
+        }
+      }
+      if (on.length <= before.length) t.fail(`勾了三项之后纸面行还是 ${on.length} 行（之前 ${before.length}）—— 开关没接到标签上`);
+      for (const label of ['纸面印备注', '纸面印入库人', '纸面印价格']) await t.tapSwitch('/settings', label);
+      const back = await lines();
+      if (back.length !== before.length) t.fail(`关回去之后纸面行是 ${back.length} 行，回到不了原来的 ${before.length} 行`);
+      // 第四只是"批量入库后自动打印标签"：它不改变纸面行，但必须被点过一次
+      // （默认关着，一批 500 台自动出 500 张纸这种事不该没人验过它存在）
+      await t.tapSwitch('/settings', '批量入库后自动打印标签');
+      const onBatch = await t.page
+        .getByRole('switch', { name: '批量入库后自动打印标签' })
+        .getAttribute('aria-checked');
+      if (onBatch !== 'true') t.fail('勾了「批量入库后自动打印标签」，aria-checked 却还是 ' + onBatch);
+      await t.tapSwitch('/settings', '批量入库后自动打印标签');
+      return `纸面行 ${before.length} → ${on.length} → ${back.length}；自动打印开关开→关`;
+    },
+  },
+  {
     page: '/screen',
     role: 'WAREHOUSE',
     label: '顶栏「修改密码」：原密码填错必须当场被拒、弹窗不许自己关、登录态不能被改掉',
@@ -1195,6 +1228,94 @@ export const FLOWS = [
         t.fail('跳到 /history 之后页面上连"出入库"都没有（导航过去了但页面没渲染？）');
       }
       return '查看全部 → /models；全部记录 → /history';
+    },
+  },
+  {
+    page: '/inbound',
+    role: 'WAREHOUSE',
+    label: '批量入库：粘三行 → 一张单三台；再粘一行重复的 → 整批一台都不入',
+    async run(t) {
+      // 这条盯的是批量入口的**语义**，不只是"按钮点得动"：
+      // 一次提交必须是一张单（撤销才能整单撤），而预检失败时必须一台都不落库
+      // —— "入了 87 台、剩 13 台不知道去哪"是这类功能最坏的失败形状。
+      const stamp = Date.now().toString(36).toUpperCase().slice(-5);
+      // **复用库里已有的型号**，不新造一个：大屏的机型格子只列按台数排序的前 8 个，
+      // 新造型号会把未覆盖清单里那条机型格挤出去、把自己挤进来 —— 表现是台账"冒出"一个键，
+      // 根因却在造数（上一版就是这么红的）。顺带这条也在验底线：同一配置再次入库必须复用原型号。
+      const seed = (await t.api('/stock/serials?pageSize=1'))?.items?.[0];
+      const prod = seed?.product;
+      if (!prod?.name) throw new Error('演示库里没有可复用的型号，批量入库这条走不下去');
+      // 内存/硬盘要拼回粘贴表里那一列（`16+512` 这种形状），拼错就会建出一个新配置
+      const stripG = (v) => (/^[0-9]+G$/.test(String(v ?? '')) ? String(v).slice(0, -1) : String(v ?? ''));
+      const memCell = [stripG(prod.ram), stripG(prod.disk)].filter(Boolean).join('+');
+      const gpuCell = prod.gpu && prod.gpu !== '核显' ? prod.gpu : '';
+      const rowOf = (sn, who) =>
+        ['2026-11-22', prod.name, prod.cpu ?? '', gpuCell, memCell, '3000', sn, who, '', '', '', '批量走查'].join('\t');
+      const sns = [`WK${stamp}A`, `WK${stamp}B`, `WK${stamp}C`];
+      const sc = await t.api('/stock/screen');
+      const cell = (sc?.locations ?? []).find((l) => l.capacity == null || (l.qty ?? 0) + 3 <= l.capacity);
+      if (!cell) throw new Error('临时实例里没有装得下 3 台的库位，批量入库这条走不下去');
+
+      await t.goto('/inbound');
+      // 前两行张三收、第三行李四收：一批不止一个人，入库人必须逐行记住
+      await t.fill('/inbound', '在这里按', [rowOf(sns[0], '张三'), rowOf(sns[1], '张三'), rowOf(sns[2], '李四')].join('\n'));
+      await t.page.waitForTimeout(700);
+      if (!(await t.page.getByText('批量核对').count())) t.fail('粘了三行，界面却没切成「批量核对」面板');
+      // 核对表要**完整**列出解析出来的每一列（含日期与入库人）：粘错表头时这里就该看得见
+      const firstRowText = await t.page.locator('.ant-table-row').first().innerText();
+      for (const want of ['2026-11-22', prod.name, '张三']) {
+        if (!firstRowText.includes(want)) t.fail(`核对表第一行没列出「${want}」，解析内容显示不全：${firstRowText.replace(/\s+/g, ' ').slice(0, 120)}`);
+      }
+      await t.tapCell('/inbound', cell.code);
+      const ordersBefore = (await t.api('/inbound?pageSize=1'))?.total ?? 0;
+      await t.tap('/inbound', '批量入库');
+      await until(async () => (((await t.api(`/stock/serials?sn=${sns[0]}`))?.items?.length ?? 0) > 0));
+      const got = (await t.api(`/stock/serials?q=WK${stamp}`))?.items ?? [];
+      if (got.length !== 3) t.fail(`批量入库说成功了，接口里却只找到 ${got.length} 台（应为 3）`);
+      if (got.some((x) => x.location?.code !== cell.code)) {
+        t.fail(`三台没都落在我选的那一格：${got.map((x) => x.location?.code).join('/')}`);
+      }
+      // 入库人逐行落库：第三台必须是李四，前两台必须是张三（都读单据那一份的话三台会同名）
+      const who = Object.fromEntries(got.map((x) => [x.sn, x.handler]));
+      if (who[sns[2]] !== '李四' || who[sns[0]] !== '张三' || who[sns[1]] !== '张三') {
+        t.fail(`逐行入库人没记住：${JSON.stringify(who)}`);
+      }
+      const newest = ((await t.api('/inbound?pageSize=1'))?.items ?? [])[0];
+      if (!newest || newest.totalQty !== 3) t.fail(`批量入库没落成一张 3 台的单（拿到 ${JSON.stringify(newest?.orderNo ?? null)} / ${newest?.totalQty}）`);
+      if (newest && (await t.api(`/inbound/${newest.id}`))?.lines?.length !== 2) {
+        t.fail('同型号同价但入库人不同，应拆成两条明细（挤成一行就分不清谁收的）');
+      }
+      if (((await t.api('/inbound?pageSize=1'))?.total ?? 0) !== ordersBefore + 1) {
+        t.fail('一次批量入库建了不止一张单');
+      }
+      // 结果卡上那颗补打按钮：走查必须真点一次，否则"批量之后打不出标签"看不见
+      await t.tap('/inbound', '打印这');
+
+      // 第二批：一行是刚入过的 SN → 整批拦下，另一行也不许进库
+      const dup = [rowOf(sns[1], '张三'), rowOf(`WK${stamp}D`, '张三')].join('\n');
+      await t.fill('/inbound', '在这里按', dup);
+      await t.page.waitForTimeout(700);
+      await t.tap('/inbound', '批量入库');
+      await t.page.waitForTimeout(1800);
+      if (!(await t.page.getByText('一台都没有入库').count())) t.fail('重复那批没被整批拦下（界面没报"一台都没有入库"）');
+      if ((await t.api(`/stock/serials?sn=WK${stamp}D`))?.items?.length) t.fail('整批拦下，可那台没重复的还是进了库');
+      if (((await t.api('/inbound?pageSize=1'))?.total ?? 0) !== ordersBefore + 1) t.fail('被拦下的那批仍然建了单');
+
+      // 收尾：撤销这张批量单，别把三台机器留在演示库里影响后面的台数断言。
+      // **必须断言撤销真的成功了**：上一版没断言，撤销没生效也没人知道，
+      // 于是三台机器留在库里，后面进大屏的流程把它们那个机型格子登记成"没人点过"——
+      // 表现是棘轮红，根因在这里（红在别处、病在这一条）
+      if (newest?.id) await t.apiPost(`/inbound/${newest.id}/cancel`, {});
+      // 断言落在**结果**上而不是 HTTP 码：`t.apiPost` 回的是响应体，
+      // 上一版写 `cancelled.status >= 400` 等于永远不成立（拿到的是单据状态字符串），
+      // 撤销被 409 拒了也看不见 —— 于是三台机器留在库里，红的是别处的台账
+      const gone = await until(async () => ((await t.api(`/stock/serials?sn=${sns[0]}`))?.items ?? []).length === 0);
+      if (!gone) {
+        const nowOrder = ((await t.api(`/inbound?q=${encodeURIComponent(newest?.orderNo ?? '')}`))?.items ?? [])[0];
+        t.fail(`收尾撤销没生效：${sns[0]} 还在库里（单据 ${newest?.orderNo} 状态 ${nowOrder?.status}）—— 三台机器会污染后面的台数与台账`);
+      }
+      await t.tap('/inbound', '清空');
+      return `${newest?.orderNo}：3 台入 ${cell.code} → 重复那批整批被拦 → 撤销收尾`;
     },
   },
   {

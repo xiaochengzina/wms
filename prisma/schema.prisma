@@ -381,6 +381,11 @@ model InboundLine {
 
   remark String?
 
+  /// 这一行的收货人。批量入库时"这台是谁收的"是**逐行**的事实（一批可能不止一个人收货），
+  /// 单据级那一列装不下多个名字：全批同名时写同一个值，否则留空，真相在这里。
+  /// 读取口径：行 → 单据 → 备注前缀（`routes/stock/query.ts` 的 `attachHandler`）。
+  handler String?
+
   order   InboundOrder @relation(fields: [orderId], references: [id], onDelete: Cascade)
   product Product      @relation(fields: [productId], references: [id])
 

@@ -16,8 +16,8 @@ import { fmtDate } from '../../api';
 import { INBOUND_TYPES } from '@shared/constants';
 import { specLine } from '@shared/spec';
 import { heatColor, heatRange } from '../../utils';
-import { LABEL } from '../../label';
-import SerialLabel, { type LabelData } from '../../components/SerialLabel';
+import { LABEL, type LabelData } from '../../label';
+import SerialLabel from '../../components/SerialLabel';
 import { EmptyCell, Money, SnText } from '../../ui/Bits';
 import type { Order, ScreenData } from '../../types';
 

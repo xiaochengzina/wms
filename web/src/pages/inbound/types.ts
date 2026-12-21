@@ -7,7 +7,7 @@
  */
 import type dayjs from 'dayjs';
 
-/** POST /inbound/quick 的返回（costYuan / inboundAt / handler 为前端补齐，仅用于打标签） */
+/** POST /inbound/quick 的返回（costYuan / inboundAt / handler / remark 为前端补齐，仅用于打标签） */
 export interface QuickResult {
   orderId?: string;
   orderNo: string;
@@ -19,6 +19,7 @@ export interface QuickResult {
   costYuan?: number | null;
   inboundAt?: string;
   handler?: string | null;
+  remark?: string | null;
 }
 
 /** POST /stock/resolve 的单条结果 */

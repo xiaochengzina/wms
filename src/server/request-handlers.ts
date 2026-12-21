@@ -46,7 +46,9 @@ export function applyRequestHandlers(app: FastifyInstance): void {
 
   app.setErrorHandler((err, req, reply) => {
     if (err instanceof AppError) {
-      return reply.code(err.statusCode).send({ message: err.message, code: err.code });
+      return reply
+        .code(err.statusCode)
+        .send({ message: err.message, code: err.code, ...(err.data === undefined ? {} : { data: err.data }) });
     }
     const anyErr = err as { statusCode?: number; message?: string; code?: string };
     if (anyErr.statusCode === 400 && anyErr.message) {

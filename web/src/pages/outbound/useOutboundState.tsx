@@ -60,7 +60,7 @@ export function useOutboundState() {
 
   /** 扫码 → 去抖 → 预检 → 核对，三步连同超限/失败的判断都在这个 hook 里 */
   const resolveView = useSnResolve(snText, { view: 'outbound' });
-  const { sns, tooMany, query: resolve } = resolveView;
+  const { sns, tooMany, rejected, query: resolve } = resolveView;
 
   const items = resolveView.items;
   const hits = resolveView.hits;
@@ -235,6 +235,7 @@ export function useOutboundState() {
     sns,
     items,
     tooMany,
+    rejected,
     problems,
     problemLines,
     warehouseNames,

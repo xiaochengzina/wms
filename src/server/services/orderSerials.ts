@@ -70,6 +70,26 @@ export async function findDraftHold(
 }
 
 /**
+ * 批量入库的预检用：一次报出**所有**被别的草稿占着的序列号。
+ *
+ * `findDraftHold` 返回第一条就够（单机路径一次只处理一台），批量一次 500 台时
+ * 只说一个的话，仓管改一个、提交、又被下一个拦下，要来回跑十几趟。
+ * 纯 `in` 过滤、不带同层否定条件（那条 P2029 硬线在 Prisma 的拆分器里，见 AGENTS 第二节第 7 条）。
+ */
+export async function listDraftHolds(
+  direction: 'IN' | 'OUT',
+  sns: string[],
+): Promise<{ sn: string; orderNo: string }[]> {
+  if (sns.length === 0) return [];
+  const include = { line: { select: { order: { select: { orderNo: true } } } } } as const;
+  const rows =
+    direction === 'IN'
+      ? await prisma.inboundSerial.findMany({ where: { heldSn: { in: sns } }, include })
+      : await prisma.outboundSerial.findMany({ where: { heldSn: { in: sns } }, include });
+  return rows.map((r) => ({ sn: r.sn, orderNo: r.line.order.orderNo }));
+}
+
+/**
  * 在事务内把一张草稿"抢"到自己手里；状态不是预期的那个就返回 false。
  *
  * 为什么需要：改草稿（`PUT /:id`）与作废/确认都会先读一次状态再写。**读在事务外、写在事务内**

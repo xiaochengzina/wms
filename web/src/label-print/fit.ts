@@ -1,0 +1,227 @@
+/**
+ * 标签的自适应排版：量宽度的探针 + 「撑满 / 缩小 / 截断」三段搜索。
+ *
+ * 唯一的外部依赖是「标签已经建好并挂在带布局的树里」，所以调用方必须先把
+ * `.page` 放进文档（离屏容器也算，见 print.css 的 #print-root），再调 fitLabel。
+ *
+ * 注意：标签内容整体旋转了 90°，元素自己的 getBoundingClientRect 拿到的是
+ * 「旋转后」的外接框（宽 = 行高），拿它当可用宽度会完全测错。所以这里用一个
+ * 不在旋转容器里的探针按同样的字体量文字真实宽度，再和画布可用宽度比较——
+ * 两者都在未变换的坐标系里，比值可靠。
+ */
+
+export interface FitLine {
+  key: string;
+  base: number;
+  size: number;
+  empty?: boolean;
+  wrapped?: boolean;
+  cut?: boolean;
+}
+
+export interface FitResult {
+  lines: FitLine[];
+  factor: number;
+  spread: boolean;
+  overflow: boolean;
+}
+
+const probe = document.createElement('div');
+probe.style.cssText =
+  'position:absolute;left:-9999px;top:0;visibility:hidden;white-space:nowrap;' + 'font-kerning:none;';
+document.body.appendChild(probe);
+
+/** 可用宽度的像素值：画布内容框宽度（扣掉左右内边距），尺寸只在 label.css 里定义 */
+function availPx(portrait: HTMLElement): number {
+  const cs = getComputedStyle(portrait);
+  return portrait.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0);
+}
+
+/** 行间距基准 = --label-gap，JS 里不再抄一份毫米数 */
+let gapCache = 0;
+function gapBaseMm(): number {
+  if (!gapCache) {
+    gapCache = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--labelGap')) || 0;
+  }
+  return gapCache;
+}
+
+/** 用探针量一段文字在当前字号下的单行宽度 */
+export function textPx(text: string, family: string, weight: string, sizePt: number): number {
+  probe.style.width = '';
+  probe.style.whiteSpace = 'nowrap';
+  probe.style.font = `${weight} ${sizePt}pt ${family}`;
+  probe.textContent = text;
+  return probe.getBoundingClientRect().width;
+}
+
+/**
+ * 内容自然高度与可用长度（= 纸短边 − 上下内边距，100×30 纸上约 26mm）。
+ * 不能用 scrollHeight：内容比盒子短时 scrollHeight 恒等于 clientHeight，
+ * 量不出「还剩多少空白」，撑满就永远不会触发。这里用首尾子元素的偏移来算。
+ */
+export function contentBox(portrait: HTMLElement): { natural: number; avail: number } {
+  const kids = [...portrait.children] as HTMLElement[];
+  const avail = portrait.clientHeight;
+  if (!kids.length) return { natural: 0, avail };
+  const first = kids[0];
+  const last = kids[kids.length - 1];
+  if (!first || !last) return { natural: 0, avail };
+  const padTop = first.offsetTop;
+  return { natural: last.offsetTop + last.offsetHeight - padTop, avail: avail - 2 * padTop };
+}
+
+function overflows(portrait: HTMLElement): boolean {
+  const box = contentBox(portrait);
+  return box.natural > box.avail + 0.6;
+}
+
+/** 当前被迫折行的行数（撑满时用它当「不能再大了」的信号） */
+function countWrapped(lines: HTMLElement[]): number {
+  return lines.filter((el) => el.style.whiteSpace === 'normal').length;
+}
+
+/** 逐行：缩字号 / 换行。factor 是整体缩放系数 */
+function applyWidthFit(lines: HTMLElement[], avail: number, factor: number): FitLine[] {
+  const report: FitLine[] = [];
+  for (const el of lines) {
+    const family = el.style.fontFamily;
+    const weight = el.style.fontWeight;
+    const max = Number(el.dataset.max);
+    const raw = Number(el.dataset.base) * factor;
+    const base = Math.min(raw, max);
+    const wrap = Number(el.dataset.wrap) * factor;
+    const full = el.dataset.full || '';
+    const key = el.dataset.key || '';
+
+    if (!full) {
+      el.textContent = '';
+      report.push({ key, base, size: base, empty: true });
+      continue;
+    }
+
+    if (el.dataset.cut) {
+      // 已截断过的行：保持原样，不再重新展开
+      const cutSize = Number(el.dataset.cutsize);
+      el.textContent = el.dataset.cut;
+      el.style.whiteSpace = 'nowrap';
+      el.style.fontSize = `${cutSize.toFixed(2)}pt`;
+      report.push({ key, base, size: cutSize, cut: true });
+      continue;
+    }
+
+    el.textContent = full;
+    el.style.whiteSpace = 'nowrap';
+    // 宽度与字号近似成正比：一步算出需要的字号，再留 1% 余量，
+    // 避免几十次试探（批量打印几十行时会明显卡）
+    let size = base;
+    const w = textPx(full, family, weight, size);
+    if (w > avail + 0.3) size = Math.max(wrap, ((size * avail) / w) * 0.99);
+    let wrapped = false;
+    if (textPx(full, family, weight, size) > avail + 0.3) {
+      wrapped = true;
+      el.style.whiteSpace = 'normal'; // 换行，高度由流式布局自然撑开
+    }
+    el.style.fontSize = `${size.toFixed(2)}pt`;
+    report.push({ key, base, size, wrapped });
+  }
+  return report;
+}
+
+/** 把一行截成「单行 + 省略号」，是当前字号下能放下的最长前缀 */
+function cutLine(el: HTMLElement, avail: number): void {
+  const family = el.style.fontFamily;
+  const weight = el.style.fontWeight;
+  const size = parseFloat(el.style.fontSize) || Number(el.dataset.floor);
+  const full = el.dataset.full || '';
+  let lo = 0;
+  let hi = full.length;
+  let best = 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (textPx(`${full.slice(0, mid)}…`, family, weight, size) <= avail) {
+      best = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  el.dataset.cut = `${full.slice(0, best)}…`;
+  el.dataset.cutsize = String(size);
+  el.textContent = el.dataset.cut;
+  el.style.whiteSpace = 'nowrap';
+}
+
+/**
+ * 自适应排版，两个方向都要照顾到：
+ *
+ *   撑满：字号与行间距一起乘 s，内容少时把 s 往上二分搜索，约束是「任何一行都不许
+ *         折行、整体不许超出」——空白优先摊进行间距；
+ *   不超出：内容多时把 s 往下二分搜索到刚好放得下；缩到 55% 仍放不下，
+ *         就从当前最高的一行开始截断加省略号。
+ *
+ * 预览和打印走的是同一套计算（都在未缩放的树里量），所以「所见即所打」，不用等帧。
+ */
+export function fitLabel(page: HTMLElement, fill = true): FitResult {
+  const portrait = page.querySelector<HTMLElement>('.portrait')!;
+  const lines = [...page.querySelectorAll<HTMLElement>('.ln')];
+  const avail = availPx(portrait);
+  let factor = 1;
+  let report: FitLine[] = [];
+
+  const apply = (f: number) => {
+    report = applyWidthFit(lines, avail, f);
+    portrait.style.gap = `${(gapBaseMm() * Math.min(f, 1.35)).toFixed(3)}mm`;
+    portrait.style.justifyContent = 'flex-start';
+  };
+
+  apply(1);
+
+  if (fill && countWrapped(lines) === 0 && !overflows(portrait)) {
+    // 放大：只接受「不折行、也不超出」的系数，二分找最大可用值。
+    // 宁可字号停在 1.2 倍、把剩下的空白摊进行间距，也不要为了撑大而把
+    // 「CPU R7-7840」这种词拆成两行——那才是真的难看。
+    let lo = 1;
+    let hi = 2.4;
+    for (let i = 0; i < 10 && hi - lo > 0.02; i++) {
+      const mid = (lo + hi) / 2;
+      apply(mid);
+      if (countWrapped(lines) === 0 && !overflows(portrait)) lo = mid;
+      else hi = mid;
+    }
+    factor = lo;
+  }
+
+  apply(factor);
+
+  if (overflows(portrait)) {
+    let lo = 0.55;
+    let hi = factor;
+    for (let i = 0; i < 10 && hi - lo > 0.02; i++) {
+      const mid = (lo + hi) / 2;
+      apply(mid);
+      if (!overflows(portrait)) lo = mid;
+      else hi = mid;
+    }
+    factor = lo;
+    apply(factor);
+  }
+
+  // 还是超出 → 逐行截断兜底
+  let guard = 0;
+  while (overflows(portrait) && guard++ < 12) {
+    const victim = lines
+      .filter((el) => el.dataset.full && !el.dataset.cut)
+      .sort((a, b) => b.offsetHeight - a.offsetHeight)[0];
+    if (!victim) break;
+    cutLine(victim, avail);
+    apply(factor);
+  }
+
+  const box = contentBox(portrait);
+  const slack = box.avail - box.natural;
+  const spread = fill && slack > 2 && !overflows(portrait);
+  if (spread) portrait.style.justifyContent = 'space-between';
+
+  return { lines: report, factor, spread, overflow: box.natural > box.avail + 0.6 };
+}

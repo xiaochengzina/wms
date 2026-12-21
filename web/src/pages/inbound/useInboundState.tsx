@@ -19,9 +19,10 @@ import dayjs from 'dayjs';
 import { api } from '../../api';
 import { parsePastedRow, type PastedRow } from '@shared/pastedRow';
 import { parseSn, validateOrNone } from '../../utils';
-import type { LabelData } from '../../components/SerialLabel';
+
 import { useLabelPrint } from '../../labelPrint';
-import { LABEL } from '../../label';
+import { useBatchInbound } from './useBatchInbound';
+import { LABEL, type LabelData } from '../../label';
 import { refreshStockViews } from '../../refresh';
 import { stockKey } from '../../queryKeys';
 import type { Options, Order, Paged, ScreenData, SerialItem } from '../../types';
@@ -116,7 +117,7 @@ export function useInboundState() {
   // 标签数据：屏幕上预览；打印统一走全局队列（labelPrint.tsx），
   // 不再在本页挂第二个 PrintLabel —— #print-root 是同一个容器，
   // 两处同时有内容就会打出两张标签（入库结果卡没关时用顶栏补打正是这种情况）
-  const { printLabels } = useLabelPrint();
+  const { printLabels, printing } = useLabelPrint();
   // 必须 useMemo：原来每次渲染都新建一个对象字面量，而下面自动打印的 useEffect
   // 把它放进了依赖 —— 打印后 provider 的 queue 变化 → 本页重渲染 → labelData 换了身份
   // → effect 再跑一次 → 300ms 后又调起打印，**打印弹窗就这样无限弹**。
@@ -134,6 +135,7 @@ export function useInboundState() {
             inboundAt: result.inboundAt,
             handler: result.handler,
             priceYuan: result.costYuan,
+            remark: result.remark ?? null,
           }
         : null,
     [result],
@@ -145,6 +147,30 @@ export function useInboundState() {
     const timer = setTimeout(() => printLabels([labelData]), 300);
     return () => clearTimeout(timer);
   }, [result, labelData, printLabels]);
+
+  // ---------------------------------------------------------------- 批量入库
+  const batch = useBatchInbound({
+    rawText,
+    warehouseId: activeWarehouseId ?? null,
+    locationId,
+    notify: (m) => message.error(m),
+    onDone: (r) => {
+      message.success(`批量入库成功：${r.orderNo} 共 ${r.qty} 台`);
+      refreshStockViews(queryClient);
+      drafts.refetch();
+    },
+  });
+  // 自动打印受「系统设置 → 标签打印」那只开关控制，默认关（一批可能上百台 = 上百张纸）。
+  // 依赖里只放 batchResult：它是 state 里的对象、身份稳定；放整个 batch 的话
+  // 每次渲染都是新对象 → 重新排一次打印 → 和上面单机那条是同一个坑。
+  const batchResult = batch.result;
+  const batchRef = useRef(batch);
+  batchRef.current = batch;
+  useEffect(() => {
+    if (!batchResult || !batchRef.current.autoPrint()) return;
+    const timer = setTimeout(() => printLabels(batchRef.current.labelDataOf(batchResult)), 300);
+    return () => clearTimeout(timer);
+  }, [batchResult, printLabels]);
 
   // ---------------------------------------------------------------- 交互
   const handleRaw = (text: string) => {
@@ -192,6 +218,7 @@ export function useInboundState() {
         inboundAt: isToday ? new Date().toISOString() : dayjs(values.date).format('YYYY-MM-DD'),
         handler: values.handler,
         costYuan: values.costYuan ?? null,
+        remark: values.remark ?? null,
       });
       setRawText('');
       setParsed(null);
@@ -278,6 +305,10 @@ export function useInboundState() {
     dupHit,
     submitting: quick.isPending,
     onSubmit: submit,
+    /* 批量入库（粘到两行以上才启用；一行仍走上面的单机流程） */
+    batch,
+    printingLabels: printing,
+    printBatchLabels: () => batch.result && printLabels(batch.labelDataOf(batch.result)),
     /* 入库结果与标签 */
     result,
     labelData,

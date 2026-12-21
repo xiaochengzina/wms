@@ -19,6 +19,7 @@ import { stockKey } from '../../queryKeys';
 import { OrderDrawer } from './OrderDrawer';
 import { downloadSheet, rangeQuery } from './lib';
 import { INITIAL_FLOW, STATUS_OPTIONS, TYPE_OPTIONS, type FlowForm, type FlowRow } from './types';
+import { unwrapScan } from '@shared/label-payload';
 
 
 export function FlowTab() {
@@ -156,7 +157,12 @@ export function FlowTab() {
                   allowClear
                   prefix={<SearchOutlined style={{ color: 'rgba(0,0,0,0.25)' }} />}
                   placeholder="单号 / SN / 型号"
-                  onPressEnter={() => form.submit()}
+                  onPressEnter={(e) => {
+                    // 扫码枪扫自家标签会送来一串混淆文本：回车那一刻换成序列号，其余原样放过
+                    const v = unwrapScan(e.currentTarget.value);
+                    if (v !== e.currentTarget.value) form.setFieldValue('keyword', v);
+                    form.submit();
+                  }}
                 />
               </Form.Item>
             </Col>

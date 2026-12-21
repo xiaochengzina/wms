@@ -11,6 +11,7 @@ import PageContainer from '../ui/PageContainer';
 import { EmptyCell, Money, SerialStatusTag, SnText, SpecsTruncatedHint } from '../ui/Bits';
 import { stockKey } from '../queryKeys';
 import { SpecAutoComplete } from '../ui/SpecAutoComplete';
+import { unwrapScan } from '@shared/label-payload';
 
 interface Filters {
   sn?: string;
@@ -120,7 +121,17 @@ export default function Query() {
             </Col>
             <Col xs={12} md={5} lg={4}>
               <Form.Item name="sn" label="序列号">
-                <Input allowClear placeholder="扫码或输入" autoComplete="off" onPressEnter={() => form.submit()} />
+                <Input
+                  allowClear
+                  placeholder="扫码或输入"
+                  autoComplete="off"
+                  // 扫到自家标签的混淆码时先换成序列号再提交（与待还清单同一判据）
+                  onPressEnter={(e) => {
+                    const v = unwrapScan(e.currentTarget.value);
+                    if (v !== e.currentTarget.value) form.setFieldValue('sn', v);
+                    form.submit();
+                  }}
+                />
               </Form.Item>
             </Col>
             <Col xs={12} md={5} lg={3}>

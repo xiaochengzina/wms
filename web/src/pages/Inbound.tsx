@@ -29,6 +29,8 @@ import {
   SuccessCard,
 } from './inbound/InboundPanels';
 import { ReturnModal } from './inbound/ReturnModal';
+import { BatchCard, BatchSubmit, BatchSuccessCard } from './inbound/BatchCard';
+import { unwrapScan } from '@shared/label-payload';
 import { useInboundState } from './inbound/useInboundState';
 
 /** Excel 行 → 列序说明（与 @shared/pastedRow 的解析规则一一对应） */
@@ -57,7 +59,7 @@ export default function Inbound() {
   return (
     <PageContainer
       title="电脑入库"
-      desc="从 Excel 复制一行 → 核对 → 选库位，一次入一台"
+      desc="从 Excel 复制一行（或多行）→ 核对 → 选库位 → 入库"
       extra={
         <Button icon={<RollbackOutlined />} onClick={s.openReturn}>
           客户退货入库
@@ -69,6 +71,10 @@ export default function Inbound() {
         total={s.options.data?.productsTotal}
         shown={s.options.data?.products.length}
       />
+
+      {s.batch.result && (
+        <BatchSuccessCard result={s.batch.result} printing={s.printingLabels} onPrint={() => s.printBatchLabels()} />
+      )}
 
       {s.result && (
         <SuccessCard
@@ -82,7 +88,7 @@ export default function Inbound() {
         <Col xs={24} lg={16}>
           <Card
             className="wms-card"
-            title="① 粘贴 Excel 里的一整行"
+            title="① 粘贴 Excel 里的一整行（粘多行即批量入库）"
             extra={
               s.rawText ? (
                 <Button size="small" type="link" onClick={() => s.onPaste('')}>
@@ -98,7 +104,7 @@ export default function Inbound() {
               onChange={(e) => s.onPaste(e.target.value)}
               autoSize={{ minRows: 3, maxRows: 6 }}
               placeholder={
-                '在这里按 Ctrl+V 粘贴（整行一起复制，包含制表符）\n格式：日期 → 型号 → CPU → 显卡 → 内存/硬盘 → 价格 → SN → 入库人 → 空 → 空 → 空 → 备注'
+                '在这里按 Ctrl+V 粘贴（整行一起复制，包含制表符）\n格式：日期 → 型号 → CPU → 显卡 → 内存/硬盘 → 价格 → SN → 入库人 → 空 → 空 → 空 → 备注\n一次入多台：把 Excel 里连续几行一起选中复制，粘进来就是一张单 N 台'
               }
               style={{ ...MONO, fontSize: 14 }}
             />
@@ -122,7 +128,11 @@ export default function Inbound() {
             )}
           </Card>
 
-          <Card className="wms-card" title="② 核对信息（可直接修改）">
+          {/* 粘到两行以上就切到批量核对：一行仍走上面的"核对信息 → 确认入库" */}
+          {s.batch.batchMode ? (
+            <BatchCard batch={s.batch} />
+          ) : (
+            <Card className="wms-card" title="② 核对信息（可直接修改）">
             <Form form={s.form} layout="vertical">
               <Row gutter={[12, 0]}>
                 <Col xs={12} md={8} lg={6}>
@@ -164,6 +174,10 @@ export default function Inbound() {
                   <Form.Item
                     name="sn"
                     label="序列号 SN"
+                    // 扫码枪扫到自家标签的二维码会送来一串混淆文本（Base32），它在下面那条
+                    // `^[A-Za-z0-9-_.]+$` 校验里是合法的 —— 不换成序列号就等于**建出一台 SN 是乱码的机器**。
+                    // 在进表单的那一刻换掉，与相机那条通道同一个判据
+                    normalize={(v: string) => unwrapScan(v)}
                     rules={[
                       { required: true, message: '序列号不能为空' },
                       { pattern: /^[A-Za-z0-9\-_.]+$/, message: '只允许字母数字和 - _ .' },
@@ -207,7 +221,8 @@ export default function Inbound() {
                 </Col>
               </Row>
             </Form>
-          </Card>
+            </Card>
+          )}
 
           <LocationPickerCard
             locations={s.locations}
@@ -223,6 +238,9 @@ export default function Inbound() {
             onRetry={() => s.screen.refetch()}
           />
 
+          {s.batch.batchMode && <BatchSubmit batch={s.batch} />}
+
+          {!s.batch.batchMode && (
           <Flex vertical gap={6} style={{ marginTop: 16 }}>
             <Button
               type="primary"
@@ -240,6 +258,7 @@ export default function Inbound() {
               入库成功后{LABEL.autoPrint ? '自动' : '需手动'}打印序列号标签，贴到机器上即可上架
             </Typography.Text>
           </Flex>
+          )}
         </Col>
 
         <Col xs={24} lg={8}>
@@ -254,7 +273,7 @@ export default function Inbound() {
             </Typography.Paragraph>
           </Card>
 
-          {s.parsed && s.rawText.trim() && (
+          {s.parsed && s.rawText.trim() && !s.batch.batchMode && (
             <Card className="wms-card" title="Excel 行解析结果">
               <ParseResultCard parsed={s.parsed} />
             </Card>

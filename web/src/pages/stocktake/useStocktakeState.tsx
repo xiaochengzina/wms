@@ -15,7 +15,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../api';
 import { useAuth } from '../../auth';
 import { refreshStockViews } from '../../refresh';
-import { parseSn } from '../../utils';
+import { parseSnStrict } from '../../utils';
 import { useIsMobile } from '../../hooks/useIsMobile';
 import { PAGINATION } from '@shared/constants';
 import { stockKey } from '../../queryKeys';
@@ -221,9 +221,10 @@ export function useStocktakeState() {
 
   function submitScan() {
     if (!detailId || scanMut.isPending) return;
-    const sns = parseSn(snText);
+    const { sns, rejected } = parseSnStrict(snText);
     if (sns.length === 0) {
-      message.warning('请先扫码或粘贴序列号');
+      // 框里有东西却一个号都取不出来，和"还没扫"是两回事，得分开说
+      message.warning(rejected.length ? '框里的内容取不出序列号（见下方原文）' : '请先扫码或粘贴序列号');
       return;
     }
     // 后端一次最多收 LIMITS.stocktakeScan 条（routes/stocktakes.ts），超了整批 400。
@@ -337,7 +338,9 @@ export function useStocktakeState() {
     scanRef,
     submitScan,
     scanPending: scanMut.isPending,
-    scanCount: parseSn(snText).length,
+    scanCount: parseSnStrict(snText).sns.length,
+    /** 扫进来却取不出序列号的段：抽屉里当场说清楚，别让它静默少登记 */
+    scanRejected: parseSnStrict(snText).rejected,
     cameraOpen,
     openCamera: () => setCameraOpen(true),
     closeCamera: () => {

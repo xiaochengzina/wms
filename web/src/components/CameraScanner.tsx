@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { snFromScan } from '@shared/label-payload';
 import { Alert, Button, Modal, Space, Tag, Typography } from 'antd';
 import { CameraOutlined } from '@ant-design/icons';
 
@@ -8,6 +9,8 @@ interface Props {
   /** 每扫到一个码回调一次（已去重、已转大写） */
   onDetect: (code: string) => void;
   title?: string;
+  /** 打开时先试哪种码制。标签上的二维码要设 'qr'，默认按单据的一维码走 */
+  initialMode?: 'barcode' | 'qr';
 }
 
 /** 列表最多渲染多少个（扫得再多也不卡；总数照样准确显示） */
@@ -24,7 +27,7 @@ const RENDER_LIMIT = 300;
  *
  * 只有 https / localhost 才允许调用摄像头，从 http 打开时会直接给出提示。
  */
-export default function CameraScanner({ open, onClose, onDetect, title = '相机扫码' }: Props) {
+export default function CameraScanner({ open, onClose, onDetect, title = '相机扫码', initialMode = 'barcode' }: Props) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const trackRef = useRef<MediaStreamTrack | null>(null);
@@ -37,12 +40,18 @@ export default function CameraScanner({ open, onClose, onDetect, title = '相机
   }, [onDetect]);
 
   const [error, setError] = useState('');
+  /**
+   * 扫到了码、但那串取不出序列号（既不是自家标签码，也不像一个号）。
+   * 当场把原文摊出来让人看一眼，而不是发出去换一句"找不到这台机器"——
+   * 后者会把"扫错码"和"这台机器真不在系统里"混成同一件事。
+   */
+  const [unknown, setUnknown] = useState('');
   const [hits, setHits] = useState<string[]>([]);
   const [ready, setReady] = useState(false);
   const [res, setRes] = useState('');
   const [facing, setFacing] = useState<'environment' | 'user'>('environment');
   /** 默认只认 CODE128（标签用的就是它）；遇到二维码标签可以切过去 */
-  const [mode, setMode] = useState<'barcode' | 'qr'>('barcode');
+  const [mode, setMode] = useState<'barcode' | 'qr'>(initialMode);
   const [torchOn, setTorchOn] = useState(false);
   const [torchable, setTorchable] = useState(false);
 
@@ -110,7 +119,9 @@ export default function CameraScanner({ open, onClose, onDetect, title = '相机
         const hints = new Map<number, unknown>();
         hints.set(
           DecodeHintType.POSSIBLE_FORMATS,
-          mode === 'qr' ? [BarcodeFormat.QR_CODE] : [BarcodeFormat.CODE_128],
+          // 标签的一维码现在是 Code 93（见 web/src/label.ts），单据与机器原厂码仍是 CODE128，
+          // 两种都放进候选：只留一种的话，换纸型那次会让"扫条码"模式对着自家标签一直认不出
+          mode === 'qr' ? [BarcodeFormat.QR_CODE] : [BarcodeFormat.CODE_128, BarcodeFormat.CODE_93],
         );
         const reader = new BrowserMultiFormatReader(hints);
 
@@ -142,8 +153,17 @@ export default function CameraScanner({ open, onClose, onDetect, title = '相机
                 if (!(text === lastRef.current.code && now - lastRef.current.at < 1200)) {
                   lastRef.current = { code: text, at: now };
                   navigator.vibrate?.(60);
-                  setHits((h) => (h.includes(text) ? h : [...h, text]));
-                  onDetectRef.current(text);
+                  // 自家标签的二维码是混淆过的 `S:序列号|P:价格`，直接上报会让每个
+                  // 扫码入口都报"找不到机器"；这里先还原成序列号（同一份判据也用在扫码枪那条通道）。
+                  // 还原不出序列号的整串**不上报**：宁可当场说明白，也不要发出去拿一句"没这台机器"
+                  const sn = snFromScan(text);
+                  if (!sn) {
+                    setUnknown(text);
+                  } else {
+                    setUnknown('');
+                    setHits((h) => (h.includes(sn) ? h : [...h, sn]));
+                    onDetectRef.current(sn);
+                  }
                 }
               }
             } catch {
@@ -189,7 +209,10 @@ export default function CameraScanner({ open, onClose, onDetect, title = '相机
    * "换个摄像头就把刚扫的码忘掉"（见上面注释）。
    */
   useEffect(() => {
-    if (open) setHits([]);
+    if (open) {
+      setHits([]);
+      setUnknown('');
+    }
   }, [open]);
 
   // 每扫到新码，把列表滚到底部，保证看到的是刚扫的那个
@@ -259,6 +282,20 @@ export default function CameraScanner({ open, onClose, onDetect, title = '相机
       </div>
 
       {error && <Alert type="warning" showIcon style={{ marginTop: 12 }} title="摄像头用不了" description={error} />}
+
+      {!error && unknown && (
+        <Alert
+          type="warning"
+          showIcon
+          style={{ marginTop: 12 }}
+          title="扫到的内容里没有序列号"
+          description={
+            <Typography.Text style={{ fontSize: 12 }} copyable>
+              {unknown}
+            </Typography.Text>
+          }
+        />
+      )}
 
       {!error && (
         <div

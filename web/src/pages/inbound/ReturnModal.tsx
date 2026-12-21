@@ -13,6 +13,7 @@ import type { FormInstance } from 'antd';
 import { CameraOutlined } from '@ant-design/icons';
 import type { ScreenData } from '../../types';
 import { LoadError } from '../../ui/Bits';
+import { unwrapScan } from '@shared/label-payload';
 
 const MONO = { fontFamily: "'JetBrains Mono', Consolas, 'Courier New', monospace" } as const;
 
@@ -80,7 +81,7 @@ export function ReturnModal({
         }
       />
       <Form form={form} layout="vertical" onFinish={onSubmit} initialValues={{ warehouseId: defaultWarehouseId }}>
-        <Form.Item name="sn" label="序列号" rules={[{ required: true, message: '请扫描或输入序列号' }]}>
+        <Form.Item name="sn" label="序列号" normalize={(v: string) => unwrapScan(v)} rules={[{ required: true, message: '请扫描或输入序列号' }]}>
           <Input autoComplete="off"
             // 同主表单那条：带 suffix 后 wrapper 会被按钮撑高，锁回 controlHeight
             style={{ ...MONO, height: token.controlHeight }}

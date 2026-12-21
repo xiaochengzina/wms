@@ -210,11 +210,13 @@ for (const [name, route, prep] of PAGES) {
 
 // ---------------------------------------------------------------- 标签（元素特写，不是整页）
 // 标签预览只在"确认入库成功"那一刻出现（`pages/inbound/InboundPanels.tsx`），
-// 所以这里真走一次入库：粘一行 → 点库位热力块 → 确认 → 截 `.serial-label-preview`。
+// 所以这里真走一次入库：粘一行 → 点库位热力块 → 确认 → 截 `.label-preview`。
 // 库位**不是下拉**：那是「③ 选择库位」里一块块的热力格子（`aria-label="库位 A-01-01 …"`），
 // 写成 `.ant-select-item-option` 会点不到，然后卡在"标签等不到"上白跑 45 秒。
 {
-  const sn = `DOC${Date.now().toString().slice(-7)}`;
+  // SN 必须 ≤6 位：100×30 纸的一维码方向落在短边，超过 6 位那一格会改印一行提示，
+  // 配图就成了"标签上没有条码"的样子（README 这张图是给人看版式的）
+  const sn = `DOC${Date.now().toString().slice(-3)}`;
   const row = `2026-12-01\tHP EliteBook 840 G11\ti7-1365U\tRTX 4050\t16+512\t3800\t${sn}\t张三\t\t\t\t客户预留`;
   try {
     await page.goto(`${BASE}/inbound`, { waitUntil: 'load' });
@@ -224,13 +226,19 @@ for (const [name, route, prep] of PAGES) {
     await page.locator('[aria-label^="库位 "]').first().click();
     await page.waitForTimeout(500);
     await page.getByRole('button', { name: '确认入库' }).click();
-    const label = page.locator('.serial-label-preview').first();
+    const label = page.locator('.label-preview').first();
     await label.waitFor({ timeout: WAIT });
     await page.waitForTimeout(900);
     const text = (await label.innerText()).replace(/\s+/g, ' ');
     await label.screenshot({ path: path.join(OUT, 'label.png') });
-    console.log(`  ✓ label.png     标签内容「${text}」`);
+    const syms = await label.evaluate((el) => ({
+      bar: !!el.querySelector('.syms > div svg'),
+      qr: !!el.querySelector('.syms > svg'),
+    }));
+    console.log(`  ✓ label.png     标签内容「${text}」一维码=${syms.bar} 二维码=${syms.qr}`);
     if (!text.includes(sn)) problems.push('label：标签上没有刚入库的那个序列号');
+    if (!syms.bar) problems.push('label：配图里没有一维码（SN 超长了？换成 6 位以内）');
+    if (!syms.qr) problems.push('label：配图里没有二维码');
   } catch (err) {
     // 这一步失败不该把后面那张手机端截图一起带走：一次跑完才看得出全部问题
     problems.push(`label：没截到标签（${String(err?.message ?? err).split('\n')[0]}）`);
