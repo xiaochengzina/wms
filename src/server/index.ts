@@ -24,6 +24,7 @@ import { applyRequestHandlers } from './request-handlers.ts';
 import { bestLanHttpsUrl, bestLanUrl } from './lan-url.ts';
 import { selfCheck, startupBanner } from './startup.ts';
 import { webFreshnessCached } from './lib/web-fresh.ts';
+import { acquireDbLock, dbLockHolder, releaseDbLock, type DbLock } from './lib/db-lock.ts';
 
 import authRoutes from './routes/auth.ts';
 import productRoutes from './routes/products.ts';
@@ -54,6 +55,8 @@ export const startedApps: FastifyInstance[] = [];
  * 这样即使紧接着断电/重启，数据库也处于干净状态。
  */
 let shuttingDown = false;
+/** 单实例锁（见 lib/db-lock.ts）。停止时必须放掉，否则下一次启动要等 30 秒心跳过期 */
+let dbLock: DbLock | null = null;
 /**
  * @param exitCode 正常停止是 0；**崩溃自愈必须是非 0** —— 否则 `systemctl` 看到的是
  *   "进程干净退出"，`NRestarts` 也不再是能提示"这台机器反复在崩"的信号。
@@ -90,6 +93,8 @@ export async function shutdown(reason: string, exitCode = 0): Promise<void> {
   } catch {
     // 断开失败也要退出
   }
+  releaseDbLock(dbLock);
+  dbLock = null;
   clearTimeout(watchdog);
   console.log('服务已停止，数据已落盘。');
   process.exit(exitCode);
@@ -217,6 +222,22 @@ export function buildApp(opts: { https?: { key: string; cert: string } } = {}) {
 }
 
 async function main() {
+  // 同一份库只允许一个进程写（审查 P2-21）。以前只靠 listen 抢端口：
+  // 改一下 PORT 就能开第二个进程连同一份 .db，那时写队列（只在进程内串行）
+  // 与"单写者"假设同时失效，表现是余额与流水偶发对不上，而日志里什么都不会说。
+  const lock = acquireDbLock(config.dbFile);
+  if (!lock) {
+    const who = dbLockHolder(config.dbFile);
+    console.error('');
+    console.error('✗ 已经有另一个服务在写这份库，拒绝启动。');
+    console.error(`  数据库   ${config.dbFile}`);
+    console.error(`  持有者   PID ${who.pid ?? '?'}（端口 ${who.port ?? '?'}，${who.ageSec ?? '?'} 秒前还在心跳）`);
+    console.error('  怎么办   先停掉那一个（托盘右键「停止服务」或 node scripts/stop-server.mjs）；');
+    console.error('           确实要并行开两份，请给第二份单独指定 WMS_DB_FILE，或设 WMS_FORCE_START=1（不推荐）。');
+    process.exit(1);
+  }
+  dbLock = lock;
+
   await initDatabase();
 
   const warnings = await selfCheck().catch((err) => {
