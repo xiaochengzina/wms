@@ -1301,6 +1301,18 @@ export const FLOWS = [
       if ((await t.api(`/stock/serials?sn=WK${stamp}D`))?.items?.length) t.fail('整批拦下，可那台没重复的还是进了库');
       if (((await t.api('/inbound?pageSize=1'))?.total ?? 0) !== ordersBefore + 1) t.fail('被拦下的那批仍然建了单');
 
+      // 换一批干净数据之后，上一批的预检错误必须消失、按钮必须重新可点。
+      // 他实机报的就是这条：`rowErrors` 原来只在下次提交时才重置，于是红框挂在屏幕上
+      // 写着上一批的 SN，而按钮的禁用条件包含它 —— 新数据看着"不能录入"。
+      await t.fill('/inbound', '在这里按', [rowOf(`WK${stamp}E`, '王五'), rowOf(`WK${stamp}F`, '王五')].join('\n'));
+      await t.page.waitForTimeout(800);
+      if ((await t.page.getByText('一台都没有入库').count()) > 0) {
+        t.fail('换了数据之后，上一批的预检红框还挂在界面上');
+      }
+      if (!(await t.page.getByRole('button', { name: /批量入库/ }).isEnabled())) {
+        t.fail('换了干净数据，「批量入库」仍然是禁用态 —— 看起来不能录入');
+      }
+
       // 收尾：撤销这张批量单，别把三台机器留在演示库里影响后面的台数断言。
       // **必须断言撤销真的成功了**：上一版没断言，撤销没生效也没人知道，
       // 于是三台机器留在库里，后面进大屏的流程把它们那个机型格子登记成"没人点过"——

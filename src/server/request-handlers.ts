@@ -60,6 +60,24 @@ export function applyRequestHandlers(app: FastifyInstance): void {
       return reply.code(413).send({ code: 'BODY_TOO_LARGE', message: '请求体超过服务端上限，这条请求没有被处理' });
     }
     // Prisma 唯一约束等
+    // 库里没有这一列 = **装了新版但没补数据库结构**，不是"服务器内部错误"。
+    // 2026-12-21 实测：旧库跑 0.2.0 时批量入库与库位查询一起 500，界面上只有一句
+    // "请联系管理员"，而服务端启动时明明已经打印过"数据库结构落后于代码（缺列：
+    // InboundLine.handler）"—— 信息是有的，却没送到遇到问题的人面前。
+    if (anyErr.code === 'P2022') {
+      const meta = (anyErr as { meta?: { column?: string; modelName?: string } }).meta;
+      // Prisma 报的 column 有时已经带库表前缀（`main.InboundLine.handler`），
+      // 再拼一次 modelName 就成了 `InboundSerial.main.InboundLine.handler` 那种没人看得懂的串
+      const raw = meta?.column ?? '';
+      const col = raw ? `（缺 ${raw.includes('.') ? raw.replace(/^main\./, '') : `${meta?.modelName ? meta.modelName + '.' : ''}${raw}`}）` : '';
+      return reply.code(503).send({
+        message:
+          `数据库结构落后于程序${col}，请先运行「更新数据库结构」` +
+          '（Windows 双击安装目录里的 更新数据库结构.bat，Linux 执行 sh 更新数据库结构.sh；' +
+          '源码仓库则停服后 npm run db:migrate，老库从没基线化就先 npm run db:baseline）',
+        code: 'SCHEMA_OUTDATED',
+      });
+    }
     if (anyErr.code === 'P2002') {
       return reply.code(409).send({ message: '数据重复，违反唯一性约束' });
     }

@@ -15,19 +15,26 @@ import { printJobs } from '../../labelPrint';
 import { fmtDate } from '../../api';
 import type { BatchResult, BatchRowError, BatchState } from './useBatchInbound';
 
-const COLUMNS = [
-  { title: '行', dataIndex: 'line', width: 48 },
-  { title: '入库日期', dataIndex: 'date', width: 104, render: (v: string | null) => <span className="wms-num">{fmtDate(v)}</span> },
-  { title: '型号', dataIndex: 'model', width: 200, ellipsis: true },
-  { title: 'CPU', dataIndex: 'cpu', width: 130, ellipsis: true },
-  { title: '显卡', dataIndex: 'gpu', width: 110, ellipsis: true },
-  { title: '内存', dataIndex: 'ram', width: 80, ellipsis: true },
-  { title: '硬盘', dataIndex: 'disk', width: 110, ellipsis: true },
-  { title: '价格', dataIndex: 'costYuan', width: 90, render: (v: number | null) => (v == null ? '—' : <span className="wms-num">{v}</span>) },
-  { title: 'SN', dataIndex: 'sn', width: 140, ellipsis: true },
-  { title: '入库人', dataIndex: 'handler', width: 90, ellipsis: true },
-  { title: '备注', dataIndex: 'remark', width: 150, ellipsis: true },
-  { title: '问题', dataIndex: 'issue', width: 230, ellipsis: true },
+/**
+ * 列宽只在"窄列"上写死，型号 / 备注 / 问题 三列**不给宽度**让它自己分剩余空间。
+ *
+ * 上一版每列都给了宽度（合计约 1480px），比左列容器（1080p 下约 1020px）宽出 45%，
+ * 于是 `scroll.x` 把表撑出横向滚动条、列与列之间还挤——他截图里指的就是这个。
+ * 不给弹性列定宽，容器变窄时是它们缩，而不是整张表溢出。
+ */
+const COLUMNS = (hasIssue: boolean) => [
+  { title: '行', dataIndex: 'line', width: 44 },
+  { title: '入库日期', dataIndex: 'date', width: 96, render: (v: string | null) => <span className="wms-num">{fmtDate(v)}</span> },
+  { title: '型号', dataIndex: 'model', ellipsis: true },
+  { title: 'CPU', dataIndex: 'cpu', width: 104, ellipsis: true },
+  { title: '显卡', dataIndex: 'gpu', width: 72, ellipsis: true },
+  { title: '内存', dataIndex: 'ram', width: 60, ellipsis: true },
+  { title: '硬盘', dataIndex: 'disk', width: 84, ellipsis: true },
+  { title: '价格', dataIndex: 'costYuan', width: 72, render: (v: number | null) => (v == null ? '—' : <span className="wms-num">{v}</span>) },
+  { title: 'SN', dataIndex: 'sn', width: 116, ellipsis: true },
+  { title: '入库人', dataIndex: 'handler', width: 72, ellipsis: true },
+  { title: '备注', dataIndex: 'remark', ellipsis: true },
+  ...(hasIssue ? [{ title: '问题', dataIndex: 'issue', ellipsis: true }] : []),
 ];
 
 function errorOf(errors: BatchRowError[], line: number): string {
@@ -76,10 +83,10 @@ export function BatchCard({ batch }: { batch: BatchState }) {
         <Table
           size="small"
           rowKey="key"
-          columns={COLUMNS}
+          columns={COLUMNS(rows.some((r) => errorOf(rowErrors ?? preview, r.line) !== ''))}
           dataSource={tableRows}
           pagination={localPagination({ pageSize: 20, unit: '行' })}
-          scroll={{ x: 'max-content' }}
+          tableLayout="fixed"
           rowClassName={(r) => (r.issue ? 'wms-row-error' : '')}
         />
 
@@ -137,16 +144,15 @@ export function BatchSuccessCard({ result, onPrint, printing }: { result: BatchR
         <Typography.Text type="secondary">
           {result.qty} 台已放进 <b>{result.location.code}</b>（{result.location.name}）· 明细 {result.lineCount} 行
         </Typography.Text>
-        <Flex gap={12} align="center" wrap>
-          <Button icon={<PrinterOutlined />} onClick={onPrint} disabled={printing} loading={printing}>
-            打印这 {result.qty} 张标签{printJobs(result.qty) > 1 ? `（分 ${printJobs(result.qty)} 次）` : ''}
-          </Button>
-          <Typography.Text type="secondary">
-            {printJobs(result.qty) > 1
-              ? `一次打印作业最多 ${LABEL.printChunkMax} 张，多了会分作业 —— 每个作业弹一次确认框，不是一张贴一次`
-              : '一个打印作业出这一批，只弹一次确认框；要入库后自动出纸，去「系统设置 → 标签打印」打开那只开关'}
-          </Typography.Text>
-        </Flex>
+        <Button icon={<PrinterOutlined />} onClick={onPrint} disabled={printing} loading={printing} style={{ alignSelf: 'flex-start' }}>
+          打印这 {result.qty} 张标签{printJobs(result.qty) > 1 ? `（分 ${printJobs(result.qty)} 次）` : ''}
+        </Button>
+        {/* 说明单独一行：跟在按钮右边会和按钮挤在一起，读起来像按钮文字的一部分 */}
+        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+          {printJobs(result.qty) > 1
+            ? `一次打印作业最多 ${LABEL.printChunkMax} 张，多了会分作业 —— 每个作业弹一次确认框，不是一张贴一次`
+            : '一个打印作业出这一批，只弹一次确认框；要入库后自动出纸，去「系统设置 → 标签打印」打开那只开关'}
+        </Typography.Text>
       </Flex>
     </Card>
   );

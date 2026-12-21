@@ -7,7 +7,7 @@
  * 失败处理是"先预检、一行错整批不入库"：服务端 400 的 `data.rows` 带逐行原因，
  * 这里原样摊开按行号点名，不出现"入了 87 台、剩 13 台不知道去哪"。
  */
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import dayjs from 'dayjs';
 import { api, ApiError } from '../../api';
 import { parsePastedRows } from '@shared/pastedRow';
@@ -53,6 +53,19 @@ export function useBatchInbound({ rawText, warehouseId, locationId, notify, onDo
   const rows = useMemo(() => parsePastedRows(rawText), [rawText]);
   const batchMode = rows.length >= 2;
   const tooMany = rows.length > LIMITS.batchInbound;
+
+  /**
+   * 粘贴内容一变，上一批的服务端预检结果就作废。
+   *
+   * 不这么做会留下一个很难看的行为：第一批因为 SN 重复被拦下 → 点「清空」→ 粘一批完全不同的
+   * 新数据，界面上还挂着"第 1 行「ZQ83D」已在系统里"（那台机器根本不在新表里），
+   * 而提交按钮的禁用条件包含 rowErrors —— 于是新数据看着"不能录入"。
+   * 他实机报的就是这条。
+   */
+  useEffect(() => {
+    setRowErrors(null);
+  }, [rawText]);
+
   /** 客户端先算一遍"明显的问题"（缺列、空 SN、异常字符、批内重复），提交前就能看见 */
   const preview = useMemo(() => {
     const seen = new Map<string, number>();
