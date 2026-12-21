@@ -47,6 +47,12 @@ npm run db:migrate     # 已经包含 generate，见下
 **加列/删列以外的东西更要写迁移**：`db push` 是"把库算成和 schema 一致"，它可能选择
 建新表再搬数据这种你没预料的做法；迁移是"执行你写好的 SQL"，可 review、可回看、可带数据回填。
 
+**两个"秒"不是一回事，别再并成一句**（2026-12-21 审查 P2-34：原文写"TX_OPTIONS 默认 5 秒"，
+把两件事混成了一个数，会误导后面判断"多大批量会超时"）：
+`TX_OPTIONS.timeout=30 秒` 是**交互式事务**的执行上限，`maxWait=15 秒` 是拿连接的上限；
+而 SQLite 那个 **5 秒是 `PRAGMA busy_timeout`**（`src/server/db.ts:59`），管的是写锁冲突时
+驱动内部最多等多久。判断"5000 台一次入库会不会超时"要看的是前者，不是后者。
+
 **跑 `db:migrate` 之前先把服务停掉**（Windows）。`db:migrate` 是 `migrate deploy && prisma generate`
 两步，而运行中的进程占着 `query_engine-windows.dll.node`，第二步会报
 `EPERM: operation not permitted, rename ...query_engine-windows.dll.node` ——
@@ -99,7 +105,7 @@ npm run db:migrate     # 已经包含 generate，见下
    这条有机械校验（`npm run test:docs`）+ 并发自检（`npm run test:concurrency`）。
    **队列只有一个写者，所以"事务里逐件往返"是同一个病的另一半**：批量动作必须整批查、整批写
    （撤销 8000 台从逐件 13.3 秒 → 批量 1.45 秒）。配套两条硬线由 `test:conventions` 第 13、15 条守着：
-   `writeTx` 必须显式带 `TX_OPTIONS`（默认 5 秒），以及 `in: [长列表]` 不许和否定过滤写在同一层
+   `writeTx` 必须显式带 `TX_OPTIONS`（`{ timeout: 30_000, maxWait: 15_000 }`，`src/server/services/stock/shared.ts:12`），以及 `in: [长列表]` 不许和否定过滤写在同一层
    （999 条过、1000 条 P2029 → 接口 500；那条线在 Prisma 的拆分器里，不在 SQLite 里）。
 8. **相对导入必须写实际文件名 `.ts`，不要写 `.js`。** 服务端是 Node 原生类型剥离直接跑 `.ts`
    （要求 Node ≥ 22.18），Node **不会**把 `./env.js` 猜成 `./env.ts`；而 `tsc --noEmit` 两种都放过 ——
