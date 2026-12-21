@@ -138,7 +138,12 @@ export default function Screen() {
       </Row>
 
       {/* 底部：最近出入库（通栏，宽度够放配置列） */}
-      <LedgerRecentCard rows={s.recentRows} loading={s.recentLoading} />
+      <LedgerRecentCard
+        rows={s.recentRows}
+        loading={s.recentLoading}
+        loadError={s.recentError}
+        onRetry={s.recentRetry}
+      />
 
       <LocateModal hit={s.hit} miss={s.miss} onClose={s.closeLocate} />
 

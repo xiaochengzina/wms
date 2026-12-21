@@ -5,7 +5,7 @@
 import { App as AntApp, Button, Empty, Flex, Table, Tag, Tooltip, Typography } from 'antd';
 import { api, ApiError } from '../../api';
 import type { Location, Warehouse } from '../../types';
-import { EmptyCell } from '../../ui/Bits';
+import { EmptyCell, LoadError } from '../../ui/Bits';
 import { stockKey } from '../../queryKeys';
 import { useQuery } from '@tanstack/react-query';
 import type { LocRef } from './types';
@@ -28,7 +28,7 @@ export function WarehouseLocations({
 }) {
   const { message } = AntApp.useApp();
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: stockKey('warehouse-locations', warehouse.id),
     queryFn: () =>
       api
@@ -48,7 +48,15 @@ export function WarehouseLocations({
       loading={isLoading}
       dataSource={rows}
       pagination={false}
-      locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="该仓库还没有库位" /> }}
+      locale={{
+        // 展开一行时取数失败，以前显示的是"该仓库还没有库位"—— 那句话会让人以为没建过，
+        // 然后去新建重复格子（审查 P1-31）
+        emptyText: isError ? (
+          <LoadError what="该仓库的库位" error={error} onRetry={() => refetch()} retrying={isLoading} />
+        ) : (
+          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="该仓库还没有库位" />
+        ),
+      }}
       columns={[
         { title: '库位编码', dataIndex: 'code', width: 150, render: (v) => <span className="wms-num" style={{ fontWeight: 500 }}>{v}</span> },
         { title: '库位名称', dataIndex: 'name', render: (v) => v || <EmptyCell /> },

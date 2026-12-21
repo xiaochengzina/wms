@@ -9,7 +9,7 @@ import { CameraOutlined, CheckCircleOutlined, ScanOutlined } from '@ant-design/i
 import { fmtDateTime } from '../../api';
 import { specLine } from '@shared/spec';
 import { localPagination } from '../../ui/pagination';
-import { EmptyCell, SnText, StatCard } from '../../ui/Bits';
+import { EmptyCell, LoadError, SnText, StatCard } from '../../ui/Bits';
 import ScanRejectHint from '../../ui/ScanRejectHint';
 import { SCAN_LIMIT, SPEC_LABELS, takeStatusMeta, type ItemFilter, type StocktakeItem } from './types';
 import type { StocktakeState } from './useStocktakeState';
@@ -311,7 +311,15 @@ export default function StocktakeDrawer({ s }: { s: StocktakeState }) {
         </Flex>
       ) : (
         <Flex justify="center" style={{ padding: '48px 0' }}>
-          {s.detailLoading ? <Typography.Text type="secondary">正在加载盘点单…</Typography.Text> : <Empty description="盘点单不存在" />}
+          {s.detailLoading ? (
+            <Typography.Text type="secondary">正在加载盘点单…</Typography.Text>
+          ) : s.detailIsError ? (
+            // "不存在"和"没取到"是两件事：前者该作废重开，后者点重试就好。
+            // 写成前者会让人以为单子被删了（审查 P1-31）
+            <LoadError what="盘点单" error={s.detailError} onRetry={() => s.refetchList()} retrying={false} />
+          ) : (
+            <Empty description="盘点单不存在" />
+          )}
         </Flex>
       )}
     </Drawer>

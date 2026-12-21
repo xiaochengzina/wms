@@ -13,7 +13,7 @@ import { Dayjs } from 'dayjs';
 import { api, fmtDateTime, showError } from '../../api';
 import { AuditRow, Paged } from '../../types';
 import { PAGINATION } from '@shared/constants';
-import { EmptyCell } from '../../ui/Bits';
+import { EmptyCell, LoadError } from '../../ui/Bits';
 import { ACTION_LABELS, actionColor, detailText } from './constants';
 
 interface AuditFormValues {
@@ -44,7 +44,7 @@ function AuditSection() {
 
   const params = useMemo(() => ({ page, pageSize, ...filters }), [page, pageSize, filters]);
 
-  const { data, isLoading, isFetching } = useQuery({
+  const { data, isLoading, isFetching, isError, error, refetch } = useQuery({
     queryKey: ['system', 'audit', params],
     queryFn: () => api.get<Paged<AuditRow>>('/audit', params).catch(showError((c) => message.error(c))),
   });
@@ -116,7 +116,9 @@ function AuditSection() {
         }
         styles={{ body: isLoading || rows.length ? { padding: 0 } : { padding: 32 } }}
       >
-        {!isLoading && rows.length === 0 ? (
+{isError ? (
+          <LoadError what="审计日志" error={error} onRetry={() => refetch()} retrying={isFetching} />
+        ) : !isLoading && rows.length === 0 ? (
           <Empty description="没有符合条件的操作记录，试试放宽时间范围" />
         ) : (
           <Table<AuditRow>

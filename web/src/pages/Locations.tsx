@@ -111,6 +111,9 @@ export default function Locations() {
             totalQty={s.totalQty}
             loading={s.screen.isLoading}
             canWrite={can('warehouse:write')}
+            isError={s.screen.isError}
+            error={s.screen.error}
+            onRetry={() => s.screen.refetch()}
             onSelect={s.onSelectLocation}
             onCreate={s.openCreateLocation}
           />
@@ -146,6 +149,9 @@ export default function Locations() {
     <LedgerTab
       warehouses={s.warehousesList}
       loading={s.warehouses.isLoading}
+      isError={s.warehouses.isError}
+      error={s.warehouses.error}
+      onRetry={() => s.warehouses.refetch()}
       qtyMap={s.qtyMap}
       expandedId={s.ledgerWhId}
       canWrite={can('warehouse:write')}

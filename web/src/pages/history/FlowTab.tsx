@@ -13,6 +13,7 @@ import { refreshStockViews } from '../../refresh';
 import { PAGINATION } from '@shared/constants';
 import type { Paged } from '../../types';
 import ExportButton from '../../ui/ExportButton';
+import { LoadError } from '../../ui/Bits';
 import { stockKey } from '../../queryKeys';
 import { OrderDrawer } from './OrderDrawer';
 import { downloadSheet, rangeQuery } from './lib';
@@ -59,7 +60,7 @@ export function FlowTab() {
 
   const params = useMemo(() => ({ page, pageSize, ...baseQuery }), [page, pageSize, baseQuery]);
 
-  const { data, isLoading, isFetching } = useQuery({
+  const { data, isLoading, isFetching, isError, error, refetch } = useQuery({
     queryKey: stockKey('history', params),
     queryFn: () =>
       api
@@ -238,7 +239,13 @@ export function FlowTab() {
         }
         styles={{ body: rows.length || isLoading ? { padding: 0 } : { padding: 32 } }}
       >
-        {!isLoading && rows.length === 0 ? (
+        {isError ? (
+          // 取数失败不能说"没有符合条件的记录"：那会让操作员以为这笔业务没发生，
+          // 于是重复录一遍（审查 P1-31）。同仓库已有 LoadError，别再写第三份说法
+          <div style={{ padding: 8 }}>
+            <LoadError what="出入库记录" error={error} onRetry={() => refetch()} retrying={isFetching} />
+          </div>
+        ) : !isLoading && rows.length === 0 ? (
           <Empty description="没有符合条件的出入库记录，试试放宽状态或日期范围" />
         ) : (
           <Table<FlowRow>

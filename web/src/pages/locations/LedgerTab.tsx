@@ -6,13 +6,16 @@
 import { Button, Card, Empty, Flex, Table, Tag, Typography } from 'antd';
 import { PlusOutlined } from '@ant-design/icons';
 import type { Location, Warehouse } from '../../types';
-import { EmptyCell } from '../../ui/Bits';
+import { EmptyCell, LoadError } from '../../ui/Bits';
 import { WarehouseLocations } from './WarehouseLocations';
 import type { LocRef } from './types';
 
 export function LedgerTab({
   warehouses,
   loading,
+  isError,
+  error,
+  onRetry,
   qtyMap,
   expandedId,
   canWrite,
@@ -26,6 +29,9 @@ export function LedgerTab({
 }: {
   warehouses: Warehouse[];
   loading: boolean;
+  isError: boolean;
+  error: unknown;
+  onRetry: () => void;
   qtyMap: Map<string, number>;
   expandedId: string | undefined;
   canWrite: boolean;
@@ -78,7 +84,14 @@ export function LedgerTab({
             />
           ),
         }}
-        locale={{ emptyText: <Empty description="还没有仓库，先点右上角「新建仓库」" /> }}
+        locale={{
+        // 取数失败时这句"还没有仓库"会诱导人去新建同名仓库（审查 P1-31）
+        emptyText: isError ? (
+          <LoadError what="仓库列表" error={error} onRetry={onRetry} retrying={loading} />
+        ) : (
+          <Empty description="还没有仓库，先点右上角「新建仓库」" />
+        ),
+      }}
         columns={[
           { title: '仓库编码', dataIndex: 'code', width: 120, render: (v) => <span className="wms-num">{v}</span> },
           { title: '仓库名称', dataIndex: 'name', width: 180 },

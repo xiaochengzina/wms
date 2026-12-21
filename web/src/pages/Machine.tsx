@@ -206,11 +206,13 @@ export default function Machine() {
           type="error"
           showIcon
           style={{ marginTop: 16 }}
-          title="这台机器查不到"
+          title={(q.error as ApiError)?.status === 404 ? '这台机器查不到' : '这台机器没取到'}
           description={
             <>
               序列号 <b className="wms-num">{sn}</b> ：{(q.error as Error)?.message || '请核对是否扫错或漏了字符'}。
-              系统里查不到的号，标签也不能补打。
+              {(q.error as ApiError)?.status === 404
+                ? '系统里查不到的号，标签也不能补打。'
+                : '这是取数失败，不代表这台机器不存在——重试或稍后再看。'}
             </>
           }
         />

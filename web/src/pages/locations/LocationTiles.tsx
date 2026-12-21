@@ -3,6 +3,7 @@
  * 色阶、最值都是 `locations` 的纯派生，所以跟着卡片一起搬进来，不在父组件里另算一份。
  */
 import { Button, Card, Empty, Flex, Typography, theme } from 'antd';
+import { LoadError } from '../../ui/Bits';
 import { PlusOutlined } from '@ant-design/icons';
 import type { ScreenLocation } from '../../types';
 import { BRAND } from '../../theme';
@@ -14,6 +15,9 @@ export function LocationTiles({
   totalQty,
   loading,
   canWrite,
+  isError,
+  error,
+  onRetry,
   onSelect,
   onCreate,
 }: {
@@ -22,6 +26,9 @@ export function LocationTiles({
   totalQty: number;
   loading: boolean;
   canWrite: boolean;
+  isError: boolean;
+  error: unknown;
+  onRetry: () => void;
   onSelect: (id: string) => void;
   onCreate: () => void;
 }) {
@@ -32,7 +39,11 @@ export function LocationTiles({
 
   return (
     <Card className="wms-card" title="库位分布" style={{ height: '100%' }}>
-      {locations.length === 0 ? (
+      {isError ? (
+        // 取数失败**不能说"这个仓库还没有库位"**，更不能顺手给一颗「新增库位」：
+        // 那句话会让操作员以为库位丢了，然后建出重复格子（审查 P1-31 里后果最重的一处）
+        <LoadError what="库位列表" error={error} onRetry={onRetry} retrying={loading} />
+      ) : locations.length === 0 ? (
         <Empty description={loading ? '加载中…' : '这个仓库还没有库位'}>
           {canWrite && !loading && (
             <Button type="primary" icon={<PlusOutlined />} onClick={onCreate}>

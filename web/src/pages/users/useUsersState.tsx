@@ -33,7 +33,7 @@ export function useUsersState() {
   const [pwdForm] = Form.useForm<{ password: string }>();
   const pickedRole = Form.useWatch('role', form);
 
-  const { data, isLoading, isFetching, refetch } = useQuery({
+  const { data, isLoading, isFetching, isError, error, refetch } = useQuery({
     queryKey: ['users'],
     queryFn: () =>
       api.get<UserRow[]>('/users').catch((err) => {
@@ -149,6 +149,9 @@ export function useUsersState() {
     rows,
     totalAccounts: data?.length ?? 0,
     isLoading,
+    isError,
+    error,
+    retry: () => void refetch(),
     isFetching,
     refetch,
     /* 筛选 */

@@ -168,5 +168,8 @@ export function useScreenState() {
     maxModel,
     recentRows: recent.data?.items ?? [],
     recentLoading: recent.isLoading,
+    recentIsError: recent.isError,
+    recentError: recent.error,
+    recentRetry: () => recent.refetch(),
   };
 }

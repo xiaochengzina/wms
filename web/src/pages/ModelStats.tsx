@@ -26,7 +26,7 @@ import { useDebounced } from '../hooks/useDebounced';
 import { FilterCard, type ModelStatsValue } from './modelStats/FilterCard';
 import PageContainer from '../ui/PageContainer';
 import ExportButton, { type ExportKind } from '../ui/ExportButton';
-import { EmptyCell, Money, StatCard } from '../ui/Bits';
+import { EmptyCell, LoadError, Money, StatCard } from '../ui/Bits';
 import { PAGINATION } from '@shared/constants';
 import { stockKey } from '../queryKeys';
 
@@ -100,7 +100,7 @@ export default function ModelStats() {
     [warehouseId, modelQ, cpuQ, gpuQ, byRam, byDisk, sort],
   );
 
-  const { data, isLoading, isFetching, refetch } = useQuery({
+  const { data, isLoading, isFetching, isError, error, refetch } = useQuery({
     queryKey: stockKey('model-stats', params),
     queryFn: () =>
       api
@@ -336,9 +336,13 @@ export default function ModelStats() {
             同一型号的不同配置会分行
           </Typography.Text>
         }
-        styles={{ body: isEmpty ? { padding: 40 } : { padding: 0 } }}
+        styles={{ body: isEmpty || isError ? { padding: 40 } : { padding: 0 } }}
       >
-        {isEmpty ? (
+        {isError ? (
+          // 统计没取到 ≠ 库里没有机器。这里原本只有三句"没有数据"的分支文案，
+          // 接口挂了会让整页像被清空过（审查 P1-31）
+          <LoadError what="机型统计" error={error} onRetry={() => refetch()} retrying={isFetching} />
+        ) : isEmpty ? (
           <Empty
             image={Empty.PRESENTED_IMAGE_SIMPLE}
             description={

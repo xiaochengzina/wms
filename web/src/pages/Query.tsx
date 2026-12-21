@@ -8,7 +8,7 @@ import type { Options, Paged, SerialItem } from '../types';
 import { PAGINATION, SERIAL_STATUS } from '@shared/constants';
 import { BRAND } from '../theme';
 import PageContainer from '../ui/PageContainer';
-import { EmptyCell, Money, SerialStatusTag, SnText, SpecsTruncatedHint } from '../ui/Bits';
+import { EmptyCell, LoadError, Money, SerialStatusTag, SnText, SpecsTruncatedHint } from '../ui/Bits';
 import { stockKey } from '../queryKeys';
 import { SpecAutoComplete } from '../ui/SpecAutoComplete';
 import { unwrapScan } from '@shared/label-payload';
@@ -64,7 +64,7 @@ export default function Query() {
     };
   }, [filters, page, pageSize]);
 
-  const { data, isLoading, isFetching } = useQuery({
+  const { data, isLoading, isFetching, isError, error, refetch } = useQuery({
     queryKey: stockKey('query-serials', params),
     queryFn: () =>
       api
@@ -178,7 +178,9 @@ export default function Query() {
         }
         styles={{ body: rows.length || isLoading ? { padding: 0 } : { padding: 32 } }}
       >
-        {!isLoading && rows.length === 0 ? (
+{isError ? (
+          <LoadError what="机器列表" error={error} onRetry={() => refetch()} retrying={isFetching} />
+        ) : !isLoading && rows.length === 0 ? (
           <Empty description="没有符合条件的机器，试试放宽状态或清空条件" />
         ) : (
           <Table<SerialItem>

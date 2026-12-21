@@ -8,7 +8,7 @@ import { Button, Card, Empty, Flex, Select, Table, Tag, Tooltip, Typography } fr
 import { ReloadOutlined, StopOutlined } from '@ant-design/icons';
 import { fmtDateTime } from '../../api';
 import { tablePagination } from '../../ui/pagination';
-import { EmptyCell } from '../../ui/Bits';
+import { EmptyCell, LoadError } from '../../ui/Bits';
 import { SPEC_LABELS, STATUS_OPTIONS, takeStatusMeta, type StocktakeRow } from './types';
 import type { StocktakeState } from './useStocktakeState';
 
@@ -53,7 +53,12 @@ export default function StocktakeList({ s }: { s: StocktakeState }) {
         }
         styles={{ body: s.rows.length || s.listLoading ? { padding: 0 } : { padding: 32 } }}
       >
-        {!s.listLoading && s.rows.length === 0 ? (
+        {s.listIsError ? (
+          // 取数失败不能说"还没有盘点记录"：那会让人以为从没盘过，然后重盘一遍
+          <div style={{ padding: 8 }}>
+            <LoadError what="盘点单列表" error={s.listError} onRetry={s.refetchList} retrying={s.listLoading} />
+          </div>
+        ) : !s.listLoading && s.rows.length === 0 ? (
           <Empty description={s.statusFilter === 'ALL' ? '还没有盘点记录，点「新建盘点」开始' : '该状态下没有盘点单'} />
         ) : (
           <Table<StocktakeRow>

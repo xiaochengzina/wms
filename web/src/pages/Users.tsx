@@ -26,7 +26,7 @@ import { fmtDateTime } from '../api';
 import { useAuth } from '../auth';
 import type { Role } from '@shared/constants';
 import PageContainer from '../ui/PageContainer';
-import { EmptyCell } from '../ui/Bits';
+import { EmptyCell, LoadError } from '../ui/Bits';
 import { tablePagination } from '../ui/pagination';
 import { ROLE_DESC, ROLE_OPTIONS, ROLE_TAG_COLOR, roleLabel, type UserRow } from './users/types';
 import { useUsersState } from './users/useUsersState';
@@ -191,7 +191,10 @@ export default function Users() {
         }
         styles={{ body: s.rows.length || s.isLoading ? { padding: 0 } : { padding: 32 } }}
       >
-        {!s.isLoading && s.rows.length === 0 ? (
+        {/* 取数失败不能走"还没有任何账号，去新建第一个"——那会让人当场再建一个同名管理员 */}
+        {s.isError ? (
+          <LoadError what="账号列表" error={s.error} onRetry={s.retry} retrying={s.isLoading} />
+        ) : !s.isLoading && s.rows.length === 0 ? (
           <Empty description={emptyDesc} />
         ) : (
           <Table<UserRow>

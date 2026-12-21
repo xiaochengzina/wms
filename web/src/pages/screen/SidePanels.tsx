@@ -10,7 +10,7 @@ import { Card, Empty, Flex, Skeleton, Table, Tag, Typography } from 'antd';
 import { fmtDateTime } from '../../api';
 import { specLine } from '@shared/spec';
 import { BRAND } from '../../theme';
-import { EmptyCell, Money, SnText } from '../../ui/Bits';
+import { EmptyCell, LoadError, Money, SnText } from '../../ui/Bits';
 import type { LedgerRow, ScreenData } from '../../types';
 
 /** 在库机型 TOP：每行可点，跳机型统计 */
@@ -110,7 +110,17 @@ export function ModelsPanel({
 }
 
 /** 最近出入库（通栏，宽度够放配置列） */
-export function LedgerRecentCard({ rows, loading }: { rows: LedgerRow[]; loading: boolean }) {
+export function LedgerRecentCard({
+  rows,
+  loading,
+  loadError,
+  onRetry,
+}: {
+  rows: LedgerRow[];
+  loading: boolean;
+  loadError: unknown;
+  onRetry: () => void;
+}) {
   const navigate = useNavigate();
   return (
     <Card
@@ -136,7 +146,15 @@ export function LedgerRecentCard({ rows, loading }: { rows: LedgerRow[]; loading
         scroll={{ x: 1180 }}
         loading={loading}
         dataSource={rows}
-        locale={{ emptyText: <Empty description="暂无流水记录" /> }}
+        locale={{
+          // 大屏是"看一眼就走"的界面，失败必须说"没取到"而不是"暂无"，
+          // 否则值班的人会以为今天真的没有任何出入库（审查 P1-31）
+          emptyText: loadError ? (
+            <LoadError what="最近流水" error={loadError} onRetry={onRetry} retrying={loading} />
+          ) : (
+            <Empty description="暂无流水记录" />
+          ),
+        }}
         columns={[
           { title: '时间', dataIndex: 'occurredAt', width: 180, render: (v) => <span className="wms-num">{fmtDateTime(v)}</span> },
           {

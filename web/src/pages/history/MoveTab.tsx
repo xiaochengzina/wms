@@ -11,7 +11,7 @@ import type { ApiError } from '../../api';
 import { PAGINATION } from '@shared/constants';
 import type { Paged } from '../../types';
 import ExportButton from '../../ui/ExportButton';
-import { EmptyCell } from '../../ui/Bits';
+import { EmptyCell, LoadError } from '../../ui/Bits';
 import { stockKey } from '../../queryKeys';
 import { downloadSheet, rangeQuery } from './lib';
 import { INITIAL_MOVE, type MoveForm, type MoveRow } from './types';
@@ -34,7 +34,7 @@ export function MoveTab() {
 
   const params = useMemo(() => ({ page, pageSize, ...baseQuery }), [page, pageSize, baseQuery]);
 
-  const { data, isLoading, isFetching } = useQuery({
+  const { data, isLoading, isFetching, isError, error, refetch } = useQuery({
     queryKey: stockKey('history-moves', params),
     queryFn: () =>
       api
@@ -144,7 +144,9 @@ export function MoveTab() {
         }
         styles={{ body: rows.length || isLoading ? { padding: 0 } : { padding: 32 } }}
       >
-        {!isLoading && rows.length === 0 ? (
+{isError ? (
+          <LoadError what="库位移动记录" error={error} onRetry={() => refetch()} retrying={isFetching} />
+        ) : !isLoading && rows.length === 0 ? (
           <Empty description="没有符合条件的库位移动记录" />
         ) : (
           <Table<MoveRow>
