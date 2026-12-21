@@ -36,7 +36,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, execSync } from 'node:child_process';
 import { webIsStale } from './lib/instance.mjs';
 import { listFiles, stripJsComments, scriptRefs, npmRunRefs, relativeScriptDeps } from './lib/package-refs.mjs';
 import { clientSchemaFreshness, describeClientFreshness } from '../src/server/lib/client-fresh.ts';
@@ -140,6 +140,50 @@ const PRUNE = [
   // package-check 直接断言"包里不许有 esbuild"。
   'esbuild', '@esbuild',
 ];
+
+/**
+ * 生产依赖树的顶层目录名（`npm ls --omit=dev`）。
+ *
+ * 为什么不只靠上面那份手写 PRUNE：2026-12-21 实测发布包里仍有 `eslint`、`@eslint`、
+ * `@eslint-community`、`@typescript-eslint`、`eslint-scope`、`eslint-visitor-keys`
+ * 共约 13.5MB —— 清单不会跟着 `package.json` 变，而《安装说明》写着"已删掉开发用的包"，
+ * 那句话当时是假的。所以**以依赖树为准裁剪**，PRUNE 退化成"额外必须删掉的名单 + 一条核对"。
+ *
+ * 删多了不会静默：`package-check` 第 4 项会拿包里的 node_modules 去解析服务端每一个裸 import，
+ * 少一个包当场红。
+ */
+function productionTopLevel() {
+  let out; // 不给初值：try 里一定会赋值，失败分支再从 err.stdout 兜
+  try {
+    // 用 execSync 而不是 execFileSync：Windows 上 npm 是 `npm.cmd`，
+    // Node 20+ 不经 shell 直接 spawn .cmd 会 EINVAL（那个 PATH 解析漏洞的修复），
+    // 而命令串是常量、没有任何外部输入拼进来
+    out = execSync('npm ls --omit=dev --parseable --all', {
+      cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
+    });
+  } catch (err) {
+    // npm ls 在有 peer 警告时也会用非零码退出，所以先看有没有拿到路径，拿不到才算失败
+    out = String(err.stdout ?? '');
+  }
+  const NL = String.fromCharCode(10);
+  const BS = String.fromCharCode(92);
+  const names = new Set();
+  for (const line of out.split(NL)) {
+    const parts = line.trim().split(BS).join('/').split('/');
+    const at = parts.lastIndexOf('node_modules');
+    if (at < 0 || at === parts.length - 1) continue;
+    const first = parts[at + 1];
+    names.add(first.startsWith('@') ? `${first}/${parts[at + 2] ?? ''}` : first);
+  }
+  const deps = Object.keys(JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).dependencies ?? {});
+  const missing = deps.filter((d) => !names.has(d));
+  if (names.size < deps.length || missing.length) {
+    throw new Error(`npm ls --omit=dev 只给出 ${names.size} 个包，拿不到完整生产依赖树`
+      + `（缺 ${missing.join('、') || '无'}）—— 宁可让打包失败，也不能凭残缺结果裁剪：`
+      + '删错一个包的表现是"装到客户机器上第一次请求才 500（Cannot find module）"');
+  }
+  return names;
+}
 
 // PRUNE 与 dependencies 不能互相打脸：把某个运行时真正要用的包写进 PRUNE，
 // 表现是"打包成功、装到服务器上第一次请求才 500（Cannot find module）"——
@@ -378,6 +422,34 @@ function copyNodeModules(dest, linux) {
     const p = path.join(dest, name);
     if (fs.existsSync(p)) fs.rmSync(p, { recursive: true, force: true });
   }
+  // 再按**生产依赖树**裁一遍。PRUNE 是人写的，一定会落后于 `package.json`
+  // （eslint 一族就是这么漏进 0.2.0 的两个包的）；依赖树是 npm 自己算的，不会落后。
+  const keep = productionTopLevel();
+  for (const extra of ['.prisma', '.bin', '.package-lock.json', '.cache']) keep.add(extra);
+  let prunedByTree = 0;
+  for (const entry of fs.readdirSync(dest)) {
+    if (entry.startsWith('.')) continue;
+    if (entry.startsWith('@')) {
+      // scope 目录：整组都不在生产树里就直接删；在就逐个子包判
+      if (!keep.has(entry)) {
+        fs.rmSync(path.join(dest, entry), { recursive: true, force: true });
+        prunedByTree += 1;
+        continue;
+      }
+      for (const sub of fs.readdirSync(path.join(dest, entry))) {
+        if (!keep.has(`${entry}/${sub}`)) {
+          fs.rmSync(path.join(dest, entry, sub), { recursive: true, force: true });
+          prunedByTree += 1;
+        }
+      }
+      if (fs.readdirSync(path.join(dest, entry)).length === 0) fs.rmSync(path.join(dest, entry), { force: true });
+      continue;
+    }
+    if (keep.has(entry)) continue;
+    fs.rmSync(path.join(dest, entry), { recursive: true, force: true });
+    prunedByTree += 1;
+  }
+  console.log(`  按生产依赖树额外裁掉 ${prunedByTree} 个顶层包（devDependencies 及其传递依赖）`);
   // 手工裁剪清单最容易出的问题不是"多删"，而是"删不掉还没人知道"：
   // 依赖改名、装成传递依赖、或拼错一个字母，那一项就静默地留在包里，
   // 包一点点变胖而没人察觉。所以裁剪后要回头核对每一项确实处理过了。

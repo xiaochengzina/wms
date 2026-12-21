@@ -61,6 +61,19 @@ for (const f of ['node_modules/tsx', 'node_modules/esbuild', 'node_modules/@esbu
   ok(!has(...f.split('/')), `包里混进了转译器残留：${f}（服务端应该只用 Node 原生类型剥离）`);
 }
 
+// 开发期的包不许进发布包。**从 package.json 现读**，不另抄一份名单：
+// 2026-12-21 实测 0.2.0 两个包里都有 eslint 一族（约 13.5MB），因为裁剪清单是人写的、
+// 落后于依赖树，而《安装说明》写着"已删掉开发用的包"。抄一份"不许有哪些包"的清单
+// 会和那份一起落后，所以判据直接问 `devDependencies`。
+{
+  // 读**包里那份** package.json：核对的是"这个包自己声明的开发依赖有没有混进来"，
+  // 不依赖仓库还在不在（现场也可能拿这份脚本去核一个已解包的目录）
+  const dev = Object.keys(JSON.parse(fs.readFileSync(path.join(PKG, 'package.json'), 'utf8')).devDependencies ?? {});
+  const leaked = dev.filter((d) => has('node_modules', ...d.split('/')));
+  ok(leaked.length === 0, `包里混进 ${leaked.length} 个开发依赖：${leaked.slice(0, 8).join('、')}`
+    + '（裁剪应以 `npm ls --omit=dev` 的生产依赖树为准，见 package.mjs 的 productionTopLevel）');
+}
+
 // 上一条只查"包里没有 tsx"，**没查"包里的脚本还在喊 tsx"** —— 而事故恰恰出在这里：
 // `更新数据库结构.bat` 生成时写的是 `node_modules\tsx\dist\cli.mjs`，包里没有那个目录
 // （正是上面这条断言保证的），于是绿色包用户唯一的结构升级手段一执行就 Cannot find module。
