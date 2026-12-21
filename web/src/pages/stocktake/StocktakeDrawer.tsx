@@ -20,8 +20,10 @@ function resultTag(i: StocktakeItem) {
   return <Tag color="red">未盘到</Tag>;
 }
 
-/** 已盘完的格子最多铺开几个（它们只是确认信息；没盘完的一个都不藏） */
-const DONE_SHOW = 12;
+/** 已盘完的格子最多铺开几个（没盘完的一个都不藏；这个数只影响"已经盘完的"那一串） */
+const DONE_SHOW = 24;
+/** 标签之间的间距（横竖同一个数）。改这一处就够了 */
+const HINT_GAP = 10;
 
 export default function StocktakeDrawer({ s }: { s: StocktakeState }) {
   const { token } = theme.useToken();
@@ -146,78 +148,46 @@ export default function StocktakeDrawer({ s }: { s: StocktakeState }) {
                   先在「库位管理 → 按序列号移位」把它们摆上架再盘，否则这份清单只能对着机器发呆。
                 </Typography.Text>
               ) : (
-                <>
-                  {/* 一格一个**等宽格子**，不是行内标签：60 格时行内标签是锯齿状的一坨，
-                      宽度不一、换行随机，眼睛没法按列扫"哪格还剩几台"。
-                      等宽格子把间距占住，扫读就变成按行按列。
+                <Flex wrap gap={HINT_GAP}>
+                  {/* 行内标签（他看了等宽格子那一版之后说"还是这种好"，只要把间距加大）。
+                      `Flex wrap + gap` 而不是各写 `marginBottom`：横竖间距由一处控制，
+                      标签自己的默认右边距也不会再叠进来。
                       没盘完的**全部列出来**（它们就是这一单的待办清单，截掉等于让人漏盘），
-                      已盘完的只是确认信息，铺开 12 个之后折成一句数量。 */}
-                  <div
-                    style={{
-                      display: 'grid',
-                      gridTemplateColumns: 'repeat(auto-fill, minmax(112px, 1fr))',
-                      gap: 8,
-                    }}
-                  >
-                    {pendingLocs.map((l) => (
-                      <div
-                        key={l.id}
-                        style={{
-                          border: `1px solid ${token.colorPrimaryBorder}`,
-                          background: token.colorPrimaryBg,
-                          borderRadius: token.borderRadiusSM,
-                          padding: '5px 8px',
-                          minWidth: 0,
-                        }}
-                      >
-                        <div className="wms-num" style={{ fontWeight: 600, fontSize: 13 }}>
-                          {l.code}
-                        </div>
-                        <div className="wms-num" style={{ fontSize: 12, color: token.colorTextSecondary }}>
-                          剩 {l.qty - (l.scanned ?? 0)} / {l.qty}
-                        </div>
-                      </div>
-                    ))}
-                    {doneLocs.slice(0, DONE_SHOW).map((l) => (
-                      <div
-                        key={l.id}
-                        style={{
-                          border: `1px solid ${token.colorSuccessBorder}`,
-                          background: token.colorSuccessBg,
-                          borderRadius: token.borderRadiusSM,
-                          padding: '5px 8px',
-                          minWidth: 0,
-                        }}
-                      >
-                        <div className="wms-num" style={{ fontWeight: 600, fontSize: 13, color: token.colorTextSecondary }}>
-                          {l.code}
-                        </div>
-                        <div className="wms-num" style={{ fontSize: 12, color: token.colorTextTertiary }}>
-                          已盘完 / {l.qty}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
+                      已盘完的铺开若干个之后折成一句数量。 */}
+                  {pendingLocs.map((l) => (
+                    <Tag key={l.id} color="processing" style={{ marginInlineEnd: 0 }}>
+                      {l.code}{' '}
+                      <span className="wms-num">
+                        剩 {l.qty - (l.scanned ?? 0)} / {l.qty}
+                      </span>
+                    </Tag>
+                  ))}
+                  {doneLocs.slice(0, DONE_SHOW).map((l) => (
+                    <Tag key={l.id} color="success" style={{ marginInlineEnd: 0 }}>
+                      {l.code}{' '}
+                      <span className="wms-num">
+                        已盘完 / {l.qty}
+                      </span>
+                    </Tag>
+                  ))}
                   {doneLocs.length > DONE_SHOW && (
-                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                    <Typography.Text type="secondary" style={{ fontSize: 12, alignSelf: 'center' }}>
                       …另有 <b className="wms-num">{doneLocs.length - DONE_SHOW}</b> 格已盘完
                     </Typography.Text>
                   )}
-                  <div style={{ marginTop: 6 }}>
-                    {(hints.unassigned ?? 0) > 0 && (
-                      <Tag color="warning" style={{ marginBottom: 6 }}>
-                        未归位 <span className="wms-num">{hints.unassigned ?? 0}</span> 台
-                      </Tag>
-                    )}
-                    {(hints.unknown ?? 0) > 0 && (
-                      // 建单之后这台被撤销/删档了：它不在任何格子里，也不该被算进"还剩几台"，
-                      // 但必须说出来，否则人会把那几台当成"找不到的机器"去开盘亏单
-                      <Tag color="default" style={{ marginBottom: 6 }}>
-                        已查不到 <span className="wms-num">{hints.unknown ?? 0}</span> 台（建单之后被撤销或删档）
-                      </Tag>
-                    )}
-                  </div>
-                </>
+                  {(hints.unassigned ?? 0) > 0 && (
+                    <Tag color="warning" style={{ marginInlineEnd: 0 }}>
+                      未归位 <span className="wms-num">{hints.unassigned ?? 0}</span> 台
+                    </Tag>
+                  )}
+                  {(hints.unknown ?? 0) > 0 && (
+                    // 建单之后这台被撤销/删档了：它不在任何格子里，也不该被算进"还剩几台"，
+                    // 但必须说出来，否则人会把那几台当成"找不到的机器"去开盘亏单
+                    <Tag color="default" style={{ marginInlineEnd: 0 }}>
+                      已查不到 <span className="wms-num">{hints.unknown ?? 0}</span> 台（建单之后被撤销或删档）
+                    </Tag>
+                  )}
+                </Flex>
               )}
               <Typography.Text type="secondary" style={{ fontSize: 12 }}>
                 台数按机器「当前」所在库位算（盘点途中挪走会跟着变），不是建单时的快照
