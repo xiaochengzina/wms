@@ -9,6 +9,19 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cleanupDbUrl } from './lib/db-url.mjs';
+
+/**
+ * 今天（**本地**日历天）的 YYYY-MM-DD。
+ *
+ * 别用 `new Date().toISOString().slice(0,10)`：那是 UTC 日，UTC+8 下
+ * 每天 00:00–08:00 跑自检会得到「昨天」，于是所有「今天进了一台、今日桶应 +1」
+ * 的断言在午夜后集体假红（2026-12-22 00:2x 就是这么红的）。
+ * 业务日期本来就是本地日历天概念，这里必须同源。
+ */
+function localToday(d = new Date()) {
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
 import { checkTarget, startTempInstance } from './lib/instance.mjs';
 import { newUploadTarget, sweepUploads, writeUploadMeta } from '../src/server/services/restore.ts';
 
@@ -1078,6 +1091,28 @@ async function main() {
   });
   check('本机端点挡住 Sec-Fetch-Site: cross-site', laxLocal.status === 403, String(laxLocal.status));
 
+  // DNS 重绑定：攻击者域名 TTL=0 解析到 127.0.0.1 之后，浏览器发出的
+  // Origin 与 Host **相同**（都是那个外站域名）、Sec-Fetch-Site 也是 same-origin、
+  // socket 确实是回环 —— 只比 `Origin.host === Host` 的旧判据三道全过（审查 P2-16）。
+  // 现在要求 Host 必须是回环或这台机器自己的网卡地址。
+  {
+    const http = await import('node:http');
+    const port = Number(new URL(BASE).port || 80);
+    const rebind = await new Promise((resolve) => {
+      const req = http.request(
+        { host: '127.0.0.1', port, path: '/api/system/backups/run-local', method: 'POST',
+          headers: { Host: 'evil-rebind.example', Origin: 'http://evil-rebind.example', 'Content-Type': 'application/json' } },
+        (res) => { res.resume(); res.on('end', () => resolve(res.statusCode)); },
+      );
+      req.on('error', () => resolve(0));
+      req.write('{}');
+      req.end();
+    });
+    check('DNS 重绑定（Origin 与 Host 同为外站域名）被 Host 白名单挡下', rebind === 403, String(rebind));
+    const alive = await call('/health');
+    check('被拒之后服务照常（没有真的执行本机备份）', alive.status === 200, String(alive.status));
+  }
+
   // 出库 confirm=true：一次调用即建单并落库存
   const rtIn = await call('/inbound/quick', 'POST', {
     raw: '', model: '回归退货机型', cpu: 'i9-13900H', gpu: '', ram: '32G', disk: '1T',
@@ -1943,7 +1978,7 @@ async function main() {
     (novOrder.data?.items ?? []).some((i) => i.sn === quickSn),
     JSON.stringify(novOrder.data?.total),
   );
-  const today = new Date().toISOString().slice(0, 10);
+  const today = localToday();
   // 上面那条只证了「按单据日期查得到」；注释还说了「按今天反而查不到」，那一半以前没跑过。
   // 少了它，`bizDate` 写成 `createdAt` 照样全绿 —— 而那正是压测暴露过的那个 bug。
   if (today === '2026-11-20') {
@@ -2653,7 +2688,7 @@ async function main() {
     const t0 = await gStats();
     const snC = `E2ECXL${Date.now().toString(36).toUpperCase()}`;
     const mk = await call('/inbound/quick', 'POST', {
-      raw: ['2026-12-21', 'E2E 作废计数检查', 'i5', '', '8+256', '1000', snC, '张三', '', '', '', '作废计数'].join('\t'),
+      raw: [localToday(), 'E2E 作废计数检查', 'i5', '', '8+256', '1000', snC, '张三', '', '', '', '作废计数'].join('\t'),
       warehouseId,
       locationId,
     });
@@ -2698,7 +2733,7 @@ async function main() {
   // ---------------------------------------------------------------- 未归位入库：默认必须选库位
   {
     const nStamp = Date.now().toString(36).toUpperCase().slice(-5);
-    const nRow = (sn) => ['2026-12-21', 'E2E 未归位检查', 'i5', '', '8+256', '1000', sn, '张三', '', '', '', '未归位'].join('\t');
+    const nRow = (sn) => [localToday(), 'E2E 未归位检查', 'i5', '', '8+256', '1000', sn, '张三', '', '', '', '未归位'].join('\t');
     const unassigned0 = (await call('/stock/screen')).data?.totals?.unassigned ?? 0;
 
     const noLoc = await call('/inbound/quick', 'POST', { raw: nRow(`NOL${nStamp}A`), warehouseId });

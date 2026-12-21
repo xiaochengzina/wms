@@ -1,8 +1,10 @@
+import os from 'node:os';
 import type { FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { Prisma } from '@prisma/client';
 import type { ZodTypeAny } from 'zod';
 import { LIMITS, PAGINATION } from '../../shared/constants.ts';
+import { lanAddresses } from '../lan-url.ts';
 
 /**
  * 是否本机（回环）发起的请求。
@@ -28,14 +30,36 @@ export function isLocalRequest(req: FastifyRequest): boolean {
  * 而本机进程（托盘、curl、PowerShell、自检脚本）不带：
  * 带了头就要求同源，没带头才当作本机进程。
  */
+/**
+ * 本机免登录端点允许被叫的 Host。
+ *
+ * 为什么不能只比 `Origin.host === Host`（审查 P2-16）：DNS 重绑定能让
+ * 攻击者域名在 TTL=0 下解析到 127.0.0.1，此时浏览器发出的 Origin 与 Host
+ * 都是那个外站域名、`Sec-Fetch-Site` 也是 same-origin、socket 确实是回环 ——
+ * 三道判据全过，而它其实不是本机进程。
+ *
+ * 白名单取"回环 + 这台机器自己的网卡地址"，因此**不改变任何合法调用**
+ * （托盘与脚本走 127.0.0.1/localhost，本机浏览器也可能用局域网 IP 打开页面），
+ * 只把"外站域名指到回环"这一类挡掉。
+ */
+function allowedLocalHosts(): Set<string> {
+  const host = os.hostname().toLowerCase();
+  return new Set(['localhost', '127.0.0.1', '::1', '[::1]', host, `${host}.`, ...lanAddresses()]);
+}
+
 export function localEndpointAllowed(req: FastifyRequest): boolean {
   if (!isLocalRequest(req)) return false;
   const site = String(req.headers['sec-fetch-site'] ?? '').toLowerCase();
   if (site && site !== 'same-origin' && site !== 'none') return false;
+  const rawHost = String(req.headers.host ?? '').toLowerCase().trim();
+  // 去端口：`127.0.0.1:8443` → `127.0.0.1`；IPv6 的字面量带方括号，原样保留
+  const bare = rawHost.startsWith('[') ? rawHost.slice(0, rawHost.indexOf(']') + 1) : rawHost.split(':')[0] ?? '';
+  if (!bare) return false;
+  if (!allowedLocalHosts().has(bare)) return false;
   const origin = String(req.headers.origin ?? '').toLowerCase();
   if (!origin) return true;
   try {
-    return new URL(origin).host === String(req.headers.host ?? '').toLowerCase();
+    return new URL(origin).host === rawHost;
   } catch {
     return false;
   }
