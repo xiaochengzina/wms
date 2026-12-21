@@ -3,7 +3,7 @@ import { prisma } from '../../db.ts';
 import { badRequest, conflict } from '../../lib/http.ts';
 import { parseSnList } from '../../services/stock.ts';
 import { findDraftHold, serialCreates } from '../../services/orderSerials.ts';
-import { INBOUND_TYPE_KEYS, INBOUND_TYPES } from '../../../shared/constants.ts';
+import { INBOUND_TYPE_KEYS, INBOUND_TYPES, LIMITS } from '../../../shared/constants.ts';
 
 /**
  * 入库**草稿**这一条路径：入参契约 + 明细规范化 + 外部引用与占位校验。
@@ -55,6 +55,12 @@ export function normalizeLines(lines: z.infer<typeof lineSchema>[], type: string
     for (const sn of sns) {
       if (seen.has(sn)) throw badRequest(`序列号 ${sn} 在单据中重复`);
       seen.add(sn);
+      // 资源护栏（审查 P1-24）：确认入库要在一个事务里写完所有档案+流水，
+      // 写队列又是单写者 —— 一次十万个号会把全系统的写顶到超时。
+      // 放在这里（而不是只放粘贴入口）是因为 /inbound 这个 API 入口以前**完全没有上限**。
+      if (seen.size > LIMITS.orderSerials) {
+        throw badRequest(`一张单据最多 ${LIMITS.orderSerials} 个序列号，请分单录入`);
+      }
     }
     totalQty += line.qty;
     totalAmount += line.qty * line.unitCostCents;

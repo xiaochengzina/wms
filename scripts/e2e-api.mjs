@@ -2716,6 +2716,90 @@ async function main() {
     }
   }
 
+  // ---------------------------------------------------------------- 大批量入库确认（P1-24 的判据缺口）
+  // 入库确认以前是"每台 findUnique + 每台 update/create + 每台 bumpBalance"，
+  // 而 8000 台那条用例的注释自述"盯的是出库那一侧"—— 入库这半边**一条断言都没有**。
+  // 这条同时盯两件事：往返是否真的批量化（用时），以及批量化之后账还对不对。
+  {
+    const N = 2000;
+    const { PrismaClient: PCIn } = await import('@prisma/client');
+    const pin = new PCIn();
+    let prodId = null;
+    let locId = null;
+    let orderId = null;
+    try {
+      const whIn = ((await call('/warehouses')).data ?? [])[0];
+      const skuIn = `E2EBIN${Date.now().toString(36).toUpperCase()}`;
+      const prodIn = await pin.product.create({ data: { name: 'E2E 批量入库台', sku: skuIn, specKey: `BIN-${Date.now()}` } });
+      prodId = prodIn.id;
+      const locIn = await pin.location.create({ data: { code: `BI${skuIn.slice(-6)}`, name: '批量入库用例专用', warehouseId: whIn.id } });
+      locId = locIn.id;
+      const orderIn = await pin.inboundOrder.create({
+        data: { orderNo: `BINK-${skuIn}`, type: 'PURCHASE', status: 'DRAFT', warehouseId: whIn.id, locationId: locIn.id, totalQty: N },
+      });
+      orderId = orderIn.id;
+      const lineIn = await pin.inboundLine.create({ data: { orderId: orderIn.id, productId: prodIn.id, qty: N, unitCostCents: 1234 } });
+      await pin.inboundSerial.createMany({
+        data: Array.from({ length: N }, (_, i) => {
+          const sn = `${skuIn}-${String(i).padStart(5, '0')}`;
+          return { lineId: lineIn.id, sn, heldSn: sn };
+        }),
+      });
+
+      const t0 = Date.now();
+      const okConf = await call(`/inbound/${orderIn.id}/confirm`, 'POST');
+      const ms = Date.now() - t0;
+      check(`${N} 台一次确认入库成功`, okConf.status === 200, `${okConf.status} ${JSON.stringify(okConf.data?.message ?? '')}`);
+      // 阈值怎么定的：旧写法实测逐件 8000 台 = 13.3 秒 → 2000 台约 3.3 秒；
+      // 整批写之后应当在几百毫秒。取 3000ms：退回逐件写法一定会超，机器负载波动又不至于假红。
+      check(`${N} 台确认入库已改成整批写（用时 < 3000ms）`, ms < 3000, `实际 ${ms}ms`);
+
+      const balIn = await pin.stockBalance.findFirst({ where: { productId: prodIn.id, warehouseId: whIn.id } });
+      check('批量入库后余额等于台数（聚合 bumpBalance 没漏加）', (balIn?.qty ?? -1) === N, `${balIn?.qty} vs ${N}`);
+      const ledIn = await pin.stockLedger.count({ where: { bizNo: orderIn.orderNo } });
+      check('每台一条流水，不多不少', ledIn === N, `${ledIn} 条`);
+      const serIn = await pin.serialItem.count({ where: { productId: prodIn.id } });
+      check('每台都建了档案', serIn === N, `${serIn} 台`);
+      const withRemark = await pin.serialItem.count({ where: { productId: prodIn.id, costCents: 1234 } });
+      check('每台带上明细成本', withRemark === N, `${withRemark} 台`);
+      const v = await call('/stock/verify');
+      check('批量入库之后对账仍然干净', v.data?.ok === true, JSON.stringify(v.data?.issues ?? []).slice(0, 160));
+
+      // 整单撤销：既清场，也证明批量确认是可逆的（档案转 VOIDED，不删行）
+      const cxIn = await call(`/inbound/${orderIn.id}/cancel`, 'POST');
+      const voided = await pin.serialItem.count({ where: { productId: prodIn.id, status: 'VOIDED' } });
+      check('整单撤销后每台转成作废档案而不是删掉', cxIn.status === 200 && voided === N, `${cxIn.status} / VOIDED ${voided}`);
+    } finally {
+      if (orderId) await pin.inboundOrder.delete({ where: { id: orderId } }).catch(() => undefined);
+      if (locId) await pin.location.delete({ where: { id: locId } }).catch(() => undefined);
+      if (prodId) {
+        await pin.serialItem.deleteMany({ where: { productId: prodId } });
+        await pin.stockLedger.deleteMany({ where: { productId: prodId } });
+        await pin.stockBalance.deleteMany({ where: { productId: prodId } });
+        await pin.product.delete({ where: { id: prodId } }).catch(() => undefined);
+      }
+      await pin.$disconnect();
+    }
+  }
+
+  // LIMITS.orderSerials 护栏：API 建草稿以前对台数**完全没上限**（P1-24 的另一半）
+  {
+    const over = Array.from({ length: 10_001 }, (_, i) => `OVER${String(i).padStart(6, '0')}`);
+    const whAny = ((await call('/warehouses')).data ?? [])[0];
+    // 必须用**真实存在**的商品：`validateRefs` 跑在 `normalizeLines` 之前，
+    // 拿假商品 id 会被"无效商品"先拒掉，那条断言就测不到护栏本身
+    const realProd = (await call('/stock/serials?pageSize=1')).data?.items?.[0]?.productId;
+    if (!realProd) throw new Error('拿不到真实商品 id，护栏用例没法测');
+    const big = await call('/inbound', 'POST', {
+      type: 'PURCHASE',
+      warehouseId: whAny.id,
+      lines: [{ productId: realProd, qty: over.length, unitCostCents: 1, snList: over }],
+    });
+    check('一张单据超过 1 万个序列号被 400 拒收并说清上限',
+      big.status === 400 && String(big.data?.message ?? '').includes('10000'),
+      `${big.status} ${JSON.stringify(big.data?.message ?? '').slice(0, 90)}`);
+  }
+
   // ---------------------------------------------------------------- 专项盘点（按配置筛一批出来盘）
   {
     const sp = (await call('/stock/serials?pageSize=50')).data?.items ?? [];

@@ -8,7 +8,7 @@ import { readExtra } from '../lib/extra.ts';
 import { currentUser, requirePermission } from '../lib/auth.ts';
 import { writeAudit } from '../lib/audit.ts';
 import { cancelOutboundOrder, confirmOutboundOrder, parseSnList, TX_OPTIONS } from '../services/stock.ts';
-import { OUTBOUND_TYPE_KEYS, OUTBOUND_TYPES, hasPermission, outboundRequiresPartner, outboundRequiresTargetWarehouse } from '../../shared/constants.ts';
+import {OUTBOUND_TYPE_KEYS, OUTBOUND_TYPES, hasPermission, outboundRequiresPartner, outboundRequiresTargetWarehouse, LIMITS } from '../../shared/constants.ts';
 import { claimDraft, findDraftHold, lineSns, serialCreates, withSns } from '../services/orderSerials.ts';
 
 const lineSchema = z.object({
@@ -39,11 +39,17 @@ function normalizeLines(lines: z.infer<typeof lineSchema>[], type: string) {
   const meta = OUTBOUND_TYPES[type];
   let totalQty = 0;
   let totalAmount = 0;
+  // 与入库同一道资源护栏（审查 P1-24）：确认出库也是单写者事务里的整批写
+  let seenSns = 0;
 
   const rows = lines.map((line, idx) => {
     const sns = parseSnList(line.snList);
     if (meta?.requireSn && sns.length !== line.qty) {
       throw badRequest(`第 ${idx + 1} 行：数量 ${line.qty} 与序列号个数 ${sns.length} 不一致`);
+    }
+    seenSns += sns.length;
+    if (seenSns > LIMITS.orderSerials) {
+      throw badRequest(`一张单据最多 ${LIMITS.orderSerials} 个序列号，请分单录入`);
     }
     totalQty += line.qty;
     totalAmount += line.qty * line.unitPriceCents;
