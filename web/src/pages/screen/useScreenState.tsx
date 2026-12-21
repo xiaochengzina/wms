@@ -14,7 +14,7 @@ import { LIMITS, SERIAL_STATUS } from '@shared/constants';
 import { heatRange } from '../../utils';
 import { snFromScan } from '@shared/label-payload';
 import { stockKey } from '../../queryKeys';
-import { dayLabel, niceCeil } from './Trend';
+import { niceCeil } from './Trend';
 
 /** 点开的库位那一格（明细弹窗的标题与取数都要它） */
 export interface ActiveLoc {
@@ -116,8 +116,21 @@ export function useScreenState() {
       ),
     [trend],
   );
-  /** 今日那一格：大屏 30 秒轮询，出入库数字要跟着当天走，不能显示成 7 日合计 */
-  const todayPoint = useMemo(() => trend.find((d) => dayLabel(d.day).label === '今天') ?? null, [trend]);
+  /**
+   * 今日那一格：大屏 30 秒轮询，出入库数字要跟着当天走，不能显示成 7 日合计。
+   *
+   * 以前是 `dayLabel(d.day).label === '今天'` —— 拿**中文文案**当定位依据，
+   * 改一个字或换语言就静默变成"今日 0 台"（审查 P2-27）。
+   * 服务端给的 `day` 本来就是本地 `YYYY-MM-DD`，直接和同一格式的本地今天比。
+   */
+  const todayPoint = useMemo(() => {
+    if (!trend.length) return null;
+    const n = new Date();
+    const today = `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}-${String(n.getDate()).padStart(2, '0')}`;
+    return trend.find((d) => String(d.day).slice(0, 10) === today) ?? null;
+  }, [trend]);
+  /** 趋势有数据却没有"今天"那一格：浏览器与服务器不在同一个日历天，得说出来而不是显示 0 */
+  const todayMissing = trend.length > 0 && !todayPoint;
   /** 两张卡共用同一 y 轴上限，否则出库会被自己的峰值拉满，看着和入库一样多 */
   const trendTop = useMemo(() => niceCeil(Math.max(1, ...trend.map((d) => Math.max(d.inQty, d.outQty))) / 4) * 4, [trend]);
   const inPoints = useMemo(() => trend.map((d) => ({ day: d.day, qty: d.inQty, orders: d.inOrders })), [trend]);
@@ -161,6 +174,7 @@ export function useScreenState() {
     trend,
     trendSum,
     todayPoint,
+    todayMissing,
     trendTop,
     inPoints,
     outPoints,

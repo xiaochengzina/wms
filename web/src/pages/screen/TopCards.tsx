@@ -10,6 +10,7 @@ import {
   Flex,
   Input,
   Skeleton,
+  Tooltip,
   Typography,
 } from 'antd';
 import {
@@ -130,10 +131,12 @@ export function ScanHero({
 export function TodayInOutCard({
   totals,
   todayPoint,
+  todayMissing,
   trendSum,
 }: {
   totals: ScreenData['totals'] | undefined;
   todayPoint: ScreenData['trend'][number] | null;
+  todayMissing: boolean;
   trendSum: { in: number; out: number };
 }) {
   return (
@@ -175,7 +178,14 @@ export function TodayInOutCard({
                 </Typography.Text>
               </Flex>
               <div className="wms-num" style={{ marginTop: 6, fontSize: 26, fontWeight: 600, whiteSpace: 'nowrap' }}>
-                {s.qty ?? 0}
+                {/* 找不到今天那一格时不能显示 0 —— 那是一个看起来完全正常的假数字 */}
+                {todayMissing ? (
+                  <Tooltip title="趋势里没有今天这一格（多半是浏览器与服务器不在同一个日历天），近 7 日合计仍按服务端算">
+                    <span>—</span>
+                  </Tooltip>
+                ) : (
+                  s.qty ?? 0
+                )}
                 <span style={{ fontSize: 13, fontWeight: 400, color: 'rgba(0,0,0,0.45)', marginLeft: 5 }}>
                   台
                 </span>

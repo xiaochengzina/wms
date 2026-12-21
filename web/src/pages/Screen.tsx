@@ -79,7 +79,12 @@ export default function Screen() {
           />
         </Col>
         <Col xs={24} lg={9}>
-          <TodayInOutCard totals={s.totals} todayPoint={s.todayPoint} trendSum={s.trendSum} />
+          <TodayInOutCard
+            totals={s.totals}
+            todayPoint={s.todayPoint}
+            todayMissing={s.todayMissing}
+            trendSum={s.trendSum}
+          />
         </Col>
       </Row>
 
