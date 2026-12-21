@@ -45,10 +45,24 @@ export async function waitForDown(oldPid, opts = {}) {
   const port = opts.port ?? readPort(); // 端口/PID 的规则统一在 paths.mjs：自检的临时实例用的是运行时现挑的空闲端口
   const timeoutMs = opts.timeoutMs ?? 60_000;
   const t0 = Date.now();
+  // 端口连续空了多久了（0 = 还没空）。要的是"空得稳"，不是"某一瞬间没连上"
+  let freeSince = 0;
   for (;;) {
-    if (!isAlive(oldPid)) {
-      if (await portFree(port)) return { ok: true, waitedMs: Date.now() - t0, reason: '' };
+    const free = await portFree(port);
+    if (!free) freeSince = 0;
+    else if (!freeSince) freeSince = Date.now();
+    // **端口空了就算下干净了，哪怕那个 PID 还"活着"**：PID 号会被系统发给别的进程
+    //（2026-12-21 实测：`isAlive` 对一个 msedge 返回 true），只等 PID 会白等满 60 秒
+    // 并报出一句误导人的"PID 19628 还在"。真正会挡住新进程的是端口，不是号。
+    if (freeSince && Date.now() - freeSince >= 1500) {
+      const reused = oldPid && isAlive(oldPid);
+      return {
+        ok: true,
+        waitedMs: Date.now() - t0,
+        reason: reused ? `端口已空（PID ${oldPid} 那个号已被别的进程用掉，不再等它消失）` : '',
+      };
     }
+    if (!isAlive(oldPid) && free) return { ok: true, waitedMs: Date.now() - t0, reason: '' };
     if (Date.now() - t0 > timeoutMs) {
       const alive = isAlive(oldPid);
       return { ok: false, waitedMs: Date.now() - t0, reason: alive ? `PID ${oldPid} 还在` : `端口 ${port} 还被占着` };

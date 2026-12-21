@@ -30,6 +30,25 @@ function isAlive(pid) {
   }
 }
 
+/**
+ * 端口上应答的确实是本系统吗？
+ *
+ * **PID 活着不等于服务在跑**（2026-12-21 实际撞上）：正式实例早就退了，
+ * Windows 把那个号发给了别的进程（这次是 msedge），于是只问 `isAlive` 的这里
+ * 判定"已经在运行"、拒绝启动，还弹一个"要停止请用托盘"的框 ——
+ * 而端口上根本没人听，症状是"服务起不来，但系统说它已经在跑"。
+ * 所以判据是两件事：**那个号还在，并且那个端口确实在应答本系统的 /api/health**。
+ */
+async function servingHere(port) {
+  try {
+    const r = await fetch(`http://127.0.0.1:${port}/api/health`, { signal: AbortSignal.timeout(1500) });
+    const j = await r.json().catch(() => null);
+    return !!j && typeof j.version === 'string';
+  } catch {
+    return false;
+  }
+}
+
 /** 没控制台时用系统消息框提示（PowerShell 弹窗，不需要控制台） */
 function alertBox(text, warn = true) {
   if (process.platform !== 'win32') {
@@ -56,11 +75,16 @@ function alertBox(text, warn = true) {
 // ---------------------------------------------------------------- 已经在跑？
 if (fs.existsSync(PID_FILE)) {
   const running = Number(fs.readFileSync(PID_FILE, 'utf8').trim());
-  if (running && isAlive(running)) {
-    const port = readPort();
+  const port = readPort();
+  if (running && isAlive(running) && (await servingHere(port))) {
     console.log(`服务已经在运行（PID ${running}），不必重复启动。`);
     alertBox(`服务已经在运行了。\n\n地址：http://localhost${port === 80 ? '' : `:${port}`}\n\n要停止请用托盘右键「停止服务」，或运行 node scripts/stop-server.mjs。`, false);
     process.exit(0);
+  }
+  if (running && isAlive(running)) {
+    // 号还在但应答的不是本系统 —— 那个 PID 已经被别的进程用掉了，别拦着启动
+    console.log(`  PID ${running} 那个进程还在，但端口 ${port} 上没有本系统在应答：`
+      + '那个号已被别的进程用掉，按"未运行"处理（旧的 PID 文件会被替换）');
   }
   fs.rmSync(PID_FILE, { force: true });
 }
