@@ -282,7 +282,9 @@ const checkScreenTruth = async () => {
   await page.getByRole('button', { name: '刷新' }).click();
   await page.waitForTimeout(1500);
   const sc = await apiGet('/stock/screen');
-  const ledger = await apiGet('/stock/ledger?pageSize=8');
+  // business=1：大屏那张表现在只列真发生了业务的流水（撤销腿、换绑腿、作废单的腿都不在），
+  // 判据必须跟着换口径——还按不带参数的第一条列表比，红的会是界面而不是 bug。
+  const ledger = await apiGet('/stock/ledger?pageSize=8&business=1');
   const t = sc.totals;
 
   const dom = await page.evaluate(() => {
@@ -368,7 +370,7 @@ const checkScreenTruth = async () => {
     bad.push(`未归位 Tag 显示=${dom.unassignedTag}，接口 unassigned=${t.unassigned}`);
   }
 
-  // 最近出入库表格：行数与每一行的序列号都要等于 /stock/ledger 的前 8 条
+  // 最近出入库表格：行数与每一行的序列号都要等于 `/stock/ledger?business=1` 的前 8 条
   const wantRecent = (ledger.items ?? []).map((r) => r.serial?.sn ?? '—');
   if (dom.recent.join(',') !== wantRecent.join(',')) {
     bad.push(

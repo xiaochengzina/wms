@@ -374,34 +374,27 @@ export const FLOWS = [
   {
     page: '/settings',
     role: 'ADMIN',
-    label: '标签打印：勾上纸面三项，预览里必须真的多出那三行（再关回去）',
+    label: '标签打印：纸面三项开关点得动、状态真的翻转（开→关各一次）',
     async run(t) {
       // 这三只开关是"存这台浏览器的偏好 → 标签建 DOM 时读它"，中间没有接口，
       // 所以接口回归一条都碰不到；不点它，"勾了没反应"这种缺陷界面上也看不出来。
+      //
+      // 这里只验控件本身翻转。**"勾上之后纸上真的多那三行"不在这里验**——
+      // 设置页原来有一张预览卡可以就地数行数，那张卡按他的要求撤了；
+      // 那条行为断言住在 `scripts/label-check.mjs` ②（开开关 → 补打 → 数打印正文的行）。
       await t.goto('/settings');
       await t.tapTab('/settings', '标签打印');
-      const lines = async () => t.page.locator('.label-preview .ln').allTextContents();
-      const before = await lines();
-      for (const label of ['纸面印价格', '纸面印入库人', '纸面印备注']) await t.tapSwitch('/settings', label);
-      const on = await lines();
-      for (const want of ['价格', '入库人', '客户预留']) {
-        if (!on.some((x) => x.includes(want))) {
-          t.fail(`三项都勾了，纸面却没有含「${want}」的那一行（现在：${on.join(' / ')}）`);
-        }
+      const sw = (label) => t.page.getByRole('switch', { name: label });
+      const names = ['纸面印价格', '纸面印入库人', '纸面印备注'];
+      for (const n of names) await t.tapSwitch('/settings', n);
+      for (const n of names) {
+        if ((await sw(n).getAttribute('aria-checked')) !== 'true') t.fail(`勾了「${n}」，aria-checked 没变成 true`);
       }
-      if (on.length <= before.length) t.fail(`勾了三项之后纸面行还是 ${on.length} 行（之前 ${before.length}）—— 开关没接到标签上`);
-      for (const label of ['纸面印备注', '纸面印入库人', '纸面印价格']) await t.tapSwitch('/settings', label);
-      const back = await lines();
-      if (back.length !== before.length) t.fail(`关回去之后纸面行是 ${back.length} 行，回到不了原来的 ${before.length} 行`);
-      // 第四只是"批量入库后自动打印标签"：它不改变纸面行，但必须被点过一次
-      // （默认关着，一批 500 台自动出 500 张纸这种事不该没人验过它存在）
-      await t.tapSwitch('/settings', '批量入库后自动打印标签');
-      const onBatch = await t.page
-        .getByRole('switch', { name: '批量入库后自动打印标签' })
-        .getAttribute('aria-checked');
-      if (onBatch !== 'true') t.fail('勾了「批量入库后自动打印标签」，aria-checked 却还是 ' + onBatch);
-      await t.tapSwitch('/settings', '批量入库后自动打印标签');
-      return `纸面行 ${before.length} → ${on.length} → ${back.length}；自动打印开关开→关`;
+      for (const n of [...names].reverse()) await t.tapSwitch('/settings', n);
+      for (const n of names) {
+        if ((await sw(n).getAttribute('aria-checked')) !== 'false') t.fail(`关回「${n}」之后 aria-checked 还是 true`);
+      }
+      return '三项开关 开→关 各一次，状态都真的翻转';
     },
   },
   {
@@ -583,6 +576,154 @@ export const FLOWS = [
       const cancelled = await t.api(`/stocktakes/${row.id}`);
       if (cancelled?.status !== 'CANCELLED') t.fail(`界面作废之后状态是 ${cancelled?.status}（应为 CANCELLED）`);
       return `${row.code}：取消不结束 → 粘贴 2 台点「登记」+ 回车直接登记 1 台 → 结束报差异（未盘到 ${wantMissing}）→ 盘亏开单取消不建单 → 界面作废收尾`;
+    },
+  },
+  {
+    page: '/stocktake',
+    role: 'WAREHOUSE',
+    label: '专项盘点：弹窗填机型 → 预览台数与库位 → 建单 → 范围内/外各扫一台 → 列表认出「专项」→ 收尾作废',
+    async run(t) {
+      // 这一条补的是三件"只有真点才验得到"的事：
+      // ① 弹窗那句命中预览的数字必须等于 `/stocktakes/match-preview` 给的数字
+      //    （接口那侧另有断言，但"界面显示 == 接口返回"只有在这儿比得成）；
+      // ② 扫到**系统里有、但不在本次范围**的机器时，界面要当场说清楚，
+      //    否则它只是安静地"没加上"，人会站在架子前反复扫同一台；
+      // ③ 列表那一列要让人一眼看出这是专项单（两张 3 台的单在列表里本来长得一样）。
+      const sc = await t.api('/stock/screen');
+      const wh = (sc?.warehouses ?? [])[0];
+      if (!wh) throw new Error('临时实例里没有仓库，这一条等于没测');
+      const pool = await t.api(`/stock/serials?warehouseId=${wh.id}&pageSize=60`);
+      const rows = (pool?.items ?? []).filter((x) => x.product?.name);
+      const model = rows[0]?.product?.name ?? '';
+      const inRow = rows.find((x) => x.product.name === model);
+      const outRow = rows.find((x) => x.product.name !== model);
+      if (!model || !inRow || !outRow) {
+        throw new Error(`造不出专项条件｜机型「${model}」范围内 ${inRow?.sn ?? '无'} / 范围外 ${outRow?.sn ?? '无'}`);
+      }
+      // **五项全填**，不只填机型：一是"条件叠加"本来就是这一支的语义（只填一项测不到 AND），
+      // 二是那五个输入框都是新控件，走查台账只点一个的话另外四个会当成"冒出来的欠账"。
+      // 值从这台机器自己的档案里取，只留数字段（`16G` → `16`），模糊匹配才稳
+      const digits = (v) => (String(v ?? '').match(/\d+/g) ?? []).join('');
+      const fill5 = {
+        机型: model,
+        CPU: String(inRow.product.cpu ?? '').trim(),
+        显卡: String(inRow.product.gpu ?? '').trim(),
+        内存: digits(inRow.product.ram),
+        硬盘: digits(inRow.product.disk),
+      };
+      const used = Object.fromEntries(Object.entries(fill5).filter(([, v]) => v));
+      const q = new URLSearchParams({
+        model,
+        ...(fill5.CPU ? { cpu: fill5.CPU } : {}),
+        ...(fill5.显卡 ? { gpu: fill5.显卡 } : {}),
+        ...(fill5.内存 ? { ram: fill5.内存 } : {}),
+        ...(fill5.硬盘 ? { disk: fill5.硬盘 } : {}),
+      });
+      const pv = await t.api(`/stocktakes/match-preview?warehouseId=${wh.id}&${q.toString()}`);
+      if (!pv?.qty) {
+        throw new Error(`专项条件 ${JSON.stringify(used)} 命中 ${pv?.qty} 台，构造不出数据`);
+      }
+
+      await t.goto('/stocktake');
+      await t.tap('/stocktake', '新建盘点');
+      const modal = t.page.locator('.ant-modal', { hasText: '新建盘点' }).last();
+      await modal.waitFor({ timeout: 20_000 });
+      await t.selectOption('/stocktake', '仓库', wh.name);
+      for (const [label, value] of Object.entries(fill5)) {
+        if (value) await t.fillField('/stocktake', label, value);
+      }
+      await t.fillField('/stocktake', '备注', '走查自检：专项盘点（收尾会作废这张单）');
+      // 预览是防抖取数（改一个字就重算），所以轮询等它出结果而不是固定等
+      const okPreview = await until(async () => /专项条件命中\s*\d+\s*台/.test((await modal.innerText()).replace(/\s+/g, ' ')));
+      const pvText = (await modal.innerText()).replace(/\s+/g, ' ');
+      if (!okPreview) {
+        throw new Error(`填了机型之后弹窗没有出现"专项条件命中 N 台"：${pvText.slice(0, 140)}`);
+      }
+      const shown = Number(/专项条件命中\s*(\d+)\s*台/.exec(pvText)?.[1] ?? -1);
+      if (shown !== pv.qty) t.fail(`弹窗预览说命中 ${shown} 台，接口给的是 ${pv.qty} 台（界面上自己算了一遍？）`);
+      if (!pvText.includes(`${pv.locationCount} 个库位`)) {
+        t.fail(`接口说分布在 ${pv.locationCount} 个库位，界面上却没这么写：${pvText.slice(0, 140)}`);
+      }
+      const firstLoc = (pv.locations ?? [])[0]?.code ?? '';
+      if (!firstLoc || !pvText.includes(firstLoc)) {
+        t.fail(`弹窗预览没列出库位「${firstLoc || '?'}」的标签（人要按它决定从哪排架子开始盘）`);
+      }
+      // 自动完成的候选浮层会盖住底部那颗「开始盘点」，先点标题把它收掉
+      await t.page.locator('.ant-modal-title').first().click({ timeout: 10_000 }).catch(() => undefined);
+      await t.page.waitForTimeout(400);
+      await t.tapModal('/stocktake', '开始盘点');
+      const drawer = t.page.locator('.ant-drawer-open');
+      await drawer.waitFor({ timeout: 20_000 });
+
+      const made = (await t.api('/stocktakes?pageSize=1'))?.items?.[0];
+      if (!made) throw new Error('点了「开始盘点」之后列表里没有新单');
+      const detail = await t.api(`/stocktakes/${made.id}`);
+      const gotFilter = Object.fromEntries(Object.entries(detail?.filter ?? {}).filter(([, v]) => v));
+      if (Object.keys(gotFilter).length !== Object.keys(used).length) {
+        t.fail(`建单存下的专项条件是 ${JSON.stringify(gotFilter)}，界面上填的是 ${JSON.stringify(used)}（有字段没落库？）`);
+      }
+      if (!detail?.filter?.model) {
+        t.fail(`建单回话/详情里没有专项条件（filter = ${JSON.stringify(detail?.filter ?? null).slice(0, 60)}）—— 单子会退化成整仓盘点`);
+      }
+      if ((detail?.stat?.expected ?? -1) !== pv.qty) {
+        t.fail(`预览说 ${pv.qty} 台，建完单的应盘却是 ${detail?.stat?.expected} 台（预览与建单用了两套口径？）`);
+      }
+      const dText = (await drawer.innerText()).replace(/\s+/g, ' ');
+      if (!dText.includes(`专项：机型 ${model}`) || !dText.includes(`内存 ${fill5.内存}`)) {
+        t.fail(`抽屉的"范围"那句没写专项条件：${dText.slice(dText.indexOf('范围：'), dText.indexOf('范围：') + 90)}`);
+      }
+      if (!dText.includes('去这几个库位')) {
+        throw new Error(`专项单抽屉里没有「去这几个库位」导航（散在多个架子的专项单最需要它）｜${dText.slice(0, 120)}`);
+      }
+      const hints = detail?.locationHints?.locations ?? [];
+      const hintQty = hints.reduce((a, l) => a + l.qty, 0) + (detail?.locationHints?.unassigned ?? 0);
+      if (hintQty !== (detail?.stat?.expected ?? 0)) {
+        t.fail(`库位导航各格子加起来 ${hintQty} 台，应盘却是 ${detail?.stat?.expected} 台（按导航走会漏盘）`);
+      }
+
+      // 扫范围内的一台：正常登记
+      await t.fill('/stocktake', '光标放这里逐台扫码', inRow.sn);
+      await t.tapModal('/stocktake', '登记');
+      const okIn = await until(async () => ((await t.api(`/stocktakes/${made.id}`))?.stat?.scannedExpected ?? 0) >= 1);
+      if (!okIn) t.fail(`扫了范围内的 ${inRow.sn} 之后"已盘到"仍是 0（登记没生效）`);
+
+      // 扫范围外的一台：必须**当场说明**且不进清单
+      await t.fill('/stocktake', '光标放这里逐台扫码', outRow.sn);
+      await t.tapModal('/stocktake', '登记');
+      // 轮询等这条 toast 出现：上一句「已登记 1 台」还在屏上挂着时，
+      // 立刻读会读到它（`toastText` 是把所有可见提示拼起来的，所以出现之后一定包含目标那句）
+      const gotHint = await until(async () => ((await t.toastText()) ?? '').includes('不在本次专项范围内'), { timeout: 9000 });
+      const toast = (await t.toastText()) ?? '';
+      if (!gotHint) {
+        t.fail(`扫范围外的机器没有当场说明（提示是「${toast.slice(0, 40)}」）—— 只会安静地没加上`);
+      } else if (!toast.includes(outRow.sn)) {
+        t.fail(`拦截提示没点出是哪一个号：${toast.slice(0, 70)}`);
+      } else if (!toast.includes(outRow.product.name)) {
+        t.fail(`拦截提示没说那台机器是什么配置（不报出"它是别的机型"，人无法判断是不是扫错了）：${toast.slice(0, 80)}`);
+      }
+      await until(async () => {
+        const d2 = await t.api(`/stocktakes/${made.id}`);
+        return (d2?.items ?? []).every((x) => x.sn !== outRow.sn) && (d2?.stat?.extra ?? 0) === 0;
+      });
+      const after = await t.api(`/stocktakes/${made.id}`);
+      if ((after?.items ?? []).some((x) => x.sn === outRow.sn)) {
+        t.fail(`范围外的 ${outRow.sn} 还是进了这张单的明细（拦而不住）`);
+      }
+      if ((after?.stat?.extra ?? 0) !== 0) t.fail(`范围外的机器被记成了盘盈（extra = ${after?.stat?.extra}）—— 它不是多出来的机器，是扫错了范围`);
+
+      // 列表那一列：不看抽屉也得知道这是专项单
+      await t.page.keyboard.press('Escape');
+      await t.waitForOverlayGone();
+      await t.goto('/stocktake');
+      const line = t.page.locator('.ant-table-row', { hasText: made.code }).first();
+      await line.waitFor({ timeout: 20_000 });
+      if (!(await line.innerText()).includes('专项')) {
+        t.fail(`列表里 ${made.code} 那一行没有「专项」标记 —— 过两周没人记得它只盘了某个机型`);
+      }
+      // 收尾：接口作废。界面作废那颗按钮由上一条流程负责，这里重复点一次只会多一遍等待
+      await t.apiPost(`/stocktakes/${made.id}/cancel`, {});
+      await until(async () => ((await t.api(`/stocktakes/${made.id}`))?.status === 'CANCELLED'));
+      return `${made.code}（机型 ${model}，预览 ${pv.qty} 台）：预览=接口 → 建单带专项条件 → 库位导航 ${hintQty} 台对得上 → 范围内登记成功 → 范围外拦下并说明 → 列表见「专项」→ 作废收尾`;
     },
   },
   {
@@ -1194,8 +1335,13 @@ export const FLOWS = [
       // 光数次数只能证明"驱动了打印"，证明不了"打的是这两台机器的标签"
       const snaps = await t.page.evaluate(() => window.__prints ?? []);
       const prints = snaps.length;
-      if (prints - before < rows.length) {
-        t.fail(`点「打印 ${rows.length} 张」只驱动了 ${prints - before} 次打印 —— 队列没真的动起来（提示却会说"正在打印"）`);
+      // **一批一个打印作业**（2026-12-21 改的：以前每台调一次 `window.print()`，
+      // 一批 500 张就弹 500 个确认框）。所以这里断言的是作业数 = 1，
+      // "两张都真打到了"由下面那两条按 SN 的断言负责 —— 它们看的是打印区快照的内容。
+      // 这条判据原来写的是"作业数 ≥ 张数"，改完批量打印之后它一直红，
+      // 而它只在**全档**走查里跑（`test:browser` 用快档、不比这条），所以拖到今天才报出来。
+      if (prints - before !== 1) {
+        t.fail(`点「打印 ${rows.length} 张」驱动了 ${prints - before} 个打印作业 —— 一批应当只有一个（多个就是又弹回 N 个确认框）`);
       }
       const sheet = snaps.slice(before).join(' / ');
       for (const r of rows) {
@@ -1204,7 +1350,7 @@ export const FLOWS = [
       if (sheet.includes(bogus)) t.fail(`系统里查不到的那个号也一起打了（界面明明说"查不到的不打印"）`);
       const toast = await t.toastText();
       if (!toast.includes(`正在打印 ${rows.length} 张`)) t.fail(`打印之后没给出张数提示：${toast.slice(0, 80) || '一条提示都没有'}`);
-      return `已识别 3 / 查不到 1 → 真打 ${prints - before} 次`;
+      return `已识别 3 / 查不到 1 → 一个作业打满 ${rows.length} 张`;
     },
   },
   {
@@ -1269,6 +1415,12 @@ export const FLOWS = [
       await t.tapCell('/inbound', cell.code);
       const ordersBefore = (await t.api('/inbound?pageSize=1'))?.total ?? 0;
       await t.tap('/inbound', '批量入库');
+      // 结果卡 3 秒就自己收（2026-12-21 他要求的：留着会被下一批读成上一批的结果）。
+      // 所以**先点卡上那颗补打，再去做接口轮询**——反过来写的话，"等那台机器出现在库位查询里"
+      // 一旦超过 3 秒（整批自检负载下真会），卡已经没了，这条会红在"找不到按钮「打印这」"，
+      // 症状长得像界面坏了，其实是自检自己慢了。
+      await t.page.getByRole('button', { name: /打印这/ }).first().waitFor({ timeout: 20_000 });
+      await t.tap('/inbound', '打印这');
       await until(async () => (((await t.api(`/stock/serials?sn=${sns[0]}`))?.items?.length ?? 0) > 0));
       const got = (await t.api(`/stock/serials?q=WK${stamp}`))?.items ?? [];
       if (got.length !== 3) t.fail(`批量入库说成功了，接口里却只找到 ${got.length} 台（应为 3）`);
@@ -1288,13 +1440,15 @@ export const FLOWS = [
       if (((await t.api('/inbound?pageSize=1'))?.total ?? 0) !== ordersBefore + 1) {
         t.fail('一次批量入库建了不止一张单');
       }
-      // 结果卡上那颗补打按钮：走查必须真点一次，否则"批量之后打不出标签"看不见
-      await t.tap('/inbound', '打印这');
+      // （补打那颗按钮在上面卡片刚出现时就点了，理由见那里）
 
       // 第二批：一行是刚入过的 SN → 整批拦下，另一行也不许进库
       const dup = [rowOf(sns[1], '张三'), rowOf(`WK${stamp}D`, '张三')].join('\n');
       await t.fill('/inbound', '在这里按', dup);
       await t.page.waitForTimeout(700);
+      // 这一次 400 **就是**要验的行为（整批拒收），但走查那条"写请求不许 4xx"的判据分不清
+      // "被拒是对的"和"界面发了个坏请求"，所以先登记 —— 不登记它会被记成一条问题
+      t.planReject?.('POST', /\/inbound\/batch/);
       await t.tap('/inbound', '批量入库');
       await t.page.waitForTimeout(1800);
       if (!(await t.page.getByText('一台都没有入库').count())) t.fail('重复那批没被整批拦下（界面没报"一台都没有入库"）');
@@ -1883,11 +2037,16 @@ export const FLOWS = [
 
       // 机型格子是另一段代码：它不弹窗，整块 `navigate('/models')`，而且**没有 aria-label**
       //（库位格有），所以台账靠可见文本命名它 —— 点它必须走 `tapTextCell`。
-      const modelCells = (await t.observe('/screen')).filter((i) => i.kind === '可点格子' && !i.label.startsWith('库位'));
+      const modelCells = (await t.observe('/screen')).filter((i) => i.kind === '可点格子' && i.label.startsWith('机型 '));
       let jumped = 0;
       for (const c of modelCells) {
         await t.goto('/screen');
-        await t.tapTextCell('/screen', c.label);
+        // 走 `tapCell`（按 aria-label）而不是 `tapTextCell`（按可见文本）：
+        // 这一格的可见文本是"型号名 + 台数"两段拼起来的，黏在一起读不出边界，
+        // 台账键会随台数变化（`…Gen 124` 其实是 Gen 12 那款有 4 台）—— 键名跟着数据漂，
+        // 棘轮就会红在"冒出没人点过的机型格"上，而那既不是回归也不是欠账。
+        // 现在 aria-label 写全了，键名归一成 `机型 X · 在库 N 台`
+        await t.tapCell('/screen', c.label);
         await t.page.waitForURL(/\/models/, { timeout: 15_000 }).catch(() => undefined);
         if (!t.page.url().includes('/models')) t.fail(`点机型格「${c.label}」没跳到机型统计（当前 ${t.page.url()}）`);
         else jumped += 1;
@@ -1939,8 +2098,72 @@ export const FLOWS = [
       return `${ok} 格点得开，标题与台数都跟着换`;
     },
   },
+  {
+    page: '/inbound',
+    role: 'WAREHOUSE',
+    label: '批量核对表满一页要真能翻页；「允许不指定库位」开关点得动、说清后果、关回去',
+    async run(t) {
+      // 这两件控件都是 0.2.0 加进来的，界面上看得见、**没有一条自检点过**（走查棘轮报出来的）：
+      // 核对表的分页是"粘 500 行能不能看到第 21 行之后"的答案，那个开关是"未归位入库"这条路的闸门。
+      // 这一条只看不提交：翻页验的是解析出来的表，开关验的是那句说明。
+      const TAB = String.fromCharCode(9);
+      const LF = String.fromCharCode(10);
+      const seed = (await t.api('/stock/serials?pageSize=1'))?.items?.[0]?.product;
+      if (!seed?.name) throw new Error('演示库里没有可复用的型号，这一条构造不出来');
+      const stripG = (v) => (/^[0-9]+G$/.test(String(v ?? '')) ? String(v).slice(0, -1) : String(v ?? ''));
+      const memCell = [stripG(seed.ram), stripG(seed.disk)].filter(Boolean).join('+');
+      const gpuCell = seed.gpu && seed.gpu !== '核显' ? seed.gpu : '';
+      const stamp = Date.now().toString(36).toUpperCase().slice(-4);
+      const snOf = (i) => `PG${stamp}${String(i).padStart(2, '0')}`;
+      const rows = Array.from({ length: 21 }, (_, i) => [
+        '2026-12-21', seed.name, seed.cpu ?? '', gpuCell, memCell, '3000', snOf(i), '张三', '', '', '', '翻页自检',
+      ].join(TAB));
+
+      await t.goto('/inbound');
+      await t.fill('/inbound', '在这里按', rows.join(LF));
+      const table = t.page.locator('.ant-card', { hasText: '批量核对' }).locator('.ant-table-tbody').first();
+      if (!(await until(async () => (await table.locator('.ant-table-row').count()) > 0))) {
+        throw new Error('粘了 21 行，界面却没画出批量核对表');
+      }
+      const perPage = await table.locator('.ant-table-row').count();
+      if (perPage !== 20) t.fail(`核对表一页应是 20 行，实际 ${perPage} 行`);
+      const top = async () => (await table.locator('.ant-table-row').first().innerText()).replace(/\s+/g, ' ');
+      const page1 = await top();
+      if (!page1.includes(snOf(0))) t.fail(`核对表第一行不是粘贴的第一台：${page1.slice(0, 80)}`);
+
+      await t.tapCell('/inbound', '下一页');
+      const page2 = await top();
+      if (page2 === page1) t.fail('点「下一页」之后第一行没换（分页器只是长得像能点）');
+      if (!page2.includes(snOf(20))) t.fail(`第 2 页第一行应是第 21 台 ${snOf(20)}：${page2.slice(0, 80)}`);
+      await t.tapCell('/inbound', '上一页');
+      if (!(await top()).includes(snOf(0))) t.fail('点「上一页」没回到第一页');
+      // 页码格本身也要点一次：`下一页 / 上一页 / 页 N` 在台账里是三个不同的控件，
+      // 点过前两个不等于第三个"覆盖到了"（键名已按 `页 N` 归一，第几页都是同一个控件）
+      await t.tapCell('/inbound', '下一页');
+      if ((await top()) !== page2) t.fail('第二次点「下一页」没回到第 2 页');
+      await t.tapCell('/inbound', '页 1');
+      if (!(await top()).includes(snOf(0))) t.fail('点页码格「1」没回到第一页');
+
+      // 开关：点下去要**当场说清后果**，再点回来（它存 localStorage，留着会影响后面的流程）
+      const hint = () =>
+        t.page.locator('text=/默认必须先选一格|没选库位也能入库/').first().innerText().catch(() => '');
+      const before = await hint();
+      if (!before.includes('默认必须先选一格')) t.fail(`开关默认关着，说明却不是"必须先选一格"：${before.slice(0, 60)}`);
+      await t.tapSwitch('/inbound', '允许不指定库位');
+      const on = await hint();
+      if (!on.includes('没选库位也能入库')) t.fail(`打开开关后说明没跟着变：${on.slice(0, 60)}`);
+      await t.tapSwitch('/inbound', '允许不指定库位');
+      const off = await hint();
+      if (!off.includes('默认必须先选一格')) t.fail(`关回去之后说明没变回来：${off.slice(0, 60)}`);
+
+      await t.fill('/inbound', '在这里按', '');
+      return `21 行 → 每页 ${perPage} 行 → 下一页到第 21 台 → 上一页回位；开关开→关各一次，说明跟着翻`;
+    },
+  },
 ];
-async function pickInStock(t) {  const d = await t.api('/stock/serials?status=IN_STOCK&pageSize=1');
+
+async function pickInStock(t) {
+  const d = await t.api('/stock/serials?status=IN_STOCK&pageSize=1');
   const row = (d?.items ?? [])[0];
   if (!row) throw new Error('临时实例里没有一台在库机器，走查流程走不下去');
   return row;

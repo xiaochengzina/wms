@@ -10,16 +10,19 @@ import { CheckCircleFilled, PrinterOutlined } from '@ant-design/icons';
 import { LABEL, type LabelData } from '../../label';
 import SerialLabel from '../../components/SerialLabel';
 import { SnText } from '../../ui/Bits';
+import AutoDismiss from '../../ui/AutoDismiss';
 import type { QuickResult } from './types';
 
 export function SuccessCard({
   result,
   labelData,
   onPrint,
+  onDismiss,
 }: {
   result: QuickResult;
   labelData: LabelData | null;
   onPrint: () => void;
+  onDismiss: () => void;
 }) {
   const { token } = theme.useToken();
   return (
@@ -33,6 +36,7 @@ export function SuccessCard({
           <Flex align="flex-start" gap={14}>
             <CheckCircleFilled style={{ color: token.colorSuccess, fontSize: 30, marginTop: 2 }} />
             <Flex vertical gap={6} style={{ flex: 1, minWidth: 0 }}>
+              <Flex align="center" justify="space-between" gap={10}>
               <Typography.Text strong style={{ fontSize: 15 }}>
                 已入库 · 单据 <span className="wms-num">{result.orderNo}</span>
                 {result.createdProduct && (
@@ -41,6 +45,9 @@ export function SuccessCard({
                   </Tag>
                 )}
               </Typography.Text>
+              {/* 环跟着标题走，不浮在卡片右上角：右边那一栏是标签预览，压上去就挡住了二维码 */}
+              <AutoDismiss onDismiss={onDismiss} />
+              </Flex>
               {result.location ? (
                 <div>
                   <Typography.Text>请放到库位</Typography.Text>

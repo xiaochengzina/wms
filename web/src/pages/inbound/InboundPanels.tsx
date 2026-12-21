@@ -152,7 +152,7 @@ export function LocationPickerCard({
           }
         />
       ) : locations.length === 0 ? (
-        <Empty description="该仓库还没有库位，请先到「系统维护 → 仓库/库位」添加" />
+        <Empty description="该仓库还没有库位，请先到「库位管理」新建货架" />
       ) : (
         <Flex wrap gap={8}>
           {locations.map((l) => {

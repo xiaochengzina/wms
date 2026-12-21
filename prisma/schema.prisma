@@ -646,6 +646,16 @@ model Stocktake {
   warehouseId String
   /// 空 = 全仓盘点；有值 = 只盘这个库位
   locationId  String?
+
+  /// 专项盘点的配置筛选（2026-12-21）。五项全空 = 普通盘点（整仓/整库位）。
+  /// 刻意拆成五列而不是一个 JSON 串：这仓库对 `snList` JSON 列写过的毛病（查不了、
+  /// 解析散落、约束缺失）在这里同样成立，而且详情页要把条件原样显示出来。
+  /// 匹配口径与库位查询共用 `lib/spec-filter.ts`：`filterModel` 对的是 `Product.name`。
+  filterModel String?
+  filterCpu   String?
+  filterGpu   String?
+  filterRam   String?
+  filterDisk  String?
   /// DRAFT(进行中) | DONE(已完成) | CANCELLED(已作废)
   status      String  @default("DRAFT")
 

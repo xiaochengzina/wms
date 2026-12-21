@@ -164,14 +164,14 @@ export function useInboundState() {
       drafts.refetch();
     },
   });
-  // 自动打印受「系统设置 → 标签打印」那只开关控制，默认关（一批可能上百台 = 上百张纸）。
+  // 批量入库成功后自动调起打印（原来这里受设置页一只开关控制，他要求取消开关、默认开）。
   // 依赖里只放 batchResult：它是 state 里的对象、身份稳定；放整个 batch 的话
   // 每次渲染都是新对象 → 重新排一次打印 → 和上面单机那条是同一个坑。
   const batchResult = batch.result;
   const batchRef = useRef(batch);
   batchRef.current = batch;
   useEffect(() => {
-    if (!batchResult || !batchRef.current.autoPrint()) return;
+    if (!batchResult) return;
     const timer = setTimeout(() => printLabels(batchRef.current.labelDataOf(batchResult)), 300);
     return () => clearTimeout(timer);
   }, [batchResult, printLabels]);
@@ -320,6 +320,8 @@ export function useInboundState() {
     printBatchLabels: () => batch.result && printLabels(batch.labelDataOf(batch.result)),
     /* 入库结果与标签 */
     result,
+    /** 结果卡自己收场（3 秒倒计时 / 输入框一动）：清掉的就是这张卡 */
+    clearResult: () => setResult(null),
     labelData,
     onPrintLabel: () => labelData && printLabels([labelData]),
     /* 草稿入库单 */

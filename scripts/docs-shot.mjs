@@ -216,9 +216,15 @@ for (const [name, route, prep] of PAGES) {
 {
   // SN 必须 ≤6 位：100×30 纸的一维码方向落在短边，超过 6 位那一格会改印一行提示，
   // 配图就成了"标签上没有条码"的样子（README 这张图是给人看版式的）
-  const sn = `DOC${Date.now().toString().slice(-3)}`;
-  const row = `2026-12-01\tHP EliteBook 840 G11\ti7-1365U\tRTX 4050\t16+512\t3800\t${sn}\t张三\t\t\t\t客户预留`;
-  try {
+  //
+  // 结果卡 3 秒会自己收（2026-12-21 他要求的），而标签预览就挂在那张卡上 ——
+  // 所以等到元素出现就拍，只留 400ms 给动画落定；万一还是被收掉了（机器忙、渲染慢），
+  // 换个 SN 再走一遍，而不是把"没截到图"记成产品问题。
+  let sn = '';
+  let label = null;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    sn = `DOC${Date.now().toString().slice(-3)}${attempt}`;
+    const row = `2026-12-01\tHP EliteBook 840 G11\ti7-1365U\tRTX 4050\t16+512\t3800\t${sn}\t张三\t\t\t\t客户预留`;
     await page.goto(`${BASE}/inbound`, { waitUntil: 'load' });
     await page.getByText('粘贴 Excel 里的一整行').first().waitFor({ timeout: WAIT });
     await page.locator('textarea').first().fill(row);
@@ -226,9 +232,12 @@ for (const [name, route, prep] of PAGES) {
     await page.locator('[aria-label^="库位 "]').first().click();
     await page.waitForTimeout(500);
     await page.getByRole('button', { name: '确认入库' }).click();
-    const label = page.locator('.label-preview').first();
+    label = page.locator('.label-preview').first();
     await label.waitFor({ timeout: WAIT });
-    await page.waitForTimeout(900);
+    await page.waitForTimeout(400);
+    if (await label.isVisible().catch(() => false)) break;
+  }
+  try {
     const text = (await label.innerText()).replace(/\s+/g, ' ');
     await label.screenshot({ path: path.join(OUT, 'label.png') });
     const syms = await label.evaluate((el) => ({

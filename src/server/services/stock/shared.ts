@@ -145,6 +145,16 @@ export const LEDGER_EXCLUDE_CANCELLED =
   " AND bizNo NOT IN (SELECT orderNo FROM InboundOrder WHERE status = 'CANCELLED')" +
   " AND bizNo NOT IN (SELECT orderNo FROM OutboundOrder WHERE status = 'CANCELLED')";
 
+/**
+ * 既不是"进"也不是"出"的四条流水类型：**撤销的反向冲销腿** + **换绑的一对账目腿**。
+ *
+ * 大屏「最近出入库」按它筛掉这些行。它们和真正的业务腿长得一样（有方向、有台数、有单号），
+ * 画成「入库 / 出库」就会让人以为发生了业务 —— 2026-12-21 他报的正是这个：
+ * 撤回一张入库单，大屏下面多出一条「出库」。
+ * 流水页 / 历史记录**不过滤**，那两处本来就该看得见冲销痕迹（底线 3：作废是反向冲销不是删行）。
+ */
+export const LEDGER_NON_BUSINESS_BIZ_TYPES = ['REVERSE_IN', 'REVERSE_OUT', 'RESPEC_IN', 'RESPEC_OUT'] as const;
+
 export async function validLedgerRows<T extends { bizNo: string }>(tx: Tx, rows: T[], excludeOrderNo: string): Promise<T[]> {
   const statuses = await docStatusMap(tx, rows.map((r) => r.bizNo));
   return rows.filter((r) => r.bizNo !== excludeOrderNo && statuses.get(r.bizNo) !== 'CANCELLED');

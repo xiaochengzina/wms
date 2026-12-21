@@ -72,15 +72,25 @@ export default function Inbound() {
         shown={s.options.data?.products.length}
       />
 
+      // key 绑单号：连续入两台时 React 会复用同一个卡片实例，而自动收场那份状态
+      //（`done` 与剩余毫秒）一旦留在旧实例里，**第二张卡就再也不会自己消失**
       {s.batch.result && (
-        <BatchSuccessCard result={s.batch.result} printing={s.printingLabels} onPrint={() => s.printBatchLabels()} />
+        <BatchSuccessCard
+          key={s.batch.result.orderNo}
+          result={s.batch.result}
+          printing={s.printingLabels}
+          onPrint={() => s.printBatchLabels()}
+          onDismiss={s.batch.clearResult}
+        />
       )}
 
       {s.result && (
         <SuccessCard
+          key={s.result.orderNo}
           result={s.result}
           labelData={s.labelData}
           onPrint={s.onPrintLabel}
+          onDismiss={s.clearResult}
         />
       )}
 

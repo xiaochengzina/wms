@@ -74,33 +74,3 @@ export function useLabelPrefs(): [LabelPrefs, (key: UserPrefKey, value: boolean)
   const prefs = useSyncExternalStore(subscribe, getLabelPrefs, getLabelPrefs);
   return [prefs, setLabelPref];
 }
-
-/**
- * 「批量入库后自动打印标签」单独一只开关。
- *
- * 默认**关**：批量一次可能上 500 台，自动打印就是直接出 500 张纸（接了
- * `--kiosk-printing` 的机器连对话框都没有）。单机入库仍然照 `label.ts` 的 `autoPrint` 自动打。
- */
-const BATCH_PRINT_KEY = 'wms.label.batchPrint';
-
-export function getBatchPrint(): boolean {
-  try {
-    return localStorage.getItem(BATCH_PRINT_KEY) === '1';
-  } catch {
-    return false;
-  }
-}
-
-export function setBatchPrint(on: boolean): void {
-  try {
-    localStorage.setItem(BATCH_PRINT_KEY, on ? '1' : '0');
-  } catch {
-    /* 记不住而已，本次会话内照样生效 */
-  }
-  for (const fn of listeners) fn();
-}
-
-export function useBatchPrint(): [boolean, (on: boolean) => void] {
-  const on = useSyncExternalStore(subscribe, getBatchPrint, getBatchPrint);
-  return [on, setBatchPrint];
-}

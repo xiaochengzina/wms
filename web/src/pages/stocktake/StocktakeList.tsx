@@ -4,12 +4,12 @@
  * 这三块共用状态层的 20 多个名字，所以传的是整份 `s` 而不是逐个 props：
  * 抄三份就会有三处会漂移（这一页真出过"界面 20 行、接口按 10 行比"的那类错）。
  */
-import { Button, Card, Empty, Flex, Select, Table, Tag, Typography } from 'antd';
+import { Button, Card, Empty, Flex, Select, Table, Tag, Tooltip, Typography } from 'antd';
 import { ReloadOutlined, StopOutlined } from '@ant-design/icons';
 import { fmtDateTime } from '../../api';
 import { tablePagination } from '../../ui/pagination';
 import { EmptyCell } from '../../ui/Bits';
-import { STATUS_OPTIONS, takeStatusMeta, type StocktakeRow } from './types';
+import { SPEC_LABELS, STATUS_OPTIONS, takeStatusMeta, type StocktakeRow } from './types';
 import type { StocktakeState } from './useStocktakeState';
 
 export default function StocktakeList({ s }: { s: StocktakeState }) {
@@ -73,10 +73,28 @@ export default function StocktakeList({ s }: { s: StocktakeState }) {
               {
                 title: '盘点范围',
                 width: 220,
-                render: (_, r) =>
-                  r.locationCode
+                render: (_, r) => {
+                  const base = r.locationCode
                     ? `${r.warehouseName} / ${r.locationCode} ${r.locationName ?? ''}`.trim()
-                    : `${r.warehouseName}（全仓）`,
+                    : `${r.warehouseName}（全仓）`;
+                  const f = r.filter
+                    ? Object.entries(r.filter).filter(([, v]) => String(v ?? '').trim())
+                    : [];
+                  if (!f.length) return base;
+                  const label = f.map(([k, v]) => `${SPEC_LABELS[k] ?? k} ${v}`).join(' · ');
+                  // 专项单在列表里必须一眼认出来：只看"总仓（全仓）3 台"，
+                  // 没人知道它其实只盘某个机型
+                  return (
+                    <span>
+                      {base}{' '}
+                      <Tooltip title={label}>
+                        <Tag color="blue" style={{ marginInlineEnd: 0 }}>
+                          专项
+                        </Tag>
+                      </Tooltip>
+                    </span>
+                  );
+                },
               },
               {
                 title: '状态',

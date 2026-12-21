@@ -12,7 +12,6 @@ import dayjs from 'dayjs';
 import { api, ApiError } from '../../api';
 import { parsePastedRows } from '@shared/pastedRow';
 import { LIMITS } from '@shared/constants';
-import { getBatchPrint } from '../../label-print/prefs';
 import type { LabelData } from '../../label';
 
 export interface BatchRowError {
@@ -136,7 +135,6 @@ export function useBatchInbound({ rawText, warehouseId, locationId, allowNoLocat
     setBizDate,
     submit,
     labelDataOf,
-    autoPrint: getBatchPrint,
     clearResult: () => setResult(null),
   };
 }

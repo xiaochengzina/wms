@@ -53,6 +53,8 @@ export const STOCK_VIEWS = [
   'model-stats',
   'stocktakes',
   'stocktake',
+  // 专项盘点建单前的命中预览（数的是在库机器，所以是库存派生视图，跟着一起刷）
+  'stocktake-match-preview',
   'options',
   'sn-check',
 ] as const;

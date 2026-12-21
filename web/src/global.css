@@ -246,6 +246,18 @@ body {
     min-width: 32px;
   }
 
+  /*
+   * 上面那条把清除图标撑到 28 之后，`Input.Search` 的外框会跟着长高（实测 45 → 49），
+   * 而右侧那颗 enterButton 是外框的兄弟节点、带着 antd 的固定 height:40（含边框 45），
+   * 于是按钮比它紧挨着的输入框矮 4px，底边错开——手机端看着就是"按钮样式坏了"。
+   *
+   * 这里不写 49px 这种数字（换字号就又错开），而是让按钮自己拉伸到整组的高度。
+   */
+  .ant-input-search .ant-input-search-btn {
+    height: auto;
+    align-self: stretch;
+  }
+
   .ant-switch {
     min-height: 24px;
   }

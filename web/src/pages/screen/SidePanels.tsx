@@ -62,6 +62,10 @@ export function ModelsPanel({
               <div
                 key={`${p.name}|${p.cpu}|${p.gpu}`}
                 role="button"
+                // 可访问名必须自己说清楚。不写的话读屏里只有一串黏在一起的文本
+                // （`ThinkPad X1 Carbon Gen 12` + 台数 `4` = "…Gen 124"），
+                // 走查台账也照这串黏文本命名它 —— 台数一变键名就变，基线跟着数据漂
+                aria-label={`机型 ${p.name} · 在库 ${p.qty} 台`}
                 onClick={() => navigate('/models')}
                 style={{ cursor: 'pointer', textAlign: 'left' }}
               >

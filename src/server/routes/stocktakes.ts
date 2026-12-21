@@ -5,9 +5,18 @@ import { prisma, writeTx } from '../db.ts';
 import { queuedWrite } from '../services/writeQueue.ts';
 import { badRequest, listQuery, notFound, paged, pageParams, parse } from '../lib/http.ts';
 import { nextOrderNo } from '../lib/sku.ts';
-import { claimDraft } from '../services/orderSerials.ts';
 import { currentUser, requirePermission } from '../lib/auth.ts';
 import { writeAudit } from '../lib/audit.ts';
+import {
+  specFilterSchema,
+  filterColumns,
+  filterFromRow,
+  inStockWhere,
+  previewSpecMatch,
+  remainingByLocation,
+} from '../services/stocktakeSpec.ts';
+import { normalizeSpecFilter } from '../lib/spec-filter.ts';
+import { scanItems, summarize } from '../services/stocktakeScan.ts';
 import { parseSnList, TX_OPTIONS } from '../services/stock.ts';
 import { LIMITS } from '../../shared/constants.ts';
 
@@ -16,20 +25,6 @@ import { LIMITS } from '../../shared/constants.ts';
  * 只回答两个问题：这个范围里"系统认为应该有哪几台"，以及"实际扫到了哪几台"。
  * 不产生任何库存调整（不写流水、不改余额），差异留给人工判断。
  */
-
-interface ItemLike {
-  expected: boolean;
-  scannedAt: Date | null;
-}
-
-function summarize(items: ItemLike[]) {
-  const expected = items.filter((i) => i.expected).length;
-  const scanned = items.filter((i) => i.scannedAt).length;
-  const scannedExpected = items.filter((i) => i.expected && i.scannedAt).length;
-  const missing = items.filter((i) => i.expected && !i.scannedAt).length;
-  const extra = items.filter((i) => !i.expected && i.scannedAt).length;
-  return { expected, scanned, scannedExpected, missing, extra };
-}
 
 export default async function stocktakeRoutes(app: FastifyInstance) {
   /** 盘点单列表 */
@@ -95,6 +90,9 @@ export default async function stocktakeRoutes(app: FastifyInstance) {
         warehouseName: whName.get(r.warehouseId) ?? '',
         locationCode: r.locationId ? (locMap.get(r.locationId)?.code ?? '') : null,
         locationName: r.locationId ? (locMap.get(r.locationId)?.name ?? '') : null,
+        // 列表也要看得出这是专项单：过两周回看，两张 3 台的单长得一模一样，
+        // 而其中一张其实只盘某个机型
+        filter: filterFromRow(r),
         remark: r.remark,
         createdAt: r.createdAt,
         finishedAt: r.finishedAt,
@@ -106,13 +104,14 @@ export default async function stocktakeRoutes(app: FastifyInstance) {
     );
   });
 
-  /** 新建盘点：把范围内的在库机器快照下来 */
+  /** 新建盘点：把范围内的在库机器快照下来（可加配置筛选 = 专项盘点） */
   app.post('/', { preHandler: requirePermission('stock:adjust') }, async (req) => {
     const body = parse(
       z.object({
         warehouseId: z.string().min(1, '请选择仓库'),
         locationId: z.string().optional().nullable(),
         remark: z.string().max(200).optional().nullable(),
+        filter: specFilterSchema.optional().nullable(),
       }),
       req.body,
     );
@@ -126,17 +125,20 @@ export default async function stocktakeRoutes(app: FastifyInstance) {
       if (!loc || loc.warehouseId !== body.warehouseId) throw badRequest('库位不属于所选仓库');
     }
 
+    // 五项全空 → null → 普通盘点，行为与从前逐字一致
+    const filter = normalizeSpecFilter(body.filter ?? {});
+
     const serials = await prisma.serialItem.findMany({
-      where: {
-        status: 'IN_STOCK',
-        warehouseId: body.warehouseId,
-        ...(body.locationId ? { locationId: body.locationId } : {}),
-      },
+      where: inStockWhere(body.warehouseId, body.locationId ?? null, filter),
       include: { product: { select: { id: true, name: true } } },
     });
 
     if (serials.length === 0) {
-      throw badRequest('这个范围里没有在库机器，不需要盘点');
+      throw badRequest(
+        filter
+          ? '这个范围里没有符合专项条件的在库机器，不需要盘点（先确认机型/CPU/显卡的写法）'
+          : '这个范围里没有在库机器，不需要盘点',
+      );
     }
 
     const created = await writeTx(async (tx) => {
@@ -146,6 +148,7 @@ export default async function stocktakeRoutes(app: FastifyInstance) {
           code,
           warehouseId: body.warehouseId,
           locationId: body.locationId || null,
+          ...filterColumns(filter),
           status: 'DRAFT',
           expectedCount: serials.length,
           scannedCount: 0,
@@ -167,10 +170,36 @@ export default async function stocktakeRoutes(app: FastifyInstance) {
       action: 'STOCKTAKE_CREATE',
       targetType: 'Stocktake',
       targetId: created.id,
-      detail: { code: created.code, expected: serials.length, locationId: body.locationId ?? null },
+      detail: { code: created.code, expected: serials.length, locationId: body.locationId ?? null, filter },
     });
 
-    return created;
+    // 建单回话也带 `filter` 对象：详情接口给的是 `filter`，这里只回 `filterModel` 五列的话，
+    // 同一个概念就有两种形状，前端得写两套取法（本仓库为这类分叉改过好几次）
+    return { ...created, filter };
+  });
+
+  /**
+   * 专项盘点建单前的预览：这批几台、分布在哪些库位各几台。
+   * 静态路由必须注册在 `/:id` 之前——Fastify 的基数树会优先匹配静态段，
+   * 但把它写在 `/:id` 之后会让读代码的人以为 `match-preview` 会被当成 id。
+   */
+  app.get('/match-preview', { preHandler: requirePermission('stock:read') }, async (req) => {
+    const q = listQuery(req);
+    if (!q.warehouseId) throw badRequest('请选择仓库');
+    const wh = await prisma.warehouse.findUnique({ where: { id: q.warehouseId }, select: { id: true } });
+    if (!wh) throw badRequest('仓库不存在');
+    if (q.locationId) {
+      const loc = await prisma.location.findUnique({ where: { id: q.locationId } });
+      if (!loc || loc.warehouseId !== q.warehouseId) throw badRequest('库位不属于所选仓库');
+    }
+    const filter = normalizeSpecFilter({
+      model: q.model,
+      cpu: q.cpu,
+      gpu: q.gpu,
+      ram: q.ram,
+      disk: q.disk,
+    });
+    return previewSpecMatch(q.warehouseId, q.locationId ?? null, filter);
   });
 
   /** 盘点单详情 */
@@ -205,6 +234,12 @@ export default async function stocktakeRoutes(app: FastifyInstance) {
       locationCode: loc?.code ?? null,
       locationName: loc?.name ?? null,
       stat: summarize(st.items),
+      // 专项条件原样回吐：抽屉标题要说清"这是针对 R9000P 的专项盘点"，
+      // 否则过两天回看，一张 30 台的单和一张 300 台的单长得一模一样
+      filter: filterFromRow(st),
+      // 库位导航：每个格子应盘几台 / 还剩几台没扫，没盘完的排前面。
+      // 只在还没结束时算——结束后这棵树没有意义，且明细可能上千行
+      locationHints: st.status === 'DRAFT' ? await remainingByLocation(id) : null,
     };
   });
 
@@ -225,57 +260,12 @@ export default async function stocktakeRoutes(app: FastifyInstance) {
     if (!st) throw notFound('盘点单不存在');
     if (st.status !== 'DRAFT') throw badRequest('这单已经结束了，不能再扫');
 
-    const now = new Date();
-    const result = await writeTx(async (tx) => {
-      // 上面那句 `st.status !== 'DRAFT'` 读在事务外，挡不住"我扫的同时别人点了结束"：
-      // 真到这一步，一张已 DONE 的单会被追加明细、`scannedCount` 也不再等于明细行数，
-      // 导出的差异表与实际记录就对不上了。事务内用条件 UPDATE 再抢一次状态。
-      if (!(await claimDraft(tx, 'stocktake', id))) {
-        throw badRequest('这单在这期间已结束或作废，不能再登记扫码');
-      }
-      const existing = await tx.stocktakeItem.findMany({ where: { stocktakeId: id, sn: { in: sns } } });
-      const bySn = new Map(existing.map((i) => [i.sn, i]));
-
-      // 已有的：一条 updateMany 批量标记（原来是 for 循环逐条 update，
-      // 既是 N 次数据库往返，也不是原子操作）
-      const mark = await tx.stocktakeItem.updateMany({
-        where: { stocktakeId: id, sn: { in: sns }, scannedAt: null },
-        data: { scannedAt: now },
-      });
-      const updated = mark.count;
-
-      // 快照里没有的：查一下系统里是不是真有这台，附带型号方便判断
-      const missingSns = sns.filter((sn) => !bySn.has(sn));
-      let added = 0;
-      if (missingSns.length) {
-        const serials = await tx.serialItem.findMany({
-          where: { sn: { in: missingSns } },
-          include: { product: { select: { id: true, name: true } } },
-        });
-        const serialBySn = new Map(serials.map((s) => [s.sn, s]));
-        const created = await tx.stocktakeItem.createMany({
-          data: missingSns.map((sn) => {
-            const s = serialBySn.get(sn);
-            return {
-              stocktakeId: id,
-              sn,
-              expected: false,
-              scannedAt: now,
-              productId: s?.productId ?? null,
-              productName: s?.product?.name ?? null,
-            };
-          }),
-          // 注：SQLite 的 createMany 不支持 skipDuplicates（Prisma 类型里就是 never），
-          // 并发重复提交会撞 (stocktakeId, sn) 唯一约束报 409 —— 与原来逐条 create 的行为一致。
-        });
-        added = created.count;
-      }
-
-      const items = await tx.stocktakeItem.findMany({ where: { stocktakeId: id }, select: { expected: true, scannedAt: true } });
-      const stat = summarize(items);
-      await tx.stocktake.update({ where: { id }, data: { scannedCount: stat.scanned } });
-      return { updated, added, stat };
-    }, TX_OPTIONS);
+    // 实现搬到了 `services/stocktakeScan.ts`（加专项拦截后这个 handler 会让本文件顶破 400 行）。
+    // 端点注册仍留在路由文件里——`docs-drift-check` 静态扫的就是这里。
+    const result = await writeTx(
+      (tx) => scanItems(tx, { id, filter: filterFromRow(st) }, sns, new Date()),
+      TX_OPTIONS,
+    );
 
     // 盘点扫码以前是这个模块里唯一不写审计的写接口 ——
     // "谁在什么时候盘了哪几台"查不到，而盘点对账争议恰恰最需要这条。
@@ -283,7 +273,7 @@ export default async function stocktakeRoutes(app: FastifyInstance) {
       action: 'STOCKTAKE_SCAN',
       targetType: 'Stocktake',
       targetId: id,
-      detail: { code: st.code, submitted: sns.length, updated: result.updated, added: result.added },
+      detail: { code: st.code, submitted: sns.length, updated: result.updated, added: result.added, rejected: result.rejected.length },
     });
 
     return result;

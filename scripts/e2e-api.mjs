@@ -2551,6 +2551,25 @@ async function main() {
       `统计 ${t0.in}/${t0.out} → ${t1.in}/${t1.out} → ${t2.in}/${t2.out}`);
     check('大屏趋势与统计两个接口口径一致（同一天的入库台数相等）', s2.inQty === t2.in,
       `趋势 ${s2.inQty} vs 统计 ${t2.in}`);
+
+    // 同一件事在**「最近出入库」那张列表**上的形状（2026-12-21 他报的第二条同类问题）：
+    // 撤回一张入库单，列表里就多出一条「出库」，因为撤销写的反向腿带着 direction=OUT。
+    // 修法是 `?business=1`：① 排掉撤销腿与换绑那对账目腿，② 排掉作废单的原始腿。
+    const cxNo = mk.data?.orderNo ?? '';
+    const lgAll = await call(`/stock/ledger?bizNo=${encodeURIComponent(cxNo)}&pageSize=50`);
+    const lgBiz = await call(`/stock/ledger?bizNo=${encodeURIComponent(cxNo)}&pageSize=50&business=1`);
+    const legsOf = (d) => (d?.items ?? []).map((r) => `${r.bizType}:${r.direction}`);
+    check('流水页仍看得见撤销的反向腿（作废是冲销不是删行，底线 3）',
+      legsOf(lgAll.data).some((x) => x.startsWith('REVERSE_')), legsOf(lgAll).join(' / ') || '一条都没有');
+    check('business=1 把这张作废单的腿整条摘掉（反向腿与原始腿都不留）',
+      lgBiz.status === 200 && (lgBiz.data?.items ?? []).length === 0,
+      `还剩 ${JSON.stringify(legsOf(lgBiz.data))}`);
+    const lgTop = await call('/stock/ledger?pageSize=200&business=1');
+    const leaked = (lgTop.data?.items ?? []).filter((r) => ['REVERSE_IN', 'REVERSE_OUT', 'RESPEC_IN', 'RESPEC_OUT'].includes(r.bizType));
+    check('business=1 的返回里没有任何冲销/换绑腿', leaked.length === 0,
+      leaked.map((r) => `${r.bizType}:${r.direction}`).slice(0, 4).join(' / ') || '干净');
+    check('business=1 不影响分页字段（total 仍是这条查询条件下的流水条数）',
+      Number.isInteger(lgTop.data?.total) && lgTop.data.total >= 0, `total=${lgTop.data?.total}`);
   }
 
   // ---------------------------------------------------------------- 未归位入库：默认必须选库位
@@ -2589,6 +2608,57 @@ async function main() {
     for (const orderNo of [declared.data?.orderNo, batchOk.data?.orderNo].filter(Boolean)) {
       const o = (await call(`/inbound?q=${encodeURIComponent(orderNo)}`)).data?.items?.[0];
       if (o) await call(`/inbound/${o.id}/cancel`, 'POST');
+    }
+  }
+
+  // ---------------------------------------------------------------- 专项盘点（按配置筛一批出来盘）
+  {
+    const sp = (await call('/stock/serials?pageSize=50')).data?.items ?? [];
+    const inScope = sp.find((x) => x.product?.name && x.location);
+    const outScope = sp.find((x) => x.product?.name && inScope && x.product.name !== inScope.product.name);
+    if (!inScope || !outScope) {
+      check('演示库里有两种以上机型可用于专项盘点', false, `实际 ${sp.length} 行`);
+    } else {
+      const modelName = inScope.product.name;
+      const pv = await call(`/stocktakes/match-preview?warehouseId=${inScope.warehouseId ?? warehouseId}&model=${encodeURIComponent(modelName)}`);
+      check('专项预览返回命中台数与库位分布', pv.status === 200 && pv.data?.qty > 0 && Array.isArray(pv.data?.locations),
+        JSON.stringify(pv.data ?? pv.status).slice(0, 160));
+      const locSum = (pv.data?.locations ?? []).reduce((a, l) => a + l.qty, 0) + (pv.data?.unassigned ?? 0);
+      check('预览的库位台数加起来等于命中总数（否则分布表在骗人）', locSum === pv.data?.qty, `${locSum} vs ${pv.data?.qty}`);
+
+      const stc = await call('/stocktakes', 'POST', {
+        warehouseId: inScope.warehouseId ?? warehouseId,
+        filter: { model: modelName },
+      });
+      check('按机型建专项盘点单', stc.status === 200 && stc.data?.filter?.model === modelName,
+        JSON.stringify(stc.data?.filter ?? stc.data ?? stc.status).slice(0, 140));
+      const spId = stc.data?.id;
+      check('应盘台数与预览一致', stc.data?.expectedCount === pv.data?.qty, `${stc.data?.expectedCount} vs ${pv.data?.qty}`);
+      const allExpected = (await call(`/stocktakes/${spId}`)).data?.items ?? [];
+      check('应盘清单里每台都符合专项条件', allExpected.every((i) => i.productName === modelName),
+        allExpected.filter((i) => i.productName !== modelName).map((i) => i.productName).slice(0, 3).join('/'));
+
+      const scan = await call(`/stocktakes/${spId}/scan`, 'POST', { sns: [inScope.sn, outScope.sn] });
+      check('符合专项的那台登记上了', scan.status === 200 && scan.data?.updated === 1, JSON.stringify(scan.data ?? scan.status).slice(0, 140));
+      check('不符合的那台被拦下、不计入盘盈', (scan.data?.rejected ?? []).length === 1 && scan.data?.added === 0,
+        JSON.stringify({ r: scan.data?.rejected, a: scan.data?.added }).slice(0, 180));
+      check('拦下时说得出这台的实际配置', String(scan.data?.rejected?.[0]?.label ?? '').includes(outScope.product.name),
+        String(scan.data?.rejected?.[0]?.label ?? ''));
+
+      const det = await call(`/stocktakes/${spId}`);
+      const hints = det.data?.locationHints;
+      check('详情回吐专项条件', det.data?.filter?.model === modelName, JSON.stringify(det.data?.filter));
+      check('盘点中的库位导航给出每格剩几台',
+        !!hints && hints.locations.every((l) => typeof l.qty === 'number' && typeof l.scanned === 'number'),
+        JSON.stringify(hints?.locations ?? []).slice(0, 160));
+      const hintTotal = (hints?.locations ?? []).reduce((a, l) => a + l.qty, 0) + (hints?.unassigned ?? 0) + (hints?.unknown ?? 0);
+      check('库位导航的台数加起来等于应盘数（漏一格就会少算）', hintTotal === det.data?.stat?.expected,
+        `${hintTotal} vs ${det.data?.stat?.expected}`);
+      const scannedLoc = (hints?.locations ?? []).find((l) => l.scanned > 0);
+      check('已扫的那台让它所在库位的已盘数 +1', !!scannedLoc && scannedLoc.scanned === 1,
+        JSON.stringify(scannedLoc ?? hints?.locations ?? []).slice(0, 120));
+
+      await call(`/stocktakes/${spId}/cancel`, 'POST');
     }
   }
 

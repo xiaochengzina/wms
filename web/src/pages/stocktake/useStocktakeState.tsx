@@ -17,6 +17,7 @@ import { useAuth } from '../../auth';
 import { refreshStockViews } from '../../refresh';
 import { parseSnStrict } from '../../utils';
 import { useIsMobile } from '../../hooks/useIsMobile';
+import { cleanFilter, useMatchPreview } from './useMatchPreview';
 import { PAGINATION } from '@shared/constants';
 import { stockKey } from '../../queryKeys';
 import type { Options, Paged } from '../../types';
@@ -153,7 +154,10 @@ export function useStocktakeState() {
 
   const createMut = useMutation({
     mutationFn: (values: CreateValues) =>
-      api.post<{ id: string; code: string }>('/stocktakes', values),
+      api.post<{ id: string; code: string }>('/stocktakes', {
+        ...values,
+        filter: cleanFilter(values.filter),
+      }),
     onSuccess: (st) => {
       message.success(`盘点单 ${st.code} 已创建`);
       setCreateOpen(false);
@@ -168,6 +172,15 @@ export function useStocktakeState() {
     mutationFn: (sns: string[]) =>
       api.post<ScanResult>(`/stocktakes/${detailId}/scan`, { sns }),
     onSuccess: (res, sns) => {
+      // 专项盘点扫到不符合本次条件的机器：系统里有这台，但它不是这次要盘的东西。
+      // 不写这一句的话，界面只会安静地"没加上"，人会反复扫同一台。
+      if (res.rejected?.length) {
+        message.warning(
+          `${res.rejected.length} 台不在本次专项范围内，未计入：` +
+            res.rejected.slice(0, 3).map((r) => `${r.sn}（${r.label}）`).join('、') +
+            (res.rejected.length > 3 ? '…' : ''),
+        );
+      }
       if (res.added > 0) {
         message.warning(`扫到 ${sns.length} 个，其中 ${res.added} 个不在应盘清单里（已记为「多出来」）`);
       } else if (res.updated > 0) {
@@ -265,6 +278,8 @@ export function useStocktakeState() {
   /* ------------------------------------------------ 派生数据 */
 
   const pickedWarehouseId = Form.useWatch('warehouseId', createForm);
+  const pickedLocationId = Form.useWatch('locationId', createForm);
+  const match = useMatchPreview(createForm, pickedWarehouseId, pickedLocationId);
   const locationOptions = useMemo(() => {
     const wh = (optionsQuery.data?.warehouses ?? []).find((w) => w.id === pickedWarehouseId);
     return (wh?.locations ?? []).map((l) => ({ value: l.id, label: `${l.code} ${l.name}` }));
@@ -313,9 +328,15 @@ export function useStocktakeState() {
     openCreate: () => setCreateOpen(true),
     closeCreate: () => setCreateOpen(false),
     createForm,
+    matchPreview: match.preview,
+    matchPreviewLoading: match.loading,
+    matchPreviewError: match.error,
     createPending: createMut.isPending,
     submitCreate: (values: CreateValues) => createMut.mutate(values),
     okCreate: () => createForm.submit(),
+    specOptions: optionsQuery.data?.specs,
+    /** 预览数字对应的那份条件；标签必须按它算，不能按正在输入的 `watchedFilter` */
+    previewFilter: match.previewFilter,
     warehouseOptions: (optionsQuery.data?.warehouses ?? []).map((w) => ({ value: w.id, label: w.name })),
     pickedWarehouseId,
     locationOptions,

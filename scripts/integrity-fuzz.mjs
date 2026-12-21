@@ -91,6 +91,20 @@ try {
   const locs = (await api(`/api/warehouses/${whId}/locations`)).data;
   const locations = Array.isArray(locs) ? locs : locs.items;
 
+  // **格子要自己建。** 2026-12-21 起 `seed` 不再预置库位（正式安装一个都不建，只有 `--demo` 才建 12 个），
+  // 而这一支用的正是 `demo: false` —— 于是 `pick(locations)` 返回 undefined，
+  // 报出来是一句看不出根因的 `Cannot read properties of undefined (reading 'id')`。
+  // 依赖"系统帮我建好的格子"本来就是这脚本的隐藏前提，现在它自己造，前提变了也不会静默失效。
+  if (!Array.isArray(locations)) throw new Error(`/warehouses/:id/locations 返回的不是数组：${JSON.stringify(locs).slice(0, 80)}`);
+  if (locations.length === 0) {
+    for (const code of ['F-A1', 'F-A2', 'F-A3', 'F-B1', 'F-B2', 'F-B3']) {
+      const mk = await api(`/api/warehouses/${whId}/locations`, 'POST', { code, name: `模糊测试 ${code}` });
+      if (mk.status !== 200) throw new Error(`建库位 ${code} 失败：${JSON.stringify(mk.data).slice(0, 90)}`);
+      locations.push(mk.data);
+    }
+    console.log(`  自建 6 个库位（seed 不再预置，见上面那段注释）`);
+  }
+
   // 出库/借出/送修从 v0.1.2 起服务端强制挂客户。这里以前既没建客户也没传 partnerId，
   // 于是出库分支 100% 被拒（统计里那个"出库 0"就是这么来的），归还分支也就永远走不到 ——
   // 自检悄悄停止测试了半个系统，而"八条不变量全过"看起来依然是一片绿。

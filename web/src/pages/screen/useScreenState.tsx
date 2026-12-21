@@ -57,7 +57,8 @@ export function useScreenState() {
 
   const recent = useQuery({
     queryKey: stockKey('screen-recent'),
-    queryFn: () => api.get<{ items: LedgerRow[] }>('/stock/ledger', { pageSize: 8 }),
+    // business=1：撤销腿与换绑腿不算发生过业务，列在这里会被读成一次真出入库
+    queryFn: () => api.get<{ items: LedgerRow[] }>('/stock/ledger', { pageSize: 8, business: '1' }),
     refetchInterval: 30_000,
   });
 

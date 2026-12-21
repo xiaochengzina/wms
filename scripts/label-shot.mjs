@@ -23,9 +23,12 @@ fs.mkdirSync(OUT, { recursive: true });
 const inst = await checkTarget({ name: 'label-shot', web: true });
 const BASE = inst.base;
 
-const SN = `LS${Date.now().toString().slice(-4)}`; // 5 位：一维码画得出来
+// SN 6 位封顶：Code 93 那一格只放得下 6 个字符，超了标签会改印一行提示，「一维码画出来了」就必然红。
+// 值在下面的循环里现算（重试时换一个）
+let SN = '';
 const MODEL = 'HP EliteBook 840 G11 版式截图';
-const ROW = `2026-11-24\t${MODEL}\ti7-1365U\tRTX 4050\t16+512\t3800\t${SN}\t张三\t\t\t\t客户预留`;
+const rowOf = (sn) => `2026-11-24\t${MODEL}\ti7-1365U\tRTX 4050\t16+512\t3800\t${sn}\t张三\t\t\t\t客户预留`;
+let ROW; // 循环里现算
 
 const browser = await launchBrowser();
 const context = await browser.newContext({
@@ -50,36 +53,51 @@ for (const label of ['纸面印价格', '纸面印入库人', '纸面印备注']
 await page.locator('.ant-menu-item', { hasText: '收货入库' }).first().click();
 await page.getByText('粘贴 Excel 里的一整行').first().waitFor({ timeout: WAIT });
 
-await page.locator('textarea').first().fill(ROW);
-await page.waitForTimeout(700);
-await page.getByText('A-01-01', { exact: true }).first().click();
-await page.waitForTimeout(300);
-await page.getByRole('button', { name: '确认入库' }).click();
-await page.getByText(SN, { exact: false }).first().waitFor({ timeout: WAIT });
-await page.waitForTimeout(1000);
-
-const label = page.locator('.label-preview').first();
-await label.waitFor({ timeout: WAIT });
+// 结果卡 3 秒会自己收（2026-12-21 他要求的），标签预览就挂在那张卡上。
+// 所以**等到预览出现就立刻量**，不再固定等 1 秒；万一量晚了（整批自检时机器忙，
+// 卡片已经收掉），换个 SN 再走一遍 —— 这一步红在工装自己的节奏上最坑：
+// 它拍的图是交付物，红一次就得重跑一次。
+let label = null;
+let info = null;
+for (let attempt = 0; attempt < 2; attempt += 1) {
+  // 6 位封顶：Code 93 那一格只放得下 6 个字符，超了标签会改印一行提示，
+  // 这一步的"一维码画出来了"就必然红（`LS` + 3 位时间戳 + 1 位重试序号）
+  SN = `LS${Date.now().toString().slice(-3)}${attempt}`; // `LS` + 3 位时间戳 + 1 位重试序号 = 6 位
+  ROW = rowOf(SN);
+  await page.locator('textarea').first().fill(ROW);
+  await page.waitForTimeout(700);
+  await page.getByText('A-01-01', { exact: true }).first().click();
+  await page.waitForTimeout(300);
+  await page.getByRole('button', { name: '确认入库' }).click();
+  label = page.locator('.label-preview').first();
+  await label.waitFor({ timeout: 20_000 });
+  info = await readLabel();
+  if (info) break;
+  console.log('  第一次量晚了（卡片已收掉），换个 SN 重来一次');
+}
 
 // 量 .page 的布局尺寸（offsetWidth/Height）而不是 boundingRect：
 // 预览外面套的是 transform 缩放，rect 会连缩放比一起量进来
-const info = await page.evaluate(() => {
-  const pg = document.querySelector('.label-preview .page');
-  if (!pg) return null;
-  const mm = (v) => +((v / 96) * 25.4).toFixed(1);
-  const box = (el) => (el ? { w: mm(el.getBoundingClientRect().width), h: mm(el.getBoundingClientRect().height) } : null);
-  const bar = pg.querySelector('.syms > div svg');
-  const qr = pg.querySelector('.syms > svg');
-  return {
-    text: pg.innerText,
-    widthMm: mm(pg.offsetWidth),
-    heightMm: mm(pg.offsetHeight),
-    contentWmm: mm(pg.querySelector('.portrait').clientWidth),
-    barcode: box(bar),
-    qr: box(qr),
-  };
-});
+async function readLabel() {
+  return page.evaluate(() => {
+    const pg = document.querySelector('.label-preview .page');
+    if (!pg) return null;
+    const mm = (v) => +((v / 96) * 25.4).toFixed(1);
+    const box = (el) => (el ? { w: mm(el.getBoundingClientRect().width), h: mm(el.getBoundingClientRect().height) } : null);
+    const bar = pg.querySelector('.syms > div svg');
+    const qr = pg.querySelector('.syms > svg');
+    return {
+      text: pg.innerText,
+      widthMm: mm(pg.offsetWidth),
+      heightMm: mm(pg.offsetHeight),
+      contentWmm: mm(pg.querySelector('.portrait').clientWidth),
+      barcode: box(bar),
+      qr: box(qr),
+    };
+  });
+}
 
+if (!info) throw new Error('两次都没量到标签预览');
 const text = info.text.replace(/\s+/g, ' ');
 const expect = {
   型号: text.includes('HP EliteBook 840 G11'),

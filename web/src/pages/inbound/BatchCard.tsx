@@ -11,6 +11,7 @@ import { Alert, Button, Card, DatePicker, Flex, Table, Tag, Typography } from 'a
 import { LABEL } from '../../label';
 import { InboxOutlined, PrinterOutlined } from '@ant-design/icons';
 import { localPagination } from '../../ui/pagination';
+import AutoDismiss from '../../ui/AutoDismiss';
 import { printJobs } from '../../labelPrint';
 import { fmtDate } from '../../api';
 import type { BatchResult, BatchRowError, BatchState } from './useBatchInbound';
@@ -130,7 +131,17 @@ export function BatchSubmit({ batch }: { batch: BatchState }) {
   );
 }
 
-export function BatchSuccessCard({ result, onPrint, printing }: { result: BatchResult; onPrint: () => void; printing: boolean }) {
+export function BatchSuccessCard({
+  result,
+  onPrint,
+  printing,
+  onDismiss,
+}: {
+  result: BatchResult;
+  onPrint: () => void;
+  printing: boolean;
+  onDismiss: () => void;
+}) {
   return (
     // 底部间距与单机那张 SuccessCard 一致：结果卡挂在 Row 之上，页面没有别的机制给它撑开，
     // 少了这一行它就会和「① 粘贴」卡贴在一起
@@ -142,6 +153,10 @@ export function BatchSuccessCard({ result, onPrint, printing }: { result: BatchR
           </Typography.Text>
           <Tag color="green">{result.qty} 台</Tag>
           {result.createdProducts > 0 && <Tag>{result.createdProducts} 个新型号</Tag>}
+          {/* 环跟着标题那一行走（贴右），不浮在卡片右上角 */}
+          <span style={{ marginLeft: 'auto' }}>
+            <AutoDismiss onDismiss={onDismiss} />
+          </span>
         </Flex>
         <Typography.Text type="secondary">
           {result.qty} 台
@@ -157,7 +172,7 @@ export function BatchSuccessCard({ result, onPrint, printing }: { result: BatchR
         <Typography.Text type="secondary" style={{ fontSize: 12 }}>
           {printJobs(result.qty) > 1
             ? `一次打印作业最多 ${LABEL.printChunkMax} 张，多了会分作业 —— 每个作业弹一次确认框，不是一张贴一次`
-            : '一个打印作业出这一批，只弹一次确认框；要入库后自动出纸，去「系统设置 → 标签打印」打开那只开关'}
+            : '一个打印作业出这一批，只弹一次确认框'}
         </Typography.Text>
       </Flex>
     </Card>

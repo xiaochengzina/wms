@@ -11,7 +11,7 @@ import { specLine } from '@shared/spec';
 import { localPagination } from '../../ui/pagination';
 import { EmptyCell, SnText, StatCard } from '../../ui/Bits';
 import ScanRejectHint from '../../ui/ScanRejectHint';
-import { SCAN_LIMIT, takeStatusMeta, type ItemFilter, type StocktakeItem } from './types';
+import { SCAN_LIMIT, SPEC_LABELS, takeStatusMeta, type ItemFilter, type StocktakeItem } from './types';
 import type { StocktakeState } from './useStocktakeState';
 
 function resultTag(i: StocktakeItem) {
@@ -20,9 +20,14 @@ function resultTag(i: StocktakeItem) {
   return <Tag color="red">未盘到</Tag>;
 }
 
+/** 导航最多铺开几格：整仓盘点可能上百格，全画出来就没法看了（截掉的必然是还没轮到的） */
+const HINT_SHOW = 24;
+
 export default function StocktakeDrawer({ s }: { s: StocktakeState }) {
   const { token } = theme.useToken();
   const st = s.st;
+  const hints = st?.locationHints ?? null;
+  const leftLocations = (hints?.locations ?? []).filter((l) => l.qty - (l.scanned ?? 0) > 0).length;
   return (
     <Drawer
       title={
@@ -94,11 +99,88 @@ export default function StocktakeDrawer({ s }: { s: StocktakeState }) {
 
           <Typography.Text type="secondary" style={{ fontSize: 13 }}>
             范围：{st.warehouseName}
-            {st.locationCode ? ` / ${st.locationCode} ${st.locationName ?? ''}` : '（全仓）'} · 创建于{' '}
+            {st.locationCode ? ` / ${st.locationCode} ${st.locationName ?? ''}` : '（全仓）'}
+            {/* 专项条件必须写在单子上：过两周回看，一张 30 台的单和一张 300 台的单
+                在列表里长得一模一样，没人记得它当时筛的是什么 */}
+            {st.filter ? (
+              <>
+                {' · 专项：'}
+                {Object.entries(st.filter)
+                  .filter(([, v]) => String(v ?? '').trim())
+                  .map(([k, v]) => `${SPEC_LABELS[k] ?? k} ${v}`)
+                  .join(' · ')}
+              </>
+            ) : null}
+            {' · 创建于'}
             <span className="wms-num">{fmtDateTime(st.createdAt)}</span>
             {st.finishedAt ? <> · 结束于 <span className="wms-num">{fmtDateTime(st.finishedAt)}</span></> : null}
             {st.remark ? <> · 备注：{st.remark}</> : null}
           </Typography.Text>
+
+          {/* 库位导航：普通盘点和专项盘点**都要**——一次盘几十格时，没这个就只能自己回忆下一格去哪。
+              没盘完的排前面、盘完的标绿；数字是「剩 N / 应盘 M」。
+              出现条件不能只看 `locations.length`：一台都没归位时那个数组是空的，
+              而这恰恰是最需要提示的时候（原先这种单子整块不渲染，连「未归位 N 台」都看不见）。 */}
+          {st.status === 'DRAFT' && hints && (hints.locations.length > 0 || (hints.unassigned ?? 0) > 0 || (hints.unknown ?? 0) > 0) && (
+            <Card
+              size="small"
+              title={
+                <span>
+                  去这几个库位
+                  {leftLocations > 0 && (
+                    <Typography.Text type="secondary" style={{ fontSize: 12, marginLeft: 8, fontWeight: 400 }}>
+                      还有 <b className="wms-num">{leftLocations}</b> 格没盘完（共 <b className="wms-num">{hints.locations.length}</b> 格）
+                    </Typography.Text>
+                  )}
+                </span>
+              }
+              styles={{ body: { padding: 12 } }}
+            >
+              {hints.locations.length === 0 ? (
+                <Typography.Text>
+                  这批机器有 <b className="wms-num">{hints.unassigned ?? 0}</b> 台，
+                  <b>一台都没挂库位</b>，没有格子可去 ——
+                  先在「库位管理 → 按序列号移位」把它们摆上架再盘，否则这份清单只能对着机器发呆。
+                </Typography.Text>
+              ) : (
+                <div>
+                  {hints.locations.slice(0, HINT_SHOW).map((l) => {
+                    const left = l.qty - (l.scanned ?? 0);
+                    return (
+                      <Tag key={l.id} color={left > 0 ? 'processing' : 'success'} style={{ marginBottom: 6 }}>
+                        {l.code}{' '}
+                        <span className="wms-num">
+                          {left > 0 ? `剩 ${left}` : '已盘完'} / {l.qty}
+                        </span>
+                      </Tag>
+                    );
+                  })}
+                  {/* 整仓盘点可能上百格，全铺开就没法看了；排序已经保证没盘完的在前面，
+                      所以截掉的那一定都是"还没轮到"的，报个数量就够 */}
+                  {hints.locations.length > HINT_SHOW && (
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                      …另有 <b className="wms-num">{hints.locations.length - HINT_SHOW}</b> 格（按上面那个顺序往下走）
+                    </Typography.Text>
+                  )}
+                  {(hints.unassigned ?? 0) > 0 && (
+                    <Tag color="warning" style={{ marginBottom: 6 }}>
+                      未归位 <span className="wms-num">{hints.unassigned ?? 0}</span> 台
+                    </Tag>
+                  )}
+                  {(hints.unknown ?? 0) > 0 && (
+                    // 建单之后这台被撤销/删档了：它不在任何格子里，也不该被算进"还剩几台"，
+                    // 但必须说出来，否则人会把那几台当成"找不到的机器"去开盘亏单
+                    <Tag color="default" style={{ marginBottom: 6 }}>
+                      已查不到 <span className="wms-num">{hints.unknown ?? 0}</span> 台（建单之后被撤销或删档）
+                    </Tag>
+                  )}
+                </div>
+              )}
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                台数按机器「当前」所在库位算（盘点途中挪走会跟着变），不是建单时的快照
+              </Typography.Text>
+            </Card>
+          )}
 
           {st.status === 'DRAFT' && s.canAdjust && (
             <Card className="wms-card" styles={{ body: { padding: 16 } }}>

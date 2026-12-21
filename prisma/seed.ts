@@ -39,25 +39,36 @@ async function seedBase() {
     console.log(`  ✓ 默认仓库已存在：${warehouse.name}`);
   }
 
-  // 库位缺失时补齐（清空数据或误删后仍能正常使用）
-  const locCount = await prisma.location.count({ where: { warehouseId: warehouse.id } });
-  if (locCount === 0) {
-    const locations = [];
-    for (const zone of ['A', 'B']) {
-      for (let shelf = 1; shelf <= 2; shelf += 1) {
-        for (let layer = 1; layer <= 3; layer += 1) {
-          locations.push({
-            warehouseId: warehouse.id,
-            code: `${zone}-${String(shelf).padStart(2, '0')}-${String(layer).padStart(2, '0')}`,
-            name: `${zone}区 ${shelf}号架 ${layer}层`,
-          });
+  // ---------------------------------------------------------------- 库位
+  // 正式安装**不预置库位**（2026-12-21 定）：每个仓库的货架编号规则都不一样，
+  // 系统凭空造 12 个 A-01-01 之类的格子，装完第一件事反而变成"把没用的删掉"。
+  // 装好后由使用方在「库位管理」里按自己的货架建；在那之前入库可以打开
+  // 「允许不指定库位」先收货、之后再摆架（见 README 第 2 节）。
+  //
+  // 演示数据模式仍然要建：`make-demo-data` 与所有界面自检都按 A-01-01 这类格子点击，
+  // 没有库位它们全都跑不动（临时实例是自检的地基，这条不能省）。
+  if (withDemo) {
+    const locCount = await prisma.location.count({ where: { warehouseId: warehouse.id } });
+    if (locCount === 0) {
+      const locations = [];
+      for (const zone of ['A', 'B']) {
+        for (let shelf = 1; shelf <= 2; shelf += 1) {
+          for (let layer = 1; layer <= 3; layer += 1) {
+            locations.push({
+              warehouseId: warehouse.id,
+              code: `${zone}-${String(shelf).padStart(2, '0')}-${String(layer).padStart(2, '0')}`,
+              name: `${zone}区 ${shelf}号架 ${layer}层`,
+            });
+          }
         }
       }
+      await prisma.location.createMany({ data: locations });
+      console.log(`  ✓ 演示模式：已生成 ${locations.length} 个库位`);
+    } else {
+      console.log(`  ✓ 库位已存在：${locCount} 个`);
     }
-    await prisma.location.createMany({ data: locations });
-    console.log(`  ✓ 已生成 ${locations.length} 个库位`);
   } else {
-    console.log(`  ✓ 库位已存在：${locCount} 个`);
+    console.log('  · 未预置库位（正式安装按自己的货架在「库位管理」里建；演示数据才自动生成）');
   }
 
   // ---------------------------------------------------------------- 默认开启自动备份

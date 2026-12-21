@@ -25,6 +25,8 @@ export interface StocktakeRow {
   warehouseId?: string;
   locationCode: string | null;
   locationName: string | null;
+  /** 专项盘点条件；普通盘点为 null */
+  filter?: SpecFilter | null;
   remark?: string | null;
   createdAt: string;
   finishedAt?: string | null;
@@ -43,13 +45,56 @@ export interface StocktakeItem {
   scannedAt?: string | null;
 }
 
+/** 专项盘点的配置筛选（五项全空 = 普通盘点） */
+export interface SpecFilter {
+  model?: string | null;
+  cpu?: string | null;
+  gpu?: string | null;
+  ram?: string | null;
+  disk?: string | null;
+}
+
+/** 专项筛选五项的中文名：抽屉标题与列表标签共用这一份，别各写一遍 */
+export const SPEC_LABELS: Record<string, string> = {
+  model: '机型',
+  cpu: 'CPU',
+  gpu: '显卡',
+  ram: '内存',
+  disk: '硬盘',
+};
+
+/** 一个库位上这批机器的台数（建单前预览与盘点中导航共用） */
+export interface LocationHint {
+  id: string;
+  code: string;
+  name: string;
+  qty: number;
+  /** 仅盘点中的导航有：其中已扫了几台 */
+  scanned?: number;
+}
+
+/** `GET /stocktakes/match-preview` 的返回 */
+export interface MatchPreview {
+  qty: number;
+  locationCount: number;
+  locations: LocationHint[];
+  /** 符合专项条件但没挂库位的机器（未归位） */
+  unassigned: number;
+}
+
 export interface StocktakeDetail extends StocktakeRow {
   items: StocktakeItem[];
+  /** 建单时存的专项条件；普通盘点为 null */
+  filter?: SpecFilter | null;
+  /** 进行中才有：按库位分组的「应盘 / 已扫」，没盘完的排前面 */
+  locationHints?: { locations: LocationHint[]; unassigned: number; unknown?: number } | null;
 }
 
 export interface ScanResult {
   updated: number;
   added: number;
+  /** 专项盘点里被拦下的机器：系统有这台，但不符合本次条件，未计入 */
+  rejected?: { sn: string; label: string }[];
   stat: Stat;
 }
 
@@ -57,6 +102,8 @@ export interface CreateValues {
   warehouseId: string;
   locationId?: string | null;
   remark?: string;
+  /** 专项条件；全空就按普通盘点建单 */
+  filter?: SpecFilter;
 }
 
 export type ItemFilter = 'all' | 'missing' | 'extra' | 'scanned';
