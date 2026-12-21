@@ -33,14 +33,22 @@ export interface StocktakeRow {
   stat: Stat;
 }
 
+/** 明细行「配置」列要拼的那几项（与接口 select 的字段一一对应） */
+export interface SpecProduct {
+  id: string;
+  name?: string;
+  cpu?: string | null;
+  gpu?: string | null;
+  ram?: string | null;
+  disk?: string | null;
+}
+
 export interface StocktakeItem {
   id: string;
   sn: string;
   productName?: string | null;
-  /** 明细行快照的商品 id，「按盘亏开单」按它分组 */
+  /** 明细行快照的商品 id，「按盘亏开单」按它分组，「配置」列按它查 `products` */
   productId?: string | null;
-  /** 接口按 productId 现查挂上来的配置，盘点时用来确认"这台是不是那台" */
-  product?: { name?: string; cpu?: string | null; gpu?: string | null; ram?: string | null; disk?: string | null } | null;
   expected: boolean;
   scannedAt?: string | null;
 }
@@ -84,6 +92,11 @@ export interface MatchPreview {
 
 export interface StocktakeDetail extends StocktakeRow {
   items: StocktakeItem[];
+  /**
+   * 明细里出现过的商品的配置表（**去重一份**，接口不再逐行挂 `product`）。
+   * 明细行按 `productId` 查这张表 —— 整仓 6000 台时这决定详情响应是 0.9MB 还是 1.9MB（审查 P2-20）。
+   */
+  products?: SpecProduct[];
   /** 建单时存的专项条件；普通盘点为 null */
   filter?: SpecFilter | null;
   /** 进行中才有：按库位分组的「应盘 / 已扫」，没盘完的排前面 */

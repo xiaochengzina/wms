@@ -1052,6 +1052,23 @@ async function main() {
   check('盘点单按库位快照了应盘数', stStat?.expected > 0, String(stStat?.expected));
   check('新建时未盘到 = 应盘', stStat?.missing === stStat?.expected, JSON.stringify(stStat));
 
+  // 详情响应的形状（审查 P2-20）：整仓 6000 台时逐行挂商品配置会把响应顶到 1.9MB，
+  // 手机上点开抽屉就是"转好几秒"。配置改成去重的一份 `products`，行内只留 productId。
+  // 这条断言钉的是"别再退回逐行挂"——它不会报错，只会让响应悄悄变大。
+  {
+    const its = stDetail.data?.items ?? [];
+    const withProduct = its.filter((i) => 'product' in i).length;
+    const withStocktakeId = its.filter((i) => 'stocktakeId' in i).length;
+    check('明细行不再逐行重复商品对象', withProduct === 0 && withStocktakeId === 0,
+      `product ${withProduct} 行 / stocktakeId ${withStocktakeId} 行`);
+    const pidSet = new Set(its.map((i) => i.productId).filter(Boolean));
+    const prodIds = new Set((stDetail.data?.products ?? []).map((p) => p.id));
+    check('去重的配置表覆盖所有明细行的商品', [...pidSet].every((id) => prodIds.has(id)),
+      `${pidSet.size} 个商品 / 表里 ${prodIds.size} 个`);
+    check('配置表带得出「配置」列要拼的四项',
+      (stDetail.data?.products ?? []).every((p) => 'cpu' in p && 'gpu' in p && 'ram' in p && 'disk' in p));
+  }
+
   const snapSns = (stDetail.data?.items ?? []).filter((i) => i.expected).map((i) => i.sn);
   const scanSome = await call(`/stocktakes/${stId}/scan`, 'POST', { sns: snapSns.slice(0, snapSns.length - 1) });
   check(

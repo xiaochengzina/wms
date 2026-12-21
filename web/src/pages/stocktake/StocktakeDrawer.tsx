@@ -32,6 +32,8 @@ const HINT_GAP = 10;
 export default function StocktakeDrawer({ s }: { s: StocktakeState }) {
   const { token } = theme.useToken();
   const st = s.st;
+  // 明细行只带 productId，配置查这张去重表（接口原先逐行挂 product，整仓盘点要让响应翻一倍）
+  const specById = new Map((st?.products ?? []).map((p) => [p.id, p]));
   const hints = st?.locationHints ?? null;
   const hintLocs = hints?.locations ?? [];
   const pendingLocs = hintLocs.filter((l) => l.qty - (l.scanned ?? 0) > 0);
@@ -298,7 +300,12 @@ export default function StocktakeDrawer({ s }: { s: StocktakeState }) {
                 render: (v?: string | null) =>
                   v ?? <Typography.Text type="secondary">系统中无此机器</Typography.Text>,
               },
-              { title: '配置', width: 220, ellipsis: true, render: (_, i) => specLine(i.product) || <EmptyCell /> },
+              {
+                title: '配置',
+                width: 220,
+                ellipsis: true,
+                render: (_, i) => specLine(i.productId ? specById.get(i.productId) : undefined) || <EmptyCell />,
+              },
               { title: '结果', width: 100, render: (_, i) => resultTag(i) },
               {
                 title: '扫码时间',

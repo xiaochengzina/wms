@@ -202,9 +202,10 @@ test('expectedArtifacts：改名之后再加的列，要挂在最终表名上', 
   assert.equal(a.columns.filter((c) => c.table === 'new_Order').length, 0);
 });
 
-test('expectedArtifacts：本仓库真实的 9 条迁移里，一个中间表名都不该出现', () => {
+test('expectedArtifacts：本仓库每一条迁移里，一个中间表名都不该出现', () => {
   // 这条就是今天发现的 bug 的回归网：`db:baseline` 在本机正式库上把 4 张 RedefineTables
   // 的中间表当成"应该存在的表"，于是判"不是干净前缀"而拒绝 —— 预检给的那句补救是跑不通的。
+  // 标题与下面都不写"几条"：迁移只增不减，写死的数字每次发版都会漂成假话（审查 P2-34 同一类）。
   const dir = path.join(process.cwd(), 'prisma', 'migrations');
   const names = fs.readdirSync(dir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort();
   assert.ok(names.length >= 9, `迁移目录只有 ${names.length} 个，环境不对`);

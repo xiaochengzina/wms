@@ -216,20 +216,26 @@ export default async function stocktakeRoutes(app: FastifyInstance) {
       ? await prisma.location.findUnique({ where: { id: st.locationId }, select: { code: true, name: true } })
       : null;
 
-    // 明细行只快照了型号名。配置按 productId 现查现挂：盘点时要靠 CPU/显卡/内存硬盘
-    // 确认"这台是不是那台"——同型号不同配置的情况太常见了。
+    // 明细行只快照了型号名。配置要现查——盘点时靠 CPU/显卡/内存硬盘确认"这台是不是那台"，
+    // 同型号不同配置的情况太常见了。
+    //
+    // **配置去重后单独给一份 `products`，不再逐行挂 `product` 对象**（审查 P2-20）：
+    // 万台库里那张 6,030 行的整仓盘点单涉及 207 个不同商品，逐行挂等于把同一份配置复制 6030 遍，
+    // 详情响应实测 1,871,369 字节 → 去重后 930,010 字节（每台 310 → 154 字节）。
+    // 手机上这就是"点开抽屉转好几秒"的直接原因。行内只留 `productId`，前端拿这张表按 id 查。
     const pids = [...new Set(st.items.map((i) => i.productId).filter(Boolean))] as string[];
-    const prods = pids.length
+    const products = pids.length
       ? await prisma.product.findMany({
           where: { id: { in: pids } },
           select: { id: true, name: true, cpu: true, gpu: true, ram: true, disk: true },
         })
       : [];
-    const prodById = new Map(prods.map((p) => [p.id, p]));
 
     return {
       ...st,
-      items: st.items.map((i) => ({ ...i, product: i.productId ? (prodById.get(i.productId) ?? null) : null })),
+      // `stocktakeId` 每行都重复一遍（它就是 URL 里那个 id），一起去掉
+      items: st.items.map(({ stocktakeId: _stocktakeId, ...i }) => i),
+      products,
       warehouseName: wh?.name ?? '',
       locationCode: loc?.code ?? null,
       locationName: loc?.name ?? null,

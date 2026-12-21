@@ -12,6 +12,7 @@
 import fs from 'node:fs';
 import { readNav } from './lib/nav.mjs';
 import { RESPEC_LEG_BIZ_TYPES, SERIAL_EDIT_LABELS } from '../src/shared/serial-edit.ts';
+import { specLine } from '../src/shared/spec.ts';
 import { pagesForRole } from './lib/walk.mjs';
 
 /**
@@ -685,6 +686,32 @@ export const FLOWS = [
       }
       if (!dText.includes('去这几个库位')) {
         throw new Error(`专项单抽屉里没有「去这几个库位」导航（散在多个架子的专项单最需要它）｜${dText.slice(0, 120)}`);
+      }
+      // 「配置」列的取值来源是"详情里那份去重的 products + 行内 productId"（审查 P2-20，
+      // 以前是接口逐行挂的 product 对象）。映射接错不会报错，只会画一整列「—」，
+      // 而这一列正是仓管确认"手上这台是不是那台"的依据。
+      //
+      // **别按 `nth(k)` 数格子**：抽屉里那张表在 `scroll.x` 下会多出一份隐藏的表头行，
+      // 数下标会读到表头自己 —— 第一版（`td.nth(2)` 非空即通过）就是这么假绿的，
+      // 第二版（按表头算下标）红是红了，报的却是"画的是「配置」"。
+      // 改成整行文本对接口真值：那一行里除了「配置」列没有别处会出现这串（型号列只写名字）。
+      // 真值从接口的 `products` 算，不从界面拿（本文件的规矩）。
+      if (!(await drawer.locator('.ant-table-thead th', { hasText: '配置' }).count())) {
+        throw new Error('抽屉明细的表头里没有「配置」这一列（盘点时靠它确认"手上这台是不是那台"）');
+      }
+      const firstItem = (detail?.items ?? [])[0] ?? {};
+      const wantSpec = specLine((detail?.products ?? []).find((p) => p.id === firstItem.productId));
+      if (!wantSpec) {
+        throw new Error(`接口的 products 里拼不出 ${firstItem.sn ?? '?'} 的配置（去重表没覆盖这一行？）`);
+      }
+      const rowText = ((await drawer
+        .locator('.ant-table-tbody tr.ant-table-row')
+        .first()
+        .innerText()
+        .catch(() => '')).replace(/\s+/g, ' ')).trim();
+      if (!rowText.includes(wantSpec)) {
+        throw new Error(`抽屉明细第一行（${firstItem.sn}）没画出配置「${wantSpec}」，界面上是「${rowText.slice(0, 120)}」`
+          + '（行内 productId 没接上去重的 products 表？）');
       }
       const hints = detail?.locationHints?.locations ?? [];
       const hintQty = hints.reduce((a, l) => a + l.qty, 0) + (detail?.locationHints?.unassigned ?? 0);
