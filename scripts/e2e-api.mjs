@@ -3333,6 +3333,15 @@ async function main() {
     };
     const vueEdit = await asVue(`/stock/serial/${sn1}/edit`, 'POST', { ram: '8G', reason: '回归：只读用户' });
     check('只读用户改档案被拒 403 且说得出要 stock:adjust', vueEdit.status === 403 && String(vueEdit.data?.message ?? '').includes('stock:adjust'), JSON.stringify(vueEdit.data?.message ?? vueEdit.status));
+    // P2-17：只读角色能看业务数据，但不该拿到"关于使用者本身"的数据
+    const vueUsers = await asVue('/users');
+    const vueAudit = await asVue('/audit?pageSize=1');
+    check('只读用户读不到账号表（谁能登录、上次何时登录不是业务数据）',
+      vueUsers.status === 403, String(vueUsers.status));
+    check('只读用户读不到审计日志（含 IP 与登录失败记录）', vueAudit.status === 403, String(vueAudit.status));
+    const vueStock = await asVue('/stock/serials?pageSize=1');
+    check('只读用户照常能看库存（收窄没有误伤业务读）', vueStock.status === 200, String(vueStock.status));
+
     const vueUndo = await asVue(`/stock/serial/${sn1}/edit/${b1}/undo`, 'POST');
     check('只读用户连"退回"也做不了（同一个权限档）', vueUndo.status === 403, JSON.stringify(vueUndo.data?.message ?? vueUndo.status));
 

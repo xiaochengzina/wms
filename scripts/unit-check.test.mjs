@@ -750,3 +750,22 @@ test('出库权限门槛：界面与服务端读同一份 minPermission', () => 
   assert.equal(hasPermission('SALES', 'stock:adjust'), false);
   assert.equal(hasPermission('WAREHOUSE', 'stock:adjust'), true);
 });
+
+test('只读角色的边界：能看业务数据，看不到账号表与审计日志', () => {
+  // 审查 P2-17。`READ_ONLY` 以前是"所有 :read"，于是 `user:read` / `audit:read`
+  // 一起漏给只读账号 —— 那两份是"关于使用者本身"的数据（谁能登录、谁在何时从哪个 IP
+  // 做过什么、谁登录失败过），不是库存和单据。
+  assert.equal(hasPermission('VIEWER', 'stock:read'), true, '库存必须还能看');
+  assert.equal(hasPermission('VIEWER', 'inbound:read'), true);
+  assert.equal(hasPermission('VIEWER', 'outbound:read'), true);
+  assert.equal(hasPermission('VIEWER', 'warehouse:read'), true);
+  assert.equal(hasPermission('VIEWER', 'user:read'), false);
+  assert.equal(hasPermission('VIEWER', 'audit:read'), false);
+  // 只读角色仍然没有任何写权限
+  for (const p of ['user:write', 'inbound:write', 'outbound:write', 'stock:adjust', 'setting:write', 'order:cancel']) {
+    assert.equal(hasPermission('VIEWER', p), false, `只读角色不该有 ${p}`);
+  }
+  // 管理员仍然两样都能看（收窄没有波及 ADMIN）
+  assert.equal(hasPermission('ADMIN', 'user:read'), true);
+  assert.equal(hasPermission('ADMIN', 'audit:read'), true);
+});

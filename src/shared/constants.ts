@@ -47,7 +47,16 @@ export const PERMISSIONS = [
 export type Permission = (typeof PERMISSIONS)[number];
 
 const ALL: Permission[] = [...PERMISSIONS];
-const READ_ONLY: Permission[] = PERMISSIONS.filter((p) => p.endsWith(':read'));
+/**
+ * 只读角色能做什么 = 所有 `:read`，**但账号表与审计日志除外**。
+ *
+ * 为什么这两条要摘掉（审查 P2-17）：`user:read` 给出去的是"谁能登录、上次什么时候登录"，
+ * `audit:read` 给出去的是"谁在什么时候从哪个 IP 做了什么、以及登录失败的记录"。
+ * 两者都不是业务数据，而是**关于使用者本身**的数据；"只读"的本意是
+ * 能看库存和单据，不是能看同事的账号与行为轨迹。
+ * 界面本来就没给只读角色这两个入口（菜单按权限过滤），漏的是接口那一层。
+ */
+const READ_ONLY: Permission[] = PERMISSIONS.filter((p) => p.endsWith(':read') && p !== 'user:read' && p !== 'audit:read');
 
 export const ROLE_PERMISSIONS: Record<Role, Permission[]> = {
   ADMIN: ALL,
