@@ -430,8 +430,12 @@ function copyNodeModules(dest, linux) {
   for (const entry of fs.readdirSync(dest)) {
     if (entry.startsWith('.')) continue;
     if (entry.startsWith('@')) {
-      // scope 目录：整组都不在生产树里就直接删；在就逐个子包判
-      if (!keep.has(entry)) {
+      // scope 目录：整组都不在生产树里就直接删；在就逐个子包判。
+      // **保留集里存的是 `@fastify/cookie` 这种全名**，裸 scope 名永远不在里面 ——
+      // 拿 `keep.has(entry)` 判会把 `@fastify`、`@prisma` 整个目录删光（2026-12-22 就这么打出过
+      // 一份"打包成功、装到现场第一次 import 才崩"的包）。判的是"有没有任何一个子包要留"。
+      const anyKept = [...keep].some((n) => n.startsWith(`${entry}/`));
+      if (!anyKept) {
         fs.rmSync(path.join(dest, entry), { recursive: true, force: true });
         prunedByTree += 1;
         continue;

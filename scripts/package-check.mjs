@@ -18,7 +18,6 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { createRequire } from 'node:module';
 import ts from 'typescript';
 import { listFiles, stripJsComments, scriptRefs, npmRunRefs } from './lib/package-refs.mjs';
 const PKG = path.resolve(process.argv[2] ?? '');
@@ -264,13 +263,22 @@ for (const f of tsFiles) {
     if (!m[1].startsWith('.') && !m[1].startsWith('node:')) specs.add(m[1]);
   }
 }
-const req = createRequire(path.join(PKG, 'src', 'server', 'index.ts'));
+// **不能用 `createRequire(PKG/src/...)` 的 resolve**：`release/` 就在仓库里面，
+// Node 沿着目录往上爬会爬到 `D:\Dev\wms\node_modules`，于是"包里被裁掉的包"照样解析成功 ——
+// 这条门禁上线以来对 2026-12-22 那次"整个 scope 被删光"（`@fastify` / `@prisma` 全没了）
+// 报的是 ✓。判据必须限定在包内，所以直接看 `<包>/node_modules/<包名>/package.json` 在不在。
+const nmRoot = path.join(PKG, 'node_modules');
+let unresolved = 0;
 for (const s of [...specs].sort()) {
-  try {
-    req.resolve(s);
-  } catch {
-    ok(false, `包里的 node_modules 解析不到 '${s}'（裁剪清单删多了？）`);
+  const parts = s.split('/');
+  const name = s.startsWith('@') ? parts.slice(0, 2).join('/') : parts[0];
+  if (!has('node_modules', ...name.split('/'), 'package.json')) {
+    unresolved += 1;
+    ok(false, `包里的 node_modules 解析不到 '${s}'（裁剪清单删多了？装到现场是第一次 import 才崩）`);
   }
+}
+if (unresolved === 0 && fs.existsSync(nmRoot)) {
+  console.log(`  裸 import 全部在包内解析（${specs.size} 个说明符，只看包内 node_modules/，不爬父目录）`);
 }
 
 // 托盘二进制是否落后于它的源码。
