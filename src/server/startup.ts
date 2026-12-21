@@ -17,6 +17,7 @@ import { snapshotIfVersionChanged } from './services/backup.ts';
 import { APP_VERSION } from './version.ts';
 import { lanAddresses } from './lan-url.ts';
 import { errMessage } from './lib/http.ts';
+import { verifyPassword } from './lib/auth.ts';
 import { describeFreshness, webFreshness } from './lib/web-fresh.ts';
 import { clientSchemaFreshness, describeClientFreshness } from './lib/client-fresh.ts';
 
@@ -118,6 +119,20 @@ export async function selfCheck(): Promise<string[]> {
     warnings.push(`版本变化的备份检查没跑成（${errMessage(err)}）—— 不影响启动，但请手工点一次「立即备份」`);
   }
 
+  // 管理员是否还在用出厂默认口令（审查 P2-15）。
+  // 以前这一句是无条件打印 `admin / 123456`，而 `launch-hidden` 把 stdout 重定向进
+  // `logs/server.log` 常驻磁盘 —— 每次启动都把凭据写一份到日志里，
+  // 且改了口令之后那行还在骗人（"初始账号 admin/123456"）。
+  // 现在：日志里**从不出现口令本身**，只在仍是默认值时报一句要改。
+  try {
+    const admin = await prisma.user.findFirst({ where: { username: 'admin' }, select: { passwordHash: true } });
+    if (admin && verifyPassword('123456', admin.passwordHash)) {
+      warnings.push('管理员仍在用出厂默认口令，请尽快在「账号管理」里修改（出厂值见 README 与安装说明，日志里不印口令）');
+    }
+  } catch {
+    // 查不到就不提醒，绝不因为这一步让服务起不来
+  }
+
   return warnings;
 }
 
@@ -150,7 +165,7 @@ export function startupBanner(opts: { warnings: string[]; httpsPort: number | nu
     `  数据库     ${config.dbFile}`,
     `  前端资源   ${hasWeb ? config.webDist : '未构建（开发模式请访问 http://localhost:5173）'}`,
     '',
-    '  初始账号   admin / 123456（登录后请立即修改密码）',
+    '  登录账号   管理员账号见安装说明；首次登录后请立即修改默认口令',
     // 怎么关服务，得按这台机器实际用什么常驻来说 —— Linux 上没有托盘，
     // 这句写成"托盘右键"会让人在任务栏里找半天
     `  关闭服务   ${process.platform === 'win32' ? '托盘右键「停止服务」（会优雅停止，数据落盘）' : 'sudo systemctl stop wms（或 Ctrl+C；会优雅停止，数据落盘）'}`,
