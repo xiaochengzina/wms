@@ -23,6 +23,33 @@ type VerifyIssue = {
   detail?: string;
 };
 
+/**
+ * 按同一对键**串行重读**一次余额与流水合计。
+ *
+ * 为什么需要它（审查 P2-31）：A 条的两条聚合是 `Promise.all` 并发跑的，不在同一个快照里 ——
+ * 中间只要落一笔写（别人正在入库），两边读到的就不是同一时刻，于是一次**假 MISMATCH**。
+ * 对账是"报出问题给人看"的，假阳性比漏报更伤信任：它会让人去查一个不存在的问题，
+ * 并开始怀疑真问题。
+ * 复核只读一行余额 + 一条带索引的聚合，成本可以忽略；仍然对不上才算真差异。
+ */
+async function recheckPair(productId: string, warehouseId: string | null | undefined) {
+  const wh = warehouseId ?? null;
+  // StockBalance.warehouseId 是 NOT NULL —— 键里是 null 时**不可能有余额行**，
+  // 不能把 `undefined` 传进 where（那等于不限制仓库，会把别的仓库的余额算进来）
+  const bal = wh === null ? null : await prisma.stockBalance.findFirst({
+    where: { productId, warehouseId: wh },
+    select: { qty: true },
+  });
+  const led = await prisma.stockLedger.aggregate({
+    where: { productId, warehouseId: wh },
+    _sum: { qty: true },
+  });
+  const serial = wh === null ? 0 : await prisma.serialItem.count({
+    where: { productId, warehouseId: wh, status: 'IN_STOCK' },
+  });
+  return { balanceQty: bal?.qty ?? 0, ledgerQty: led._sum.qty ?? 0, serialQty: serial };
+}
+
 export async function verifyBalances() {
   const [balances, grouped] = await Promise.all([
     prisma.stockBalance.findMany({
@@ -43,32 +70,41 @@ export async function verifyBalances() {
   for (const b of balances) {
     const expected = map.get(`${b.productId}::${b.warehouseId}`) ?? 0;
     if (expected !== b.qty) {
-      issues.push({
-        type: 'MISMATCH',
-        sku: b.product.sku,
-        productName: b.product.name,
-        warehouse: b.warehouse.name,
-        balanceQty: b.qty,
-        ledgerQty: expected,
-        diff: b.qty - expected,
-      });
+      // 先复核再报（P2-31）：两条聚合是并发读的，不在同一快照，
+      // 中间落一笔写就会造出一个**假 MISMATCH**。对账报假警比漏报更伤信任。
+      const again = await recheckPair(b.productId, b.warehouseId ?? null);
+      if (again.balanceQty !== again.ledgerQty) {
+        issues.push({
+          type: 'MISMATCH',
+          sku: b.product.sku,
+          productName: b.product.name,
+          warehouse: b.warehouse.name,
+          balanceQty: again.balanceQty,
+          ledgerQty: again.ledgerQty,
+          diff: again.balanceQty - again.ledgerQty,
+        });
+      }
     }
     map.delete(`${b.productId}::${b.warehouseId}`);
   }
   for (const [key, qty] of map) {
     if (qty === 0) continue;
-    const [productId, warehouseId] = key.split('::');
-    const product = await prisma.product.findUnique({ where: { id: productId }, select: { sku: true, name: true } });
-    const warehouse = await prisma.warehouse.findUnique({ where: { id: warehouseId }, select: { name: true } });
-    issues.push({
-      type: 'MISSING_BALANCE',
-      sku: product?.sku ?? productId,
-      productName: product?.name ?? '',
-      warehouse: warehouse?.name ?? warehouseId,
-      balanceQty: 0,
-      ledgerQty: qty,
-      diff: -qty,
-    });
+    const productId = key.split('::')[0] ?? '';
+    const warehouseId = key.split('::')[1] ?? '';
+    const again = await recheckPair(productId, warehouseId || null);
+    if (again.balanceQty !== again.ledgerQty) {
+      const product = await prisma.product.findUnique({ where: { id: productId }, select: { sku: true, name: true } });
+      const warehouse = await prisma.warehouse.findUnique({ where: { id: warehouseId }, select: { name: true } });
+      issues.push({
+        type: 'MISSING_BALANCE',
+        sku: product?.sku ?? productId,
+        productName: product?.name ?? '',
+        warehouse: warehouse?.name ?? warehouseId,
+        balanceQty: again.balanceQty,
+        ledgerQty: again.ledgerQty,
+        diff: again.balanceQty - again.ledgerQty,
+      });
+    }
   }
 
   // ---------- G. 余额表 vs 在库序列号计数（账实相符） ----------
@@ -90,7 +126,11 @@ export async function verifyBalances() {
   for (const [key, serialCnt] of serialMap) {
     const balQty = balMap.get(key) ?? 0;
     if (balQty !== serialCnt) {
-      const [productId, warehouseId] = key.split('::');
+      const productId = key.split('::')[0] ?? '';
+      const warehouseId = key.split('::')[1] ?? '';
+      // 同样先复核：两条原生 SQL 也是分别执行的（P2-31）
+      const again = await recheckPair(productId, warehouseId || null);
+      if (again.balanceQty === again.serialQty) continue;
       const product = await prisma.product.findUnique({ where: { id: productId }, select: { sku: true, name: true } });
       const warehouse = await prisma.warehouse.findUnique({ where: { id: warehouseId }, select: { name: true } });
       issues.push({
@@ -98,15 +138,18 @@ export async function verifyBalances() {
         sku: product?.sku ?? productId,
         productName: product?.name ?? '',
         warehouse: warehouse?.name ?? warehouseId,
-        balanceQty: balQty,
-        serialQty: serialCnt,
-        diff: balQty - serialCnt,
+        balanceQty: again.balanceQty,
+        serialQty: again.serialQty,
+        diff: again.balanceQty - again.serialQty,
       });
     }
   }
-  for (const [key, balQty] of balMap) {
+  for (const key of balMap.keys()) {
     if (!serialMap.has(key)) {
-      const [productId, warehouseId] = key.split('::');
+      const productId = key.split('::')[0] ?? '';
+      const warehouseId = key.split('::')[1] ?? '';
+      const again = await recheckPair(productId, warehouseId || null);
+      if (again.balanceQty === again.serialQty) continue;
       const product = await prisma.product.findUnique({ where: { id: productId }, select: { sku: true, name: true } });
       const warehouse = await prisma.warehouse.findUnique({ where: { id: warehouseId }, select: { name: true } });
       issues.push({
@@ -114,9 +157,9 @@ export async function verifyBalances() {
         sku: product?.sku ?? productId,
         productName: product?.name ?? '',
         warehouse: warehouse?.name ?? warehouseId,
-        balanceQty: balQty,
-        serialQty: 0,
-        diff: balQty,
+        balanceQty: again.balanceQty,
+        serialQty: again.serialQty,
+        diff: again.balanceQty - again.serialQty,
       });
     }
   }
