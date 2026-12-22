@@ -406,7 +406,44 @@ export const FLOWS = [
         }
       }
       // 0.2.1 起这里**没有**「标签版式」可选：旧版（横放）档已删除，只留一档。
-      return '四只开关各自相对初值翻转再翻回（含从入库页搬过来的「允许不指定库位」）';
+      //
+      // 纸的尺寸（0.2.2 起可以在这里改）：填一个新值 → 点「应用」→ 读接口确认写进去了 →
+      // 再点「恢复 100×30」回到出厂值。这四格（两个输入框 + 应用 + 恢复）都是这一轮新增的，
+      // 不点就会变成"界面看得见却没人操作过"的欠账，而它们恰恰是换纸这件事的唯一入口。
+      const widthBox = t.page.getByRole('spinbutton', { name: '标签纸长边（毫米）' });
+      const heightBox = t.page.getByRole('spinbutton', { name: '标签纸短边（毫米）' });
+      const readSize = async () => {
+        const s = await t.api('/system/ui-settings');
+        return [s?.labelWidthMm, s?.labelHeightMm];
+      };
+      const [w0, h0] = await readSize();
+      // 顺序有讲究：`fill` 会让上一个输入框失焦，而失焦本身就触发保存。
+      // 先填两个再点「应用」的话，点的时候它已经因为"与服务器一致"变成禁用态 → 点击超时
+      // （第一版就是这么红的）。所以这里**填一个就点一次**，两颗按钮各点一次。
+      await widthBox.fill('80');
+      await t.tap('/settings', '应用');
+      const appliedW = await until(async () => {
+        const [w] = await readSize();
+        return w === 80;
+      });
+      if (!appliedW) t.fail(`填了长边 80 点应用，接口里还是 ${(await readSize()).join('×')}`);
+      await heightBox.fill('40');
+      // 回车提交（`onPressEnter` 就是为这个数字框准备的）。
+      // 只 fill 不提交是不行的：`fill()` 不会让输入框失焦，"失焦才保存"那条路走不到
+      await heightBox.press('Enter');
+      const appliedH = await until(async () => {
+        const [, h] = await readSize();
+        return h === 40;
+      });
+      if (!appliedH) t.fail(`填了短边 40（失焦自动保存）之后接口里还是 ${(await readSize()).join('×')}`);
+      await t.tap('/settings', '恢复 100×30');
+      const restored = await until(async () => {
+        const [w, h] = await readSize();
+        return w === w0 && h === h0;
+      });
+      if (!restored) t.fail(`点「恢复」之后没回到出厂尺寸（现在 ${(await readSize()).join('×')}，应为 ${w0}×${h0}）`);
+      return `四只开关各自相对初值翻转再翻回（含从入库页搬过来的「允许不指定库位」）；`
+        + `纸尺寸改成 80×40 生效、点「恢复」回到 ${w0}×${h0}`;
     },
   },
   {
