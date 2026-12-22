@@ -149,33 +149,32 @@
 
 | 文件 | 大小 | sha256 |
 |---|---|---|
-| `release/wms-0.2.1-linux.tar.gz` | 49,258,119 字节（47.0MB，解压后 154.2MB / 6,835 个文件） | `2c15727dbb8139d9c98adde8ff2c23274571d9b02ddcfd334b685be8bd31e3ea` |
-| `release/wms-0.2.1-setup.exe` | 76,616,310 字节（73.1MB） | `1c8de73f0a94d8702a33fd8d14edf25da5a84139f9c4e05403afb310ce396652` |
+| `release/wms-0.2.1-linux.tar.gz` | 49,260,474 字节（47.0MB，解压后 154.2MB / 6,835 个文件） | `c9ed4ece3643201769e694d026fea245dcb287f5a1142da9c1ebbc93affe7991` |
+| `release/wms-0.2.1-setup.exe` | 76,618,478 字节（73.1MB） | `ac9ad89ebcc56d1f44a899883bfab6323a9a288cca02fc63c3ef02aef494bc5d` |
 
-> 这一对是**含界面偏好上服务器 + 相机只留自动 + 旧档删除**之后的最终产物。
-> 同一天早先打的 `ad23b3a8…` / `5fb4d3ee…` 与 `6fdc7428…` / `a3331d84…` 都不含这些改动，别拿那些上线。
-
-自证（都真跑过，不是脚本报绿）：
-
-- **真跑这份 Windows 包验新端点**：`GET /system/ui-settings` 返回默认四项（`labelRemark:true`）→
-  `POST {labelPrice:true}` 只改这一项 → 再读确认其余三项未被动（局部更新成立）→
-  导出 xlsx 200 / 3,380 字节 → 优雅停止、退出码 0。
-- **bundle 里确认删干净**：搜不到「只扫二维码」这三档、也搜不到「旧版（横放）」这个档名。
+> 这一对是**含批量序列号查找 + 出库直接写客户名**之后的最终产物（14:21 出）。
+> 同一天早先的 `2c15727d…` / `1c8de73f…` 不含这两项，`ad23b3a8…` / `5fb4d3ee…`、
+> `6fdc7428…` / `a3331d84…` 更早，都别拿那些上线。
 
 自证（都真跑过，不是脚本报绿）：
 
-- **GNU tar 解压回逐文件比哈希**：6,834 个文件与 staging 一字不差、不多不少
-  （历史上 bsdtar 会段错误并静默少文件，所以这一步必须用 Git Bash 的 GNU tar）。
-- **包内依赖解析**：源码里 7 个裸 `import` 说明符全部能在**包内** `node_modules` 找到
-  （这条判据 0.2.1 之前是坏的 —— 它 `resolve` 会爬出包外，见第十五笔）。
-- **关键内容在包里**：两条新迁移、空库模板、`@prisma/client` / `@fastify/*` / `write-excel-file`；
-  **不该有的都不在**：`data/wms.db`、`docs/`、`web/` 源码、`AGENTS/CHANGELOG/README/DESIGN`、《审查发现》。
-- **bundle 里验到本轮改动**：叠放容器 `bar-rot`、二维码容器 `qr-wrap`、相机三档模式「只扫二维码」、
-  入库页「是一份作废档案」提示；并确认**「旧版（横放）」这个档名已经不在 bundle 里**（旧档真删干净了）。
-- **真跑这份 Windows 包**：`runtime\node.exe src/server/boot.mjs` 用包外的 `WMS_DB_FILE`
-  → 日志打出"已从空库模板建出…（模板取自包内 `data/wms-template.db`）" → `/api/health`
-  报 `version: 0.2.1`、`webStale:false` → 登录 200 → 导出 xlsx 200 / 3,380 字节 / PK 头正确
-  → 对账 `ok=true` 8 条不变量 → 优雅停止、退出码 0。
+- **GNU tar 解压回逐文件比哈希**：staging 6,835 个文件 ↔ 解压 6,835 个，
+  **缺 0 / 多 0 / 内容不同 0**（历史上 bsdtar 会段错误并静默少文件，所以这一步必须用 Git Bash 的 GNU tar）。
+- **包内依赖解析**：`package-check` 两个目标都过（win / linux），源码里 7 个裸 `import` 说明符
+  全部在**包内** `node_modules` 解析成功（这条判据 0.2.1 之前是坏的 —— 它 `resolve` 会爬出包外，见第十五笔）。
+- **不该有的都不在**：`docs/`、`web/` 源码、`README/AGENTS/CHANGELOG/DESIGN`、《审查发现》、
+  `package-lock.json`、`tsconfig.json`、`vite.config.ts`、`.env`、**`data/wms.db`**；
+  `data/` 只有 `wms-template.db`（499,712 字节）；Linux 包 `scripts/` 留 10 个（按运行时引用算闭包）。
+- **bundle 里验到本轮改动**：`dist/web/assets/index-WOd-7GWo.js` 同时含「批量序列号」「新建客户」「code128」；
+  包内 `src/server/routes/outbound.ts` 有 `partnerName`、`history/query.ts` 有 `parseSnsFilter`。
+- **真跑这份 Windows 包**：整份拷到 `.artifacts/boot-win` 后 `runtime\node.exe src/server/boot.mjs`
+  （`PORT=18099`、`WMS_DB_FILE` 指到拷贝目录，绝不碰正式实例的万台库）→ 首启从包内模板建库 →
+  `/api/health` 报 `version: 0.2.1`、`webStale:false`、`db.ok:true` 1ms →
+  登录 200 拿到会话 Cookie（这个系统是 cookie 会话，响应体里没有 token）→
+  `GET /history?sns=AAA111,BBB222` **200**（空库所以 total 0，说明参数被接受）→
+  600 个号 **400**「一次最多查 500 个序列号，当前 600 个，请分批」→
+  `GET /system/ui-settings` 200 `{"labelPrice":false,"labelHandler":false,"labelRemark":true,"allowNoLocation":false}` →
+  `POST /system/shutdown` 200，端口释放、无残留进程。
 
 **没做**：`test:installer`（真装/真覆盖/真卸载，要弹一次 UAC，只能人点）、打 tag、发 GitHub Release。
 按既有决定不测 Linux。
