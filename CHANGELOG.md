@@ -61,6 +61,31 @@
 顺带一条值得记的连锁：修一个界面缺陷会让自检"看到"以前看不到的控件。
 台账棘轮的价值正在这——它把"流程走得更深了"这件事变成一条必须处理的记录，而不是一句"变好了"。
 
+### v0.2.1 的产物（两个文件，可直接上传）
+
+| 文件 | 大小 | sha256 |
+|---|---|---|
+| `release/wms-0.2.1-linux.tar.gz` | 49,254,228 字节（47.0MB，解压后 154.2MB / 6,834 个文件） | `ad23b3a8181aaba25e766e80c9a2438b81e717b02f1b0b39a05c6d072dd0dd1f` |
+| `release/wms-0.2.1-setup.exe` | 76,613,434 字节（73.1MB） | `5fb4d3ee62e30cc12be1fa2c41fbeb5027a747c21e1317ef6a3cacc5175a810a` |
+
+自证（都真跑过，不是脚本报绿）：
+
+- **GNU tar 解压回逐文件比哈希**：6,834 个文件与 staging 一字不差、不多不少
+  （历史上 bsdtar 会段错误并静默少文件，所以这一步必须用 Git Bash 的 GNU tar）。
+- **包内依赖解析**：源码里 7 个裸 `import` 说明符全部能在**包内** `node_modules` 找到
+  （这条判据 0.2.1 之前是坏的 —— 它 `resolve` 会爬出包外，见第十五笔）。
+- **关键内容在包里**：两条新迁移、空库模板、`@prisma/client` / `@fastify/*` / `write-excel-file`；
+  **不该有的都不在**：`data/wms.db`、`docs/`、`web/` 源码、`AGENTS/CHANGELOG/README/DESIGN`、《审查发现》。
+- **bundle 里验到本轮改动**：叠放容器 `bar-rot`、二维码容器 `qr-wrap`、相机三档模式「只扫二维码」、
+  入库页「是一份作废档案」提示；并确认**「旧版（横放）」这个档名已经不在 bundle 里**（旧档真删干净了）。
+- **真跑这份 Windows 包**：`runtime\node.exe src/server/boot.mjs` 用包外的 `WMS_DB_FILE`
+  → 日志打出"已从空库模板建出…（模板取自包内 `data/wms-template.db`）" → `/api/health`
+  报 `version: 0.2.1`、`webStale:false` → 登录 200 → 导出 xlsx 200 / 3,380 字节 / PK 头正确
+  → 对账 `ok=true` 8 条不变量 → 优雅停止、退出码 0。
+
+**没做**：`test:installer`（真装/真覆盖/真卸载，要弹一次 UAC，只能人点）、打 tag、发 GitHub Release。
+按既有决定不测 Linux。
+
 ---
 
 ## v0.2.0 的第十八笔 —— 相机扫码默认「自动」：一维码与二维码一次对准都能认（2026-12-22）
