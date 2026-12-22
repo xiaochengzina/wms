@@ -32,6 +32,12 @@ const FROM = argOf('from', '');
 const LIMIT = Number(argOf('limit', '0')) || 0;
 const DRY = has('dry-run');
 const CONCURRENCY = Number(argOf('concurrency', '6'));
+/**
+ * `--no-location`：整批都不落库位（走 `/inbound/quick` 的 `allowNoLocation`）。
+ * 真实开账时机器还没上架，硬塞一个随机库位等于把"未归位"这个状态抹掉 ——
+ * 之后按库位核对会看到一堆根本不存在的摆放。
+ */
+const NO_LOCATION = has('no-location');
 
 // ---------------------------------------------------------------- 工具
 let cookie = '';
@@ -133,11 +139,13 @@ const locs = await call(`/api/warehouses/${warehouseId}/locations`);
 // 这个端点返回的是数组（不是 {items}），两种都兼容一下
 const locList = Array.isArray(locs.data) ? locs.data : (locs.data?.items ?? []);
 const locations = locList.filter((l) => l.active !== false);
-if (!locations.length) {
+if (!locations.length && !NO_LOCATION) {
   console.error('没有可用库位');
   process.exit(1);
 }
-console.log(`仓库：${whData.name}，可用库位 ${locations.length} 个（随机分配）`);
+console.log(NO_LOCATION
+  ? `仓库：${whData.name}，**不分配库位**（机器进"未归位"，之后用「按序列号移位」上架）`
+  : `仓库：${whData.name}，可用库位 ${locations.length} 个（随机分配）`);
 
 // 先批量查一遍已存在的 SN，避免逐条报重复
 const existing = new Set();
@@ -166,7 +174,7 @@ async function worker() {
     if (i >= todo.length) return;
     const r = todo[i];
     const { ram, disk } = splitMemory(r.mem);
-    const loc = locations[Math.floor(Math.random() * locations.length)];
+    const loc = NO_LOCATION ? null : locations[Math.floor(Math.random() * locations.length)];
 
     const body = {
       raw: '',
@@ -181,7 +189,8 @@ async function worker() {
       handler: r.handler || '',
       remark: r.remark || '',
       warehouseId,
-      locationId: loc.id,
+      locationId: loc?.id ?? null,
+      ...(NO_LOCATION ? { allowNoLocation: true } : {}),
     };
 
     try {
