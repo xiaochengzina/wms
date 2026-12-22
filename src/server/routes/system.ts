@@ -2,9 +2,10 @@ import type { FastifyInstance } from 'fastify';
 import fs from 'node:fs';
 import { z } from 'zod';
 import { badRequest, errMessage, forbidden, localEndpointAllowed, notFound, parse, unauthorized } from '../lib/http.ts';
-import { currentUser, requireAdmin, requirePermission, verifyPassword } from '../lib/auth.ts';
+import { currentUser, requireAdmin, requirePermission, resolveUser, verifyPassword } from '../lib/auth.ts';
 import { prisma } from '../db.ts';
 import { writeAudit } from '../lib/audit.ts';
+import { getUiSettings, saveUiSettings } from '../services/ui-settings.ts';
 import { makeUploadGate, makeUploadHandler, makeUploadParser } from '../lib/upload.ts';
 import { MAX_UPLOAD_BYTES, applyRestoreAndRestart, prepareRestore, RESTORE_PHRASE } from '../services/restore.ts';
 import {
@@ -27,6 +28,15 @@ import { APP_VERSION } from '../version.ts';
  */
 const STARTED_AT = Date.now();
 
+/** 界面偏好的入参：全部可选（局部更新），布尔到位 */
+export const uiSettingsSchema = z.object({
+  labelPrice: z.boolean().optional(),
+  labelHandler: z.boolean().optional(),
+  labelRemark: z.boolean().optional(),
+  allowNoLocation: z.boolean().optional(),
+  // 不 strict() 的话 `allowNoLocaton`（少一个 i）这种拼错会被静默丢掉，
+  // 表现是"我明明发了，设置没变" —— 与隐藏列参数那条判据同一个道理
+}).strict();
 export default async function systemRoutes(app: FastifyInstance) {
   // ---------------------------------------------------------------- 上传通道
   // 三道闸（ADMIN + 扩展名 + 体积）与流式落盘的实现都在 `lib/upload.ts`，
@@ -199,6 +209,37 @@ export default async function systemRoutes(app: FastifyInstance) {
     }
     await writeAudit(req, { action: 'BACKUP_DELETE', targetType: 'Backup', targetId: name });
     return { ok: true };
+  });
+
+  // ---------------------------------------------------------------- 界面偏好（服务端一份）
+
+  /**
+   * 读：**登录即可**。打标签、入库页每个人都要读它 —— 要求 `setting:write` 会让仓管
+   * 连"当前是什么设置"都看不到，而那是决定他手上那张标签长什么样的东西。
+   */
+  app.get('/ui-settings', async (req, reply) => {
+    // 必须走 resolveUser：`req.user` 不是全局钩子填的，而是各 preHandler 现解析的
+    //（会话令牌只在库里存 SHA-256，解析顺带做滑动续期）。
+    // 直接 `currentUser(req)` 的实测后果是**任何登录用户都拿到 401**（第一版就这样）。
+    if (!(await resolveUser(req, reply))) throw unauthorized();
+    return getUiSettings();
+  });
+
+  /**
+   * 写：管理员 / 主管（`setting:write`）。全局一份 —— 改一次所有电脑一致，
+   * 这正是"换机使用体验不丢"的语义；代价是仓管自己改不了（2026-12-22 他定的取舍）。
+   * 局部更新（只写传上来的键），所以两个人同时改不同开关不会互相抹掉。
+   */
+  app.post('/ui-settings', { preHandler: requirePermission('setting:write') }, async (req) => {
+    const body = parse(uiSettingsSchema, req.body);
+    const before = await getUiSettings();
+    const after = await saveUiSettings(body);
+    await writeAudit(req, {
+      action: 'UI_SETTINGS_UPDATE',
+      targetType: 'System',
+      detail: { changed: Object.keys(body), before, after },
+    });
+    return after;
   });
 
   // ---------------------------------------------------------------- 开机自启

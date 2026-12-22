@@ -62,11 +62,29 @@ export const PRINT_STUB = () => {
   };
 };
 
-/** 打开/关掉纸面三项开关（存这台浏览器的 localStorage，见 web/src/label-print/prefs.ts） */
+/**
+ * 打开/关掉纸面三项开关。
+ *
+ * 0.2.1 起这些值存在**服务器**上（`POST /api/system/ui-settings`，全局一份），
+ * 不再是 localStorage —— 所以这里必须走接口，写 localStorage 会静默无效，
+ * 而"勾了没反应"正好是这套开关最不该有的样子。
+ * 走接口还顺带验了一遍：写权限、值回读、前端缓存跟着变。
+ */
 export async function setLabelPrefs(page, on = true) {
-  await page.evaluate((v) => {
-    for (const k of ['price', 'handler', 'remark']) localStorage.setItem(`wms.label.${k}`, v ? '1' : '0');
-  }, on);
+  await page.evaluate(
+    async (v) => {
+      const r = await fetch('/api/system/ui-settings', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ labelPrice: v, labelHandler: v, labelRemark: v }),
+      });
+      if (r.status !== 200) throw new Error(`设置界面偏好失败 ${r.status} ${(await r.text()).slice(0, 120)}`);
+    },
+    on,
+  );
+  // 前端缓存要跟着刷新（hydrate 由页面自己触发；这里重新拉一次最省事）
+  await page.reload({ waitUntil: 'networkidle' });
 }
 
 export async function loginToInbound(page, BASE) {

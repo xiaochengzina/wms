@@ -3484,6 +3484,34 @@ async function main() {
     const vueUndo = await asVue(`/stock/serial/${sn1}/edit/${b1}/undo`, 'POST');
     check('只读用户连"退回"也做不了（同一个权限档）', vueUndo.status === 403, JSON.stringify(vueUndo.data?.message ?? vueUndo.status));
 
+    // ------------------------------------------------ 界面偏好（0.2.1 起存服务器，全局一份）
+    // 读要登录即可（每个人打标签都读它），写要 setting:write；局部更新不许把别的键一起覆盖。
+    const anon = await fetch(`${BASE}/system/ui-settings`);
+    check('未登录读不到界面偏好', anon.status === 401, String(anon.status));
+    const vueRead = await asVue('/system/ui-settings');
+    check('只读用户**读得到**界面偏好（打标签人人都要用，不该要 setting:write）',
+      vueRead.status === 200 && typeof vueRead.data?.labelRemark === 'boolean', JSON.stringify(vueRead.data ?? vueRead.status));
+    check('默认值：备注印、价格与入库人不印、不指定库位默认关',
+      vueRead.data?.labelRemark === true && vueRead.data?.labelPrice === false
+      && vueRead.data?.labelHandler === false && vueRead.data?.allowNoLocation === false,
+      JSON.stringify(vueRead.data));
+    const vueWrite = await asVue('/system/ui-settings', 'POST', { labelRemark: false });
+    check('只读用户改界面偏好被拒 403 并说得出要 setting:write',
+      vueWrite.status === 403 && String(vueWrite.data?.message ?? '').includes('setting:write'),
+      JSON.stringify(vueWrite.data?.message ?? vueWrite.status));
+    const putOne = await call('/system/ui-settings', 'POST', { allowNoLocation: true });
+    check('管理员改一项返回整份且只改那一项',
+      putOne.status === 200 && putOne.data?.allowNoLocation === true && putOne.data?.labelRemark === true,
+      JSON.stringify(putOne.data ?? putOne.status));
+    const backAgain = await asVue('/system/ui-settings');
+    check('改动对**别的账号**也生效（全局一份，换机不丢）',
+      backAgain.data?.allowNoLocation === true && backAgain.data?.labelPrice === false,
+      JSON.stringify(backAgain.data));
+    const badKey = await call('/system/ui-settings', 'POST', { nope: true });
+    check('未知键报 400（不静默收下）', badKey.status === 400, `${badKey.status} ${JSON.stringify(badKey.data).slice(0, 70)}`);
+    // 复原默认，免得这条断言把后面所有标签都改成"允许未归位"
+    await call('/system/ui-settings', 'POST', { allowNoLocation: false });
+
     // ---------- 清理：这一节造的单据、机器、变更、流水、型号全部收掉 ----------
     const editSns = [sn1, sn2, sn3, snVoid, snLegacy];
     const myBatches = (await pxe.serialEdit.findMany({ where: { sn: { in: editSns } }, select: { batch: true } })).map((x) => x.batch);

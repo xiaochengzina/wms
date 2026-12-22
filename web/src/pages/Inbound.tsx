@@ -55,6 +55,8 @@ export default function Inbound() {
   const { can } = useAuth();
   const isMobile = useIsMobile();
   const canWrite = can('inbound:write');
+  /** 「允许不指定库位」现在是服务器上的全局设置，只有 `setting:write` 的人能翻 */
+  const canManageNoLocation = can('setting:write');
 
   return (
     <PageContainer
@@ -264,20 +266,27 @@ export default function Inbound() {
             onRetry={() => s.screen.refetch()}
           />
 
-          {/* 未归位入库的闸门：默认关（必须先选一格）。开着时后端仍要求请求里显式带
-              allowNoLocation —— 不是"没传库位就默认未归位"，那样界面一旦出 bug 就会
-              静默造出一堆没落位的机器，而那在列表里看着和"还没摆"一模一样。 */}
+          {/* 未归位入库的闸门：0.2.1 起这是**服务器上的全局设置**（系统设置 → 纸面内容与入库习惯）。
+              有写权限的人在这一页也能直接翻；没有的人只看到当前状态 ——
+              给他一个点了只会拿 403 的开关，比不给他开关更糟。
+              后端仍要求请求里显式带 allowNoLocation：不是"没传库位就默认未归位"，
+              那样界面一出 bug 就会静默造出一堆没落位的机器，而列表里它看着和"还没摆"一样。 */}
           <Flex align="center" gap={8} wrap style={{ marginTop: 12 }}>
-            <Switch
-              checked={s.allowNoLocation}
-              onChange={s.setAllowNoLocation}
-              aria-label="允许不指定库位"
-            />
+            {canManageNoLocation ? (
+              <Switch
+                checked={s.allowNoLocation}
+                onChange={(v) => void s.setAllowNoLocation(v)}
+                aria-label="允许不指定库位"
+              />
+            ) : (
+              <Tag color={s.allowNoLocation ? 'warning' : 'default'}>{s.allowNoLocation ? '已允许' : '未允许'}</Tag>
+            )}
             <Typography.Text>允许不指定库位（未归位入库）</Typography.Text>
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
               {s.allowNoLocation
                 ? '没选库位也能入库；机器进「未归位」，之后在库位管理里摆架'
                 : '默认必须先选一格才能入库'}
+              {!canManageNoLocation && ' · 这项由管理员在「系统设置」里定'}
             </Typography.Text>
           </Flex>
 

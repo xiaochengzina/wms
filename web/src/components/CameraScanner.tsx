@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { snFromScan } from '@shared/label-payload';
-import { Alert, Button, Modal, Radio, Space, Tag, Typography } from 'antd';
+import { Alert, Button, Modal, Space, Tag, Typography } from 'antd';
 import { CameraOutlined } from '@ant-design/icons';
 
 interface Props {
@@ -9,21 +9,7 @@ interface Props {
   /** 每扫到一个码回调一次（已去重、已转大写） */
   onDetect: (code: string) => void;
   title?: string;
-  /**
-   * 打开时先试哪种码制。默认 `auto`：自家标签上一维码与二维码同时存在，
-   * 三种候选一起试，对准哪块都能认出来。
-   */
-  initialMode?: ScanMode;
 }
-
-/** 码制模式：自动（一维码 + 二维码一起试）/ 只扫二维码 / 只扫条码 */
-export type ScanMode = 'auto' | 'qr' | 'barcode';
-
-const MODE_LABELS: Record<ScanMode, string> = {
-  auto: '自动',
-  qr: '只扫二维码',
-  barcode: '只扫条码',
-};
 
 /** 列表最多渲染多少个（扫得再多也不卡；总数照样准确显示） */
 const RENDER_LIMIT = 300;
@@ -35,12 +21,15 @@ const RENDER_LIMIT = 300;
  *   1. 预览用 1920×1080，但**识别只在缩小到长边 960 的画布上做** —— 像素少一半以上，
  *      并且画质不受影响（预览还是高清的）。
  *   2. **只试我们用得到的三种码制**（QR / Code128 / Code93），不跑 zxing 默认的十几条解码器
- *      —— 那才是"识别慢"的主因。自家标签上同时印着一维码与二维码，所以默认"自动"
- *      把三种一起试，对准哪块都能认出来；嫌慢或画面里码太杂时可以手动收窄到一档。
+ *      —— 那才是"识别慢"的主因。自家标签上同时印着一维码与二维码，三种一起试才对：
+ *      对准哪块都能认出来，实测每帧 2.6ms（单档 1.7ms），一帧预算 33ms，无感。
+ *
+ * 0.2.1 起**没有模式切换**：以前那三档（自动 / 只扫二维码 / 只扫条码）留着只是多一个
+ * 会让人选错的入口 —— 选错档的症状是"对着标签扫半天没反应"，而自动档本来就覆盖全部。
  *
  * 只有 https / localhost 才允许调用摄像头，从 http 打开时会直接给出提示。
  */
-export default function CameraScanner({ open, onClose, onDetect, title = '相机扫码', initialMode = 'auto' }: Props) {
+export default function CameraScanner({ open, onClose, onDetect, title = '相机扫码' }: Props) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const trackRef = useRef<MediaStreamTrack | null>(null);
@@ -64,7 +53,6 @@ export default function CameraScanner({ open, onClose, onDetect, title = '相机
   const [res, setRes] = useState('');
   const [facing, setFacing] = useState<'environment' | 'user'>('environment');
   /** 默认自动：自家标签上一维码与二维码同时存在，两种都要能认 */
-  const [mode, setMode] = useState<ScanMode>(initialMode);
   const [torchOn, setTorchOn] = useState(false);
   const [torchable, setTorchable] = useState(false);
 
@@ -74,7 +62,7 @@ export default function CameraScanner({ open, onClose, onDetect, title = '相机
     let timer: ReturnType<typeof setTimeout> | null = null;
 
     setError('');
-    // 注意这里**不清空 hits**：本 effect 的依赖里有 facing / mode（换摄像头、条码↔二维码
+    // 注意这里**不清空 hits**：本 effect 的依赖里有 facing（换摄像头要重开视频流
     // 都要重开视频流），跟着一起清会让"已扫到 5 个"整块在点「切换」后凭空消失。
     // 码其实早就通过 onDetect 上报给页面了（没丢），但操作员看到的是列表空了，
     // 于是以为没扫上而重扫一遍 —— 清空只在"重新打开扫码窗"时做，见下面那个 effect。
@@ -139,9 +127,7 @@ export default function CameraScanner({ open, onClose, onDetect, title = '相机
           // - 只扫二维码 / 只扫条码：留给"画面里别的码太多、自动会认错"的场合。
           // 标签的一维码现在是 **Code 128**（2026-12-22 从 Code 93 换的，因为很多激光枪
           // 默认不开 93）；机器原厂码与单据也可能是 Code 93/EAN，所以 1D 侧两种都留着。
-          mode === 'qr' ? [BarcodeFormat.QR_CODE]
-            : mode === 'barcode' ? [BarcodeFormat.CODE_128, BarcodeFormat.CODE_93]
-              : [BarcodeFormat.QR_CODE, BarcodeFormat.CODE_128, BarcodeFormat.CODE_93],
+          [BarcodeFormat.QR_CODE, BarcodeFormat.CODE_128, BarcodeFormat.CODE_93],
         );
         const reader = new BrowserMultiFormatReader(hints);
 
@@ -221,7 +207,7 @@ export default function CameraScanner({ open, onClose, onDetect, title = '相机
       trackRef.current = null;
       if (videoRef.current) videoRef.current.srcObject = null;
     };
-  }, [open, facing, mode]);
+  }, [open, facing]);
 
   /**
    * 已扫列表只在"这一次打开扫码窗"时清空。
@@ -332,21 +318,9 @@ export default function CameraScanner({ open, onClose, onDetect, title = '相机
             {ready ? `对准标签上任一码即可${res ? ` · 画面 ${res}` : ''}` : '正在打开摄像头…'}
           </Typography.Text>
           <Space size={8}>
-            {/* 三档而不是原来的两档切换：默认「自动」把一维码与二维码一起试，
-                另外两档留给"画面里别的码太多、自动会认错"的场合。
-                用 Radio.Group(optionType=button) 而不是 Segmented —— 控件台账认的是前者（kind「分段」） */}
-            <Radio.Group
-              size="small"
-              value={mode}
-              onChange={(e) => setMode(e.target.value as ScanMode)}
-              aria-label="扫码码制"
-            >
-              {(Object.keys(MODE_LABELS) as ScanMode[]).map((m) => (
-                <Radio.Button key={m} value={m}>
-                  {MODE_LABELS[m]}
-                </Radio.Button>
-              ))}
-            </Radio.Group>
+            {/* 0.2.1 起没有码制切换：候选固定 QR + Code128 + Code93。
+                留着那三档只是多一个会让人选错的入口 —— 选错档的症状是"对着标签扫半天没反应"，
+                而自动档本来就覆盖全部（实测每帧 2.6ms vs 单档 1.7ms，一帧预算 33ms） */}
             {torchable && (
               <Button size="small" type={torchOn ? 'primary' : 'default'} onClick={toggleTorch}>
                 {torchOn ? '关灯' : '补光'}

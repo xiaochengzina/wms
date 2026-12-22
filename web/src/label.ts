@@ -64,10 +64,10 @@ export const LABEL = {
     memory: true,
     sn: true,
     date: true,
-    /** 价格 / 入库人 / 备注：默认不印，勾了才进版式 */
+    /** 价格 / 入库人：默认不印，勾了才进版式；备注 0.2.1 起默认开 */
     price: false,
     handler: false,
-    remark: false,
+    remark: true,
     /** 一维条码（普通扫码枪读它） */
     barcode: true,
     /** 二维码（手机扫它，内容是混淆过的序列号+价格） */

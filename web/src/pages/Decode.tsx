@@ -93,7 +93,6 @@ export default function Decode() {
         open={cam}
         onClose={() => setCam(false)}
         title="扫标签二维码"
-        initialMode="qr"
         onDetect={(code) => {
           decode(code);
           setCam(false);

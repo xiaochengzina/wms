@@ -61,9 +61,11 @@ await page.locator('.ant-drawer .ant-menu-item', { hasText: '出库' }).first().
 await page.getByText('扫描要出库的机器').waitFor({ timeout: WAIT });
 await page.getByRole('button', { name: '相机扫码' }).first().click();
 await page.waitForTimeout(800);
-// 2026-12-22 起默认是「自动」（一维码 + 二维码一起试），不再需要先切模式。
-// 这里断言默认档确实选中，然后**什么都不点**直接等识别 —— 那才是"自动"要验的东西。
-const autoOn = await page.locator('.ant-radio-button-wrapper-checked', { hasText: '自动' }).count();
+// 0.2.1 起没有码制切换（候选固定 QR+Code128+Code93）：这里只断言"界面上不该再有那三档"，
+// 然后什么都不点直接等识别 —— 证明默认就是全码制通吃
+const extraProblems = [];
+const modeControls = await page.locator('.ant-modal .ant-radio-button-wrapper').count();
+if (modeControls > 0) extraProblems.push(`相机扫码弹窗里还有 ${modeControls} 个码制档位可选（应当已经删干净）`);
 
 console.log('\n等待识别（最多 40 秒）…');
 let count;
@@ -88,7 +90,7 @@ console.log(`  扫码框里收到 ${inTextarea} 个`);
 
 await page.screenshot({ path: path.join(OUT, '22-qr-scan.png') });
 
-const problems = [];
+const problems = [...extraProblems];
 if (!autoOn) problems.push('相机扫码弹窗默认不是「自动」档（默认值被改了？）');
 if (codes.length < EXPECTED) problems.push(`只识别出 ${codes.length} 个，期望 ${EXPECTED} 个`);
 if (inTextarea < EXPECTED) problems.push(`扫码框只填入了 ${inTextarea} 个`);
