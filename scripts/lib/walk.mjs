@@ -72,7 +72,10 @@ export async function inventory(page, within) {
       // 把真正"没人点过的功能入口"埋在噪声里。类名是 2026-11-30 用临时实例现场量的
       // （`.artifacts/probe-chrome.mjs`，脚本已删，结论在这），**别改成按标签名排除** ——
       // 标签随语言包变，而且那正是"第二处真相"。
-      el.closest('.ant-input-clear-icon, .ant-input-password-icon, .ant-select-clear, .ant-modal-close, .ant-drawer-close, .ant-typography-copy');
+      // 0.2.1 补 `.ant-picker-clear`：日期框的清除按钮（aria-label 也是「清除」）先前没排掉，
+      // 症状是入库页"冒出一个没人点过的按钮|清除"—— 而它只在流程把日期填上之后才出现，
+      // 上一轮"作废档案不再拦死"让流程走得更深，才把它露出来。同属组件自带像素，不是产品入口。
+      el.closest('.ant-input-clear-icon, .ant-input-password-icon, .ant-select-clear, .ant-picker-clear, .ant-modal-close, .ant-drawer-close, .ant-typography-copy');
     const out = [];
     const seen = new Map();
     for (const el of nodes) {
