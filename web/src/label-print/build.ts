@@ -8,7 +8,6 @@
 import qrcode from 'qrcode-generator';
 import {
   barcodeBandMm,
-  barcodeQuietMm,
   barcodeText,
   FONT_MONO,
   FONT_SANS,
@@ -153,7 +152,9 @@ function buildSymbols(data: LabelData, show: LabelShow, skipped: string[]): HTML
      * 交叉轴 `flex-start` = 画布顶 = 纸面靠左（贴着文字那一侧），不会把码甩到纸边外。
      */
     g.style.flexDirection = 'row-reverse';
-    g.style.alignItems = 'flex-start';
+    // 交叉轴（画布 Y = 纸的长边）**居中**：二维码落在一维码的正中间，
+    // 而不是贴着某一头 —— 他 2026-12-22 画草图点名的就是这个（先要求起笔对齐，后改成居中）
+    g.style.alignItems = 'center';
   }
   const warn: string[] = [];
   let tooLong = false;
@@ -194,14 +195,10 @@ function buildSymbols(data: LabelData, show: LabelShow, skipped: string[]): HTML
       const r = qrSvg(qrText(data.sn, data.priceYuan), LABEL.qr.ec, slot);
       if (!r) warn.push('二维码内容超出 v25 容量，已跳过二维码');
       else if (stacked) {
-        /**
-         * 让开一维码那一端的静区（2.5mm）：静区是空白，二维码贴着盒子边排的话，
-         * 视觉上会比第一条黑条"出头"一截 —— 他实机看图提的就是这个。
-         * 用 marginTop 是因为叠放时码组走画布横排，交叉轴（画布 Y）= 纸的长边方向。
-         */
+        // 叠放档包一层是为了让自检能稳定找到它（`.syms > svg` 在旧版档里既可能是二维码
+        // 也可能是一维码的占位 div）；居中对齐由容器的 alignItems 负责，这里不再加 margin
         const wrap = document.createElement('div');
         wrap.className = 'qr-wrap';
-        wrap.style.marginTop = `${barcodeQuietMm(cfg).toFixed(2)}mm`;
         wrap.innerHTML = r.svg;
         g.appendChild(wrap);
       } else g.insertAdjacentHTML('beforeend', r.svg);

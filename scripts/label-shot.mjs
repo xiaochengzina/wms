@@ -70,11 +70,16 @@ const MEASURE = () => {
      */
     // 起笔对齐：二维码的起始边要贴着一维码**第一条黑条**的起始边（不是贴盒子边，
     // 盒子那一头有 2.5mm 静区是空白）。量纸面坐标（变换后的 rect），别量 offsetTop
-    qrFlushMm: (() => {
+    // 居中：一维码与二维码在纸长边方向的**中心**要重合（他 2026-12-22 画的草图）。
+    // 量变换后的 rect；容器整体转了 90°，所以"长边方向"可能是 rect 的 x 也可能是 y，取大的一侧
+    centerOffsetMm: (() => {
       const b = barBox?.getBoundingClientRect();
       const q = qrSvg?.getBoundingClientRect();
       if (!b || !q) return null;
-      return +(((b.right - b.left) > (b.bottom - b.top) ? q.left - b.left : q.top - b.top) / (96 / 25.4)).toFixed(2);
+      const alongLen = b.width >= b.height;
+      const bc = alongLen ? b.left + b.width / 2 : b.top + b.height / 2;
+      const qc = alongLen ? q.left + q.width / 2 : q.top + q.height / 2;
+      return +((qc - bc) / (96 / 25.4)).toFixed(2);
     })(),
     barAboveQr: (() => {
       const b = barBox?.getBoundingClientRect();
@@ -182,7 +187,7 @@ console.log('');
 console.log(`  尺寸 ${info.widthMm}×${info.heightMm} mm（应为 100.0×30.0）`);
 console.log(
   `  一维码 ${info.barcode?.w}×${info.barcode?.h}mm（宽=条带、高=长度沿长边）、二维码 ${info.qr?.w}×${info.qr?.h}mm · ` +
-    `短边合计 ${info.shortEdgeMm}/${info.contentWmm}mm · 长边用 ${info.longUsedMm}/${info.longAvailMm}mm · 二维码起笔 ${info.qrFlushMm}mm（静区 2.5）· 条在码上方 ${String(info.barAboveQr)}`,
+    `短边合计 ${info.shortEdgeMm}/${info.contentWmm}mm · 长边用 ${info.longUsedMm}/${info.longAvailMm}mm · 居中差 ${info.centerOffsetMm}mm· 条在码上方 ${String(info.barAboveQr)}`,
 );
 if (Math.abs(info.widthMm - 100) > 0.6) problems.push(`宽度 ${info.widthMm}mm 不对`);
 if (Math.abs(info.heightMm - 30) > 0.6) problems.push(`高度 ${info.heightMm}mm 不对`);
@@ -196,11 +201,10 @@ if (info.overflowsLong) {
 }
 if (info.qr && info.qr.w < 15) problems.push(`二维码只有 ${info.qr.w}mm（完整 SN 档应约 18mm，说明条带吃太多）`);
 if (info.barAboveQr !== true) problems.push(`纸面上「一维码在二维码上面」没成立（量到 ${String(info.barAboveQr)}）—— 画布转了 90°，码组必须横排才是叠放`);
-// 静区 2.5mm：二维码应当从"第一条黑条"起笔。容差给到 0.6mm —— 这一步量的是**穿过预览
-// transform 缩放之后**的 rect，实测同一份代码量出 2.07mm（差 0.43mm 是缩放的取整噪声）。
-// 判据要抓的是"完全没让静区（0mm）"或"让错方向"，不是小数点后的毫米。
-if (info.qrFlushMm != null && Math.abs(info.qrFlushMm - 2.5) > 0.6) {
-  problems.push(`二维码起笔比一维码第一条黑条偏了 ${(info.qrFlushMm - 2.5).toFixed(2)}mm（量到 ${info.qrFlushMm}mm，应约 2.5mm = 静区宽度）`);
+// 居中判据：两个码的中心差应在 0.6mm 内。容差不取 0 是因为量的是穿过预览 transform
+// 缩放之后的 rect，亚毫米级是缩放取整噪声；判据真正抓的是"贴某一头"（偏差会是十几毫米）。
+if (info.centerOffsetMm != null && Math.abs(info.centerOffsetMm) > 0.6) {
+  problems.push(`二维码与一维码没在长边方向居中（中心差 ${info.centerOffsetMm}mm，应 ≤0.6mm）`);
 }
 if (!info.rotated) problems.push('默认档没走转置容器（一维码又横回短边上了？）');
 if (info.barcode && info.barcode.h < 30) problems.push(`一维码长度只有 ${info.barcode.h}mm，10 位 Code 93 应约 36.75mm`);
