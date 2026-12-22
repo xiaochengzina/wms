@@ -375,29 +375,38 @@ export const FLOWS = [
   {
     page: '/settings',
     role: 'ADMIN',
-    label: '标签打印：纸面三项开关点得动、状态真的翻转（开→关各一次）',
+    label: '系统设置 → 纸面内容与入库习惯：四只开关点得动、状态真的翻转、关回原样',
     async run(t) {
-      // 这三只开关是"存这台浏览器的偏好 → 标签建 DOM 时读它"，中间没有接口，
-      // 所以接口回归一条都碰不到；不点它，"勾了没反应"这种缺陷界面上也看不出来。
+      // 0.2.1 起这四只是**服务器上的全局设置**（`POST /system/ui-settings`），不再是 localStorage。
+      // 所以这里除了"界面翻转"，还顺手验了写接口通不通 —— 写失败会被 ui-settings 回滚成原值，
+      // 表现正是"点了没变"，这条流程能抓住。
       //
-      // 这里只验控件本身翻转。**"勾上之后纸上真的多那三行"不在这里验**——
-      // 设置页原来有一张预览卡可以就地数行数，那张卡按他的要求撤了；
+      // 判据改成"相对自己的初值翻转"而不是"点一下就该是 true"：
+      // 纸面印备注 0.2.1 起默认开，写死期望的旧断言会红成"关回之后还是 true"（本轮就红了）。
+      //
+      // **"勾上之后纸上真的多那几行"不在这里验** —— 设置页没有预览卡（按他的要求撤了），
       // 那条行为断言住在 `scripts/label-check.mjs` ②（开开关 → 补打 → 数打印正文的行）。
       await t.goto('/settings');
       await t.tapTab('/settings', '标签打印');
       const sw = (label) => t.page.getByRole('switch', { name: label });
-      const names = ['纸面印价格', '纸面印入库人', '纸面印备注'];
+      const names = ['纸面印价格', '纸面印入库人', '纸面印备注', '允许不指定库位入库'];
+      const state = async (n) => (await sw(n).getAttribute('aria-checked')) === 'true';
+      const before = {};
+      for (const n of names) before[n] = await state(n);
       for (const n of names) await t.tapSwitch('/settings', n);
       for (const n of names) {
-        if ((await sw(n).getAttribute('aria-checked')) !== 'true') t.fail(`勾了「${n}」，aria-checked 没变成 true`);
+        if (!(await until(async () => (await state(n)) !== before[n]))) {
+          t.fail(`点了「${n}」，状态没从 ${before[n]} 翻过去（写服务器的请求失败会回滚成原值，正是这个症状）`);
+        }
       }
       for (const n of [...names].reverse()) await t.tapSwitch('/settings', n);
       for (const n of names) {
-        if ((await sw(n).getAttribute('aria-checked')) !== 'false') t.fail(`关回「${n}」之后 aria-checked 还是 true`);
+        if (!(await until(async () => (await state(n)) === before[n]))) {
+          t.fail(`关回「${n}」之后状态没回到初值 ${before[n]}`);
+        }
       }
       // 0.2.1 起这里**没有**「标签版式」可选：旧版（横放）档已删除，只留一档。
-      // 原来这条流程会把两档各点一次并断言偏好落进 localStorage —— 那是给一个不该存在的分支付维护费。
-      return '三项开关 开→关 各一次，状态都真的翻转';
+      return '四只开关各自相对初值翻转再翻回（含从入库页搬过来的「允许不指定库位」）';
     },
   },
   {
@@ -2319,8 +2328,10 @@ export const FLOWS = [
       const pop = t.page.locator('.ant-popover:not(.ant-popover-hidden)').first();
       await pop.waitFor({ timeout: 20_000 });
       const n = await pop.locator('.ant-checkbox-wrapper').count();
-      if (n !== 12) {
-        t.fail(`勾选面板应有 12 个可勾的列（14 列去掉锁定的「操作时间」「序列号」），实际 ${n} 个`);
+      // 14 = 界面 14 列去掉锁定的「操作时间」「序列号」= 12，再加 0.2.1 补进来的
+      // 「业务日期」「往来单位」（它们只在导出里出现，面板中标着「仅导出」）
+      if (n !== 14) {
+        t.fail(`勾选面板应有 14 个可勾的列（12 个界面列 + 2 个仅导出列），实际 ${n} 个`);
       }
       for (const label of ['状态', '备注']) {
         await pop.locator('.ant-checkbox-wrapper', { hasText: label }).first().click({ timeout: 10_000 });
