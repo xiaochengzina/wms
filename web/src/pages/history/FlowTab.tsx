@@ -17,8 +17,9 @@ import { LoadError } from '../../ui/Bits';
 import { stockKey } from '../../queryKeys';
 import { OrderDrawer } from './OrderDrawer';
 import { downloadSheet, rangeQuery } from './lib';
-import { INITIAL_FLOW, STATUS_OPTIONS, TYPE_OPTIONS, type FlowForm, type FlowRow } from './types';
+import { INITIAL_FLOW, parseSns, STATUS_OPTIONS, TYPE_OPTIONS, type FlowForm, type FlowRow } from './types';
 import { unwrapScan } from '@shared/label-payload';
+import { LIMITS } from '@shared/constants';
 import { buildFlowColumns, flowScrollX } from './flowColumns';
 import ColumnPicker from './ColumnPicker';
 import { useHiddenColumns } from './useHiddenColumns';
@@ -45,6 +46,7 @@ export function FlowTab() {
       status: filters.status,
       type: filters.type === 'ALL' ? undefined : filters.type,
       q: filters.keyword?.trim() || undefined,
+      sns: parseSns(filters.sns).length ? parseSns(filters.sns).join(',') : undefined,
       ...rangeQuery(filters.range),
     }),
     [filters],
@@ -153,7 +155,7 @@ export function FlowTab() {
           onFinish={submit}
           onValuesChange={(changed) => {
             // 下拉 / 日期一改即查；关键字仍靠回车或「查询」触发
-            if (!('keyword' in changed)) form.submit();
+            if (!('keyword' in changed) && !('sns' in changed)) form.submit();
           }}
         >
           <Row gutter={[16, 0]}>
@@ -202,6 +204,20 @@ export function FlowTab() {
                 <DatePicker.RangePicker style={{ width: '100%' }} />
               </Form.Item>
             </Col>
+            <Col xs={24} md={12} lg={8}>
+              <Form.Item
+                name="sns"
+                label="批量序列号"
+                tooltip={`从 Excel 直接粘一列（换行、逗号、空格都算），最多 ${LIMITS.serialResolve} 个。命中哪些号就只列哪些行 —— 一张几百台的单不会因为其中一个号命中而整单展开`}
+              >
+                <Input.TextArea
+                  autoComplete="off"
+                  autoSize={{ minRows: 1, maxRows: 3 }}
+                  allowClear
+                  placeholder="粘贴一列序列号，如 PF5CA5KR8X、10PWS…"
+                />
+              </Form.Item>
+            </Col>
           </Row>
           <Flex gap={12} align="center" wrap>
             <Button type="primary" htmlType="submit" icon={<SearchOutlined />} loading={isFetching && !isLoading}>
@@ -216,6 +232,14 @@ export function FlowTab() {
               tooltip="把当前筛选条件下的全部记录导出（不受分页影响，最多 2 万条）"
             />
             <ColumnPicker hidden={hidden} onChange={setHidden} />
+            {parseSns(filters.sns).length > 0 && (
+              <Typography.Text type="secondary" style={{ fontSize: 13 }}>
+                按 <b className="wms-num">{parseSns(filters.sns).length}</b> 个序列号查
+                {parseSns(filters.sns).length > LIMITS.serialResolve && (
+                  <Typography.Text type="danger">（超过 {LIMITS.serialResolve} 个，请分批）</Typography.Text>
+                )}
+              </Typography.Text>
+            )}
             {data && (
               <Typography.Text type="secondary" style={{ fontSize: 13 }}>
                 共 <b className="wms-num">{data.total}</b> 条

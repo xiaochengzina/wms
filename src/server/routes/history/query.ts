@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { prisma } from '../../db.ts';
-import { endOfDay, toDate } from '../../lib/http.ts';
+import { badRequest, endOfDay, toDate } from '../../lib/http.ts';
 import { LIMITS } from '../../../shared/constants.ts';
 import { expandOrder, include, type HistoryRow, type OrderRow } from './row.ts';
 import { z } from 'zod';
@@ -26,6 +26,11 @@ export const historySchema = z.object({
   /** 业务类型，如 PURCHASE / SALE / LOAN / REPAIR */
   type: z.string().optional(),
   q: z.string().optional(),
+  /**
+   * 批量序列号查找：逗号 / 空格 / 换行分隔都行（从 Excel 直接粘一列）。
+   * 命中哪些号就只列哪些行 —— 一张 625 台的单不会因为其中一个号命中而整单展开。
+   */
+  sns: z.union([z.string(), z.array(z.string())]).optional(),
   from: z.string().optional(),
   to: z.string().optional(),
 });
@@ -83,6 +88,16 @@ export function buildWhere(f: HistoryFilter) {
   const type = splitType(f.type);
   if (type.value && type.value !== 'ALL') common.type = type.value;
 
+  // 批量序列号：命中集合里的号才算数。用 sn 的 in 集合而不是逐个 contains ——
+  // 关系过滤里只有 in，且不与同层的否定条件并列（P2029 那条硬线的形状是 in + not 同层）
+  const snSet = parseSnsFilter(f.sns);
+  if (snSet.size) {
+    const list = [...snSet];
+    // 直接挂 `lines`，不塞进 `AND`：这个 where 对象同时喂给入库单与出库单两种类型，
+    // 拼 AND 数组会让联合类型失去可迭代性（tsc 报 TS2488），而语义上这里本来就只有一个条件
+    common.lines = { some: { serials: { some: { sn: { in: list } } } } };
+  }
+
   const keyword = (f.q ?? '').trim();
   if (keyword) {
     common.OR = [
@@ -129,10 +144,28 @@ function compareRows(a: HistoryRow, b: HistoryRow): number {
  * `rows` 是拆行之后的结果，`total` 是"这个筛选下总共多少行记录"（台数口径，不是单据数）：
  * 单据数 × 平均台数已经不等于行数了，所以 total 必须单独算，不能沿用 `order.count()`。
  */
+/**
+ * 解析批量序列号入参：逗号 / 空格 / 换行都行（从 Excel 粘一列最常见）。
+ * 去重、转大写（库里存的就是大写），超过 `LIMITS.serialResolve` 直接 400 ——
+ * 不拦的话一次粘两万条会把 `sn IN (...)` 撑到 Prisma 拆分器的线上（P2029 那一类）。
+ */
+export function parseSnsFilter(raw: unknown): Set<string> {
+  const parts = Array.isArray(raw) ? raw : String(raw ?? '').split(/[,，;；\s]+/);
+  const list = [...new Set(parts.map((s) => String(s).trim().toUpperCase()).filter(Boolean))];
+  if (list.length > LIMITS.serialResolve) {
+    throw badRequest(`一次最多查 ${LIMITS.serialResolve} 个序列号，当前 ${list.length} 个，请分批`);
+  }
+  return new Set(list);
+}
+
 export async function fetchHistory(f: HistoryFilter, opts: { take: number; skip?: number }) {
   const keyword = (f.q ?? '').trim();
-  /** 关键字谓词是这张表唯一"嵌到明细子表里"的条件，它决定了计数走哪种执行形状（见 `countRecordRows`） */
-  const keyed = keyword.length > 0;
+  const snSet = parseSnsFilter(f.sns);
+  /**
+   * 关键字谓词是这张表唯一"嵌到明细子表里"的条件，它决定了计数走哪种执行形状（见 `countRecordRows`）。
+   * 批量序列号是同一个形状（关系过滤嵌在关系过滤里），所以一起算。
+   */
+  const keyed = keyword.length > 0 || snSet.size > 0;
   const base = buildWhere(f);
   // 类型带了方向前缀时，只查那一张表 —— 与 direction 取交集，两者都指定时以交集为准
   const tdir = splitType(f.type).dir;
@@ -166,8 +199,8 @@ export async function fetchHistory(f: HistoryFilter, opts: { take: number; skip?
         .then((r) => r.map((x) => x.id)),
     serials: (ids: string[] | null) =>
       ids
-        ? prisma.inboundSerial.count({ where: { line: { orderId: { in: ids } } } })
-        : prisma.inboundSerial.count({ where: { line: { order: base } } }),
+        ? prisma.inboundSerial.count({ where: { line: { orderId: { in: ids } }, ...(snSet.size ? { sn: { in: [...snSet] } } : {}) } })
+        : prisma.inboundSerial.count({ where: { line: { order: base }, ...(snSet.size ? { sn: { in: [...snSet] } } : {}) } }),
     emptyOrders: (ids: string[] | null) =>
       ids
         ? prisma.inboundOrder.count({ where: { AND: [{ id: { in: ids } }, { lines: { none: { serials: { some: {} } } } }] } })
@@ -181,8 +214,8 @@ export async function fetchHistory(f: HistoryFilter, opts: { take: number; skip?
         .then((r) => r.map((x) => x.id)),
     serials: (ids: string[] | null) =>
       ids
-        ? prisma.outboundSerial.count({ where: { line: { orderId: { in: ids } } } })
-        : prisma.outboundSerial.count({ where: { line: { order: base } } }),
+        ? prisma.outboundSerial.count({ where: { line: { orderId: { in: ids } }, ...(snSet.size ? { sn: { in: [...snSet] } } : {}) } })
+        : prisma.outboundSerial.count({ where: { line: { order: base }, ...(snSet.size ? { sn: { in: [...snSet] } } : {}) } }),
     emptyOrders: (ids: string[] | null) =>
       ids
         ? prisma.outboundOrder.count({ where: { AND: [{ id: { in: ids } }, { lines: { none: { serials: { some: {} } } } }] } })
@@ -222,10 +255,10 @@ export async function fetchHistory(f: HistoryFilter, opts: { take: number; skip?
   // 同一张单拆出来的行在这几步里始终相邻：展开是按明细顺序连排推进数组的，
   // 而 `Array.prototype.sort` 稳定 —— 比较器对同单各行返回 0，它们的相对次序不会被打乱。
   const rows = [
-    ...ins.flatMap((o) => expandOrder(o, 'IN')),
-    ...inUnconfirmed.flatMap((o) => expandOrder(o, 'IN')),
-    ...outs.flatMap((o) => expandOrder(o, 'OUT')),
-    ...outUnconfirmed.flatMap((o) => expandOrder(o, 'OUT')),
+    ...ins.flatMap((o) => expandOrder(o, 'IN', snSet)),
+    ...inUnconfirmed.flatMap((o) => expandOrder(o, 'IN', snSet)),
+    ...outs.flatMap((o) => expandOrder(o, 'OUT', snSet)),
+    ...outUnconfirmed.flatMap((o) => expandOrder(o, 'OUT', snSet)),
   ].sort(compareRows);
 
   let [inRows, outRows] = await counts;

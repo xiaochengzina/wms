@@ -49,7 +49,7 @@ async function peekPartnerCode(type: 'SUPPLIER' | 'CUSTOMER' | 'BOTH') {
   return `${prefix}${String((await maxPartnerCode(prisma, prefix)) + 1).padStart(4, '0')}`;
 }
 
-async function nextPartnerCode(tx: Tx, type: 'SUPPLIER' | 'CUSTOMER' | 'BOTH') {
+export async function nextPartnerCode(tx: Tx, type: 'SUPPLIER' | 'CUSTOMER' | 'BOTH') {
   const prefix = codePrefix(type);
   return `${prefix}${String((await maxPartnerCode(tx, prefix)) + 1).padStart(4, '0')}`;
 }

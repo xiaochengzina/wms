@@ -103,7 +103,7 @@ export interface HistoryRow {
  *    走接口建不出这种单（12 种类型的明细都要求数量 = 序列号个数，见 `shared/constants.ts` 的 `requireSn`），
  *    只剩老库、自检造的桩单、对接方直接写库。宁可显示"50 台待分配"，也不能让这张单从记录里消失。
  */
-export function expandOrder(o: OrderRow, direction: 'IN' | 'OUT'): HistoryRow[] {
+export function expandOrder(o: OrderRow, direction: 'IN' | 'OUT', onlySns?: Set<string>): HistoryRow[] {
   const orderRemark = handlerFromRemark(o.remark).remark ?? '';
   const shell = {
     orderId: o.id,
@@ -143,6 +143,12 @@ export function expandOrder(o: OrderRow, direction: 'IN' | 'OUT'): HistoryRow[] 
     }));
   });
 
+  // 批量序列号查找时只留命中的那几台，但「同单」的序号与总数**仍按整单算**
+  // （`3/625` 说的是这台在原始那张单里的位置，不是"筛完剩几台"—— 后者会让人以为单据被改小了）
+  const numbered = cells.map((c, i) => ({ ...c, snIndex: i + 1 }));
+  const picked = onlySns && onlySns.size ? numbered.filter((c) => onlySns.has(String(c.sn).toUpperCase())) : numbered;
+  if (onlySns && onlySns.size && picked.length === 0) return [];
+
   if (cells.length === 0) {
     // 没有可落位的序列号：数量取明细声明的台数（草稿常只填台数），金额只能是整单合计
     const declaredQty = (o.lines ?? []).reduce((sum: number, l: OrderLine) => sum + l.qty, 0) || o.totalQty;
@@ -161,11 +167,11 @@ export function expandOrder(o: OrderRow, direction: 'IN' | 'OUT'): HistoryRow[] 
     ];
   }
 
-  return cells.map((c, i) => ({
+  return picked.map((c) => ({
     ...shell,
     id: `${o.id}#${c.sn}`,
     sn: c.sn,
-    snIndex: i + 1,
+    snIndex: c.snIndex,
     snCount: cells.length,
     qty: 1,
     amountCents: c.amountCents,

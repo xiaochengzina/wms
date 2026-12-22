@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { nextPartnerCode } from './partners.ts';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { prisma, writeTx } from '../db.ts';
@@ -24,6 +25,12 @@ const orderSchema = z.object({
   // 加一种出库原因要改三处，漏一处就是"前端能提交、后端 400"）
   type: z.enum(OUTBOUND_TYPE_KEYS).default('SALE'),
   partnerId: z.string().optional().nullable(),
+  /**
+   * 0.2.1：出库时直接写一个档案里还没有的客户名，系统顺手建客户档案。
+   * 建在**同一个写事务里**（见下面的 writeTx）—— 分两步就会留下
+   * 「客户建了、出库失败」的孤儿档案，而那种残留没人会去清。
+   */
+  partnerName: z.string().trim().max(60).optional().nullable(),
   warehouseId: z.string().min(1, '请选择仓库'),
   targetWarehouseId: z.string().optional().nullable(),
   bizDate: z.string().optional().nullable(),
@@ -80,7 +87,19 @@ async function validateRefs(body: z.infer<typeof orderSchema>, excludeOrderId?: 
   // 出库 / 借出 / 送修都必须挂客户：待还清单的「借给」和对账都靠这个字段
   // （"哪几种必须挂"写在 shared/constants.ts 的 requiresPartner 上，前端必填标记读同一份）
   if (outboundRequiresPartner(body.type)) {
-    if (!body.partnerId) throw badRequest(`「${OUTBOUND_TYPES[body.type]?.label ?? body.type}」必须选择客户，请先到「客户管理」新建`);
+    if (!body.partnerId && !body.partnerName) {
+      throw badRequest(`「${OUTBOUND_TYPES[body.type]?.label ?? body.type}」必须选择客户，或直接输入一个新的客户名称`);
+    }
+  }
+
+  const wantedPartnerName = String(body.partnerName ?? '').trim();
+  if (wantedPartnerName && !body.partnerId) {
+    // 同名档案已存在就复用它：客户名没有唯一约束，不查就会一年建出五个「张三」
+    const hit = await prisma.partner.findFirst({ where: { name: wantedPartnerName } });
+    if (hit) {
+      if (hit.type === 'SUPPLIER') throw badRequest(`「${hit.name}」是供应商，不能挂到出库单上`);
+      if (!hit.active) throw badRequest(`客户「${hit.name}」已停用，请重新选择`);
+    }
   }
 
   if (body.partnerId) {
@@ -194,16 +213,30 @@ export default async function outboundRoutes(app: FastifyInstance) {
       throw forbidden(`${meta.label ?? body.type}需要「${meta.minPermission}」权限，你不能直接开这种单`);
     }
     await validateRefs(body);
+    // 名字要在本handler里再取一次：`validateRefs` 里那份只管"同名档案是不是供应商/已停用"，
+    // 而这里要的是"没有 partnerId 时该建/复用哪一个"（两者跨函数，不共享变量）
+    const wantedPartnerName = String(body.partnerName ?? '').trim();
     const { rows, totalQty, totalAmount } = normalizeLines(body.lines, body.type);
 
     const order = await writeTx(async (tx) => {
+      // 名字 → 档案：在事务里做，与单据同生同灭
+      let partnerIdForOrder: string | null = body.partnerId || null;
+      if (!partnerIdForOrder && wantedPartnerName) {
+        const same = await tx.partner.findFirst({ where: { name: wantedPartnerName } });
+        partnerIdForOrder = same
+          ? same.id
+          : (await tx.partner.create({
+              data: { name: wantedPartnerName, type: 'CUSTOMER', code: await nextPartnerCode(tx, 'CUSTOMER') },
+            })).id;
+      }
+
       const orderNo = await nextOrderNo(tx, 'CK');
       const created = await tx.outboundOrder.create({
         data: {
           orderNo,
           type: body.type,
           status: 'DRAFT',
-          partnerId: body.partnerId || null,
+          partnerId: partnerIdForOrder,
           warehouseId: body.warehouseId,
           // 调拨目标仓是自己的列（以前塞在 extra 的 JSON 里，查不了也加不了索引）
           targetWarehouseId: body.targetWarehouseId || null,

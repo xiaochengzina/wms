@@ -3,6 +3,7 @@
  *
  * 卡片在桌面上 `position: sticky`（左列比它高得多，跟着滚才不会右下空到底），窄屏不粘。
  */
+import { useState } from 'react';
 import { Button, Card, Divider, Flex, Input, Radio, Select, Typography, theme } from 'antd';
 import { ScanOutlined } from '@ant-design/icons';
 import { useIsMobile } from '../../hooks/useIsMobile';
@@ -10,12 +11,16 @@ import { Money } from '../../ui/Bits';
 import { OUTBOUND_TYPES } from '@shared/constants';
 import { TYPE_KEYS, type SnGroup } from './types';
 
+/** 下拉里那条「＋ 新建客户」的 value 前缀（不是真客户 id，提交时换成 partnerName 发给后端） */
+const NEW_PREFIX = 'new:';
+
 export default function ReasonCard({
   type,
   onTypeChange,
   needPartner,
   partnerOptions,
   partnerId,
+  onNewPartnerName,
   onPartnerChange,
   optionsPending,
   optionsFetching,
@@ -41,6 +46,8 @@ export default function ReasonCard({
   needPartner: boolean;
   partnerOptions: { value: string; label: string }[];
   partnerId: string | undefined;
+  /** 输入了一个不存在的客户名 → 出库时由服务端顺手建档案（不必先去客户管理点一遍） */
+  onNewPartnerName: (name: string | undefined) => void;
   onPartnerChange: (v?: string) => void;
   optionsPending: boolean;
   optionsFetching: boolean;
@@ -63,6 +70,8 @@ export default function ReasonCard({
 }) {
   const { token } = theme.useToken();
   const isMobile = useIsMobile();
+  /** 正在输入但档案里没有的名字：非空时下拉顶上多一条「＋ 新建客户」 */
+  const [typed, setTyped] = useState('');
 
   return (
     <Card
@@ -108,9 +117,23 @@ export default function ReasonCard({
               optionFilterProp="label"
               placeholder={partnerOptions.length ? '选择客户' : '暂无客户档案，先去客户管理新建'}
               value={partnerId}
-              onChange={onPartnerChange}
+              onChange={(v) => {
+                const val = String(v ?? '');
+                if (val.startsWith(NEW_PREFIX)) {
+                  onPartnerChange(undefined);
+                  onNewPartnerName(val.slice(NEW_PREFIX.length));
+                } else {
+                  onPartnerChange(val || undefined);
+                  onNewPartnerName(undefined);
+                }
+              }}
               loading={optionsPending}
-              options={partnerOptions}
+              onSearch={(v) => setTyped(v.trim())}
+              options={
+                typed && !partnerOptions.some((o) => o.label === typed)
+                  ? [{ value: NEW_PREFIX + typed, label: `＋ 新建客户「${typed}」` }, ...partnerOptions]
+                  : partnerOptions
+              }
               notFoundContent={
                 optionsFetching ? (
                   '加载中…'

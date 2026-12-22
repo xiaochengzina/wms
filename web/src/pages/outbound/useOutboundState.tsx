@@ -31,6 +31,8 @@ export function useOutboundState() {
   /** 调拨的目标仓库（type=TRANSFER 时必填） */
   const [targetWarehouseId, setTargetWarehouseId] = useState<string | undefined>();
   const [partnerId, setPartnerId] = useState<string | undefined>();
+  /** 输入了档案里没有的客户名 → 交给出库接口顺手建档案（0.2.1） */
+  const [partnerName, setPartnerName] = useState<string | undefined>();
   const [remark, setRemark] = useState('');
   const [scanOpen, setScanOpen] = useState(false);
   const [result, setResult] = useState<DoneResult | null>(null);
@@ -56,7 +58,7 @@ export function useOutboundState() {
         .map((p) => ({ value: p.id, label: p.name })),
     [options.data],
   );
-  const partnerName = partnerOptions.find((p) => p.value === partnerId)?.label;
+  const chosenPartnerName = partnerName ?? partnerOptions.find((p) => p.value === partnerId)?.label;
 
   /** 扫码 → 去抖 → 预检 → 核对，三步连同超限/失败的判断都在这个 hook 里 */
   const resolveView = useSnResolve(snText, { view: 'outbound' });
@@ -118,7 +120,7 @@ export function useOutboundState() {
     problems.length === 0 &&
     !mixedWarehouse &&
     !!warehouseId &&
-    (!needPartner || !!partnerId) &&
+    (!needPartner || !!partnerId || !!partnerName) &&
     (!needTargetWarehouse || !!targetWarehouseId);
 
   /** 核对结果上方的提示条（全绿时不占位，让表格通栏） */
@@ -138,6 +140,7 @@ export function useOutboundState() {
       const order = await api.post<{ orderNo: string }>('/outbound', {
         type,
         partnerId: needPartner ? partnerId ?? null : null,
+        ...(needPartner && !partnerId && partnerName ? { partnerName } : {}),
         targetWarehouseId: needTargetWarehouse ? targetWarehouseId ?? null : null,
         warehouseId,
         remark: remark.trim() || null,
@@ -172,7 +175,7 @@ export function useOutboundState() {
           </Typography.Text>
           {needPartner && (
             <Typography.Text>
-              往来单位：<b>{partnerName ?? '未选（可不填）'}</b>
+              往来单位：<b>{chosenPartnerName ?? '未选（可不填）'}</b>
             </Typography.Text>
           )}
           {type === 'SALE' && (
@@ -224,6 +227,8 @@ export function useOutboundState() {
     partnerOptions,
     partnerId,
     onPartnerChange: setPartnerId,
+    partnerName,
+    onNewPartnerName: setPartnerName,
     targetWarehouseId,
     onTargetWarehouseChange: setTargetWarehouseId,
     // 目标仓库下拉排除正在发货的那个仓库（同仓调拨没有意义），口径只在这一处

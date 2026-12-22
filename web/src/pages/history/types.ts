@@ -64,6 +64,8 @@ export interface FlowForm {
   status: string;
   type: string;
   keyword: string;
+  /** 批量序列号原文（粘贴的一列）；提交前用 `parseSns` 切成数组 */
+  sns: string;
   range: [Dayjs | null, Dayjs | null] | null;
 }
 
@@ -72,7 +74,12 @@ export interface MoveForm {
   range: [Dayjs | null, Dayjs | null] | null;
 }
 
-export const INITIAL_FLOW: FlowForm = { direction: 'ALL', status: 'ALL', type: 'ALL', keyword: '', range: null };
+export const INITIAL_FLOW: FlowForm = { direction: 'ALL', status: 'ALL', type: 'ALL', keyword: '', sns: '', range: null };
+
+/** 批量序列号的分隔：逗号/分号/空白/换行都算（从 Excel 粘一列最常见） */
+export function parseSns(text: string | undefined): string[] {
+  return [...new Set(String(text ?? '').split(/[,，;；s]+/).map((s) => s.trim().toUpperCase()).filter(Boolean))];
+}
 export const INITIAL_MOVE: MoveForm = { keyword: '', range: null };
 
 /** 状态筛选：后端支持 ALL / VALID（排除作废）/ CANCELLED（只看作废） */

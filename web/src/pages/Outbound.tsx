@@ -79,6 +79,7 @@ export default function Outbound() {
             partnerOptions={s.partnerOptions}
             partnerId={s.partnerId}
             onPartnerChange={s.onPartnerChange}
+            onNewPartnerName={s.onNewPartnerName}
             optionsPending={s.options.isPending}
             optionsFetching={s.options.isFetching}
             onGoCustomers={s.goCustomers}

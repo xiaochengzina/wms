@@ -291,6 +291,50 @@ async function main() {
   });
   check('出库不挂客户被拒绝', expectFail(noPartner, '必须选择客户'), JSON.stringify(noPartner.data));
 
+  // ------------------------------------------------ 出库直接写客户名（0.2.1 顺手建档案）
+  {
+    const pnSn = `E2EPN${Date.now().toString(36).toUpperCase().slice(-6)}`;
+    const pnName = `回归新建客户${Date.now().toString(36).toUpperCase().slice(-5)}`;
+    // 用**独立型号**建这两台：复用共享的 productId 会把后面几条"库存计数"的绝对值顶高，
+    // 症状是"出库后库存 -1 实际 3"—— 红的是别人的断言，查起来要绕一大圈
+    const pnModel = `E2E 建档测试机${Date.now().toString(36).toUpperCase().slice(-5)}`;
+    const mk = (sn) => call('/inbound/quick', 'POST', {
+      model: pnModel, cpu: 'I9-14900', gpu: 'RTX4080', ram: '32G', disk: '1T',
+      costYuan: 9000, sn, warehouseId, allowNoLocation: true,
+    });
+    const first = await mk(pnSn);
+    const pnProduct = first.data?.product?.id;
+    if (!pnProduct) check('批量建档的前提交代：独立型号的机器建出来了', false, JSON.stringify(first.data?.message ?? first.status));
+    const before = (await call(`/partners?q=${encodeURIComponent(pnName)}`)).data?.total ?? 0;
+    const outByName = await call('/outbound', 'POST', {
+      type: 'SALE',
+      warehouseId,
+      partnerName: pnName,
+      lines: [{ productId: pnProduct, qty: 1, unitPriceCents: 150000, snList: [pnSn] }],
+    });
+    check('只给 partnerName 也能出库（不再要求先去客户管理建一遍）',
+      outByName.status === 200 && !!outByName.data?.id, JSON.stringify(outByName.data?.message ?? outByName.status));
+    const after = await call(`/partners?q=${encodeURIComponent(pnName)}`);
+    check('客户档案被自动建出来', before === 0 && (after.data?.total ?? 0) === 1,
+      JSON.stringify({ before, after: after.data?.total }));
+    const linked = (await call(`/outbound/${outByName.data?.id}`)).data;
+    check('单据挂的就是那个新建客户', linked?.partner?.name === pnName, JSON.stringify(linked?.partner?.name));
+
+    // 同名再来一单：必须复用同一个档案，不能一年建出五个「张三」
+    const pnSn2 = `${pnSn}B`;
+    await mk(pnSn2);
+    const out2 = await call('/outbound', 'POST', {
+      type: 'SALE', warehouseId, partnerName: pnName,
+      lines: [{ productId: pnProduct, qty: 1, unitPriceCents: 150000, snList: [pnSn2] }],
+    });
+    const stillOne = (await call(`/partners?q=${encodeURIComponent(pnName)}`)).data?.total ?? 0;
+    check('第二次同名出库复用档案（不重复建客户）',
+      out2.status === 200 && stillOne === 1, JSON.stringify({ status: out2.status, total: stillOne }));
+    check('两次挂的是同一个客户 id',
+      (await call(`/outbound/${out2.data?.id}`)).data?.partnerId === linked?.partnerId,
+      JSON.stringify({ a: linked?.partnerId }));
+  }
+
   const offCust = await call('/partners', 'POST', { type: 'CUSTOMER', name: '回归测试客户（停用）' });
   await call(`/partners/${offCust.data.id}`, 'PUT', { active: false });
   const stoppedPartner = await call('/outbound', 'POST', {
@@ -1408,6 +1452,35 @@ async function main() {
     (bySnHist.data?.items ?? []).some((x) => x.sn === SN_HOLD),
     JSON.stringify({ total: bySnHist.data?.total, sns: (bySnHist.data?.items ?? []).map((x) => x.sn) }),
   );
+
+  // ------------------------------------------------ 批量序列号查找（0.2.1 新增）
+  {
+    const pool = (await call('/stock/serials?pageSize=3')).data?.items ?? [];
+    const two = pool.map((x) => x.sn).filter(Boolean).slice(0, 2);
+    if (two.length < 2) {
+      check('批量查找的前提交代：至少有两台机器可用', false, `只有 ${two.length} 台`);
+    } else {
+      // 大小写混排 + 换行 + 重复：解析必须归一（库里存的是大写）
+      const messy = `${two[0]}\n, ${two[1].toLowerCase()} ,${two[0]}`;
+      const multi = await call(`/history?sns=${encodeURIComponent(messy)}&pageSize=50`);
+      const got = (multi.data?.items ?? []).map((x) => x.sn);
+      check('批量序列号：粘一列（换行/逗号/大小写混排/重复）能查到，且只回命中的那几台',
+        multi.status === 200 && two.every((sn) => got.includes(sn)) && got.length === multi.data?.total,
+        JSON.stringify({ status: multi.status, total: multi.data?.total, got: got.slice(0, 4) }));
+      // 关键区别于关键字：一张几百台的单**不该整单展开**，只列命中的号
+      const oneSn = two[0];
+      const single = await call(`/history?sns=${encodeURIComponent(oneSn)}`);
+      check('批量查找不会把整单摊出来（命中 1 个号就只有 1 行）',
+        (single.data?.items ?? []).every((x) => x.sn === oneSn) && (single.data?.items ?? []).length === 1,
+        JSON.stringify((single.data?.items ?? []).map((x) => x.sn)));
+      const none = await call('/history?sns=ZZZ%20NOT%20A%20REAL%20SN');
+      check('查不到的号返回空而不是报错', none.status === 200 && none.data?.total === 0, `${none.status} ${none.data?.total}`);
+      const tooMany = await call(`/history?sns=${Array.from({ length: 501 }, (_, i) => `OVER${i}`).join(',')}`);
+      check('超过 500 个被拒并说清上限（不静默截断）',
+        tooMany.status === 400 && String(tooMany.data?.message ?? '').includes('500'),
+        JSON.stringify(tooMany.data?.message ?? tooMany.status));
+    }
+  }
 
   // 出库侧的占位：同一台机器不能同时出现在两张出库草稿里
   const freeStock = await call('/stock/serials?status=IN_STOCK&pageSize=50');
