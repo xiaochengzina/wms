@@ -252,6 +252,7 @@ import { dateRange, endOfDay, startOfDay, toDate } from '../src/server/lib/http.
 import { buildHistorySheet } from '../src/server/routes/history/sheets.ts';
 import { exportColumnsOf, HISTORY_COLUMN_KEYS, HISTORY_EXPORT_COLUMNS, parseHiddenColumns } from '../src/shared/history-columns.ts';
 import { decodeRegValue, psArgv } from '../src/server/services/autostart.ts';
+import { snTokens } from '../src/shared/sn-list.ts';
 
 const LAUNCHER = 'D:\\WMS\\WMS-Tray.exe';
 /** 现场默认值：什么都没开。逐个覆盖想要的部分，读起来才像"这台机器现在是什么样" */
@@ -813,4 +814,20 @@ test('每个出库类型都必须自己声明机器出库后的状态', () => {
   assert.equal(OUTBOUND_TYPES.OTHER.serialStatus, 'SOLD');
   assert.ok((RETURN_INBOUND_STATUS.RETURN ?? []).includes('SOLD'),
     'SOLD 必须还能走退货入库，否则盘亏找到的机器收不回来');
+});
+
+test('批量序列号只有一份切分实现，且必须认换行', () => {
+  // 2026-12-22：前端那份把 `\s` 写丢成字面量 `s`（在编辑器里看不见，类型也照样对），
+  // 于是粘 300 个号界面说「按 1 个序列号查」——查询结果却是对的（后端那份没坏），
+  // 只剩一个骗人的数字，顺带把"超过 500 请分批"那道提醒一起弄失效。
+  // 由 test:walk 的「批量序列号」流程第一次跑到界面层时撞出来。
+  assert.deepEqual(snTokens('a1\nb2, c3；d4；e5'), ['A1', 'B2', 'C3', 'D4', 'E5']);
+  assert.deepEqual(snTokens([' a1 ', 'A1', '', 'b2']), ['A1', 'B2']);
+  assert.deepEqual(snTokens(''), []);
+  assert.deepEqual(snTokens(undefined), []);
+  // 光钉行为不够（两份实现可以各自都对）——再钉"只剩一份"：
+  // 这两个文件里谁再自己写一条切分正则，这条就地红。
+  for (const f of ['web/src/pages/history/types.ts', 'src/server/routes/history/query.ts']) {
+    assert.ok(!fs.readFileSync(f, 'utf8').includes('.split('), `${f} 里又出现了一份自己的切分实现`);
+  }
 });

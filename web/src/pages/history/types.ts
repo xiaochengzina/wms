@@ -4,6 +4,7 @@ import type { ReactNode } from 'react';
 import { App as AntApp } from 'antd';
 import type { Dayjs } from 'dayjs';
 import { INBOUND_TYPES, LIMITS, OUTBOUND_TYPES } from '@shared/constants';
+import { snTokens } from '@shared/sn-list';
 
 
 /** 后端导出接口的条数上限（超过只给最近的一部分） */
@@ -76,9 +77,13 @@ export interface MoveForm {
 
 export const INITIAL_FLOW: FlowForm = { direction: 'ALL', status: 'ALL', type: 'ALL', keyword: '', sns: '', range: null };
 
-/** 批量序列号的分隔：逗号/分号/空白/换行都算（从 Excel 粘一列最常见） */
+/**
+ * 批量序列号的分隔：逗号/分号/空白/换行都算（从 Excel 粘一列最常见）。
+ * 口径在 `@shared/sn-list`，与后端 `/history?sns=` 共用一份 —— 这句「按 N 个序列号查」的 N
+ * 和界面那句"超过 500 个请分批"都必须数出与后端同一个集合，各写一条正则就会漂。
+ */
 export function parseSns(text: string | undefined): string[] {
-  return [...new Set(String(text ?? '').split(/[,，;；s]+/).map((s) => s.trim().toUpperCase()).filter(Boolean))];
+  return snTokens(text);
 }
 export const INITIAL_MOVE: MoveForm = { keyword: '', range: null };
 

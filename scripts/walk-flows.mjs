@@ -2380,8 +2380,11 @@ export const FLOWS = [
       await t.fill('/history', '粘贴一列序列号', sns.join('\n'));
       await t.tap('/history', '查询');
       const hinted = await until(async () => {
-        const txt = await t.page.locator('.ant-card').first().innerText();
-        return txt.includes(`按 ${sns.length} 个序列号查`);
+        // 空白必须归一化再比：那句文案是「按 <b class="wms-num">3</b> 个序列号查」，
+        // 而 `innerText` 会在数字两侧多吐一个空格（实测本轮：行数和接口条数都对上了，
+        // 只有这一句判据红 —— 红的是断言的写法，不是界面）。
+        const txt = (await t.page.locator('.ant-card').first().innerText()).replace(/\s+/g, '');
+        return txt.includes(`按${sns.length}个序列号查`);
       });
       if (!hinted) t.fail(`粘了 ${sns.length} 个号，界面那句"按 ${sns.length} 个序列号查"没出现`);
 

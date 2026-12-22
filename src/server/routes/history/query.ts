@@ -2,6 +2,7 @@ import { Prisma } from '@prisma/client';
 import { prisma } from '../../db.ts';
 import { badRequest, endOfDay, toDate } from '../../lib/http.ts';
 import { LIMITS } from '../../../shared/constants.ts';
+import { snTokens } from '../../../shared/sn-list.ts';
 import { expandOrder, include, type HistoryRow, type OrderRow } from './row.ts';
 import { z } from 'zod';
 
@@ -146,12 +147,13 @@ function compareRows(a: HistoryRow, b: HistoryRow): number {
  */
 /**
  * 解析批量序列号入参：逗号 / 空格 / 换行都行（从 Excel 粘一列最常见）。
+ * 切分本身在 `src/shared/sn-list.ts` —— 界面那句「按 N 个序列号查」用的是同一份，
+ * 各写一条正则就会漂（漂成什么样见那里）。这里只加"超上限报 400"这一件事。
  * 去重、转大写（库里存的就是大写），超过 `LIMITS.serialResolve` 直接 400 ——
  * 不拦的话一次粘两万条会把 `sn IN (...)` 撑到 Prisma 拆分器的线上（P2029 那一类）。
  */
 export function parseSnsFilter(raw: unknown): Set<string> {
-  const parts = Array.isArray(raw) ? raw : String(raw ?? '').split(/[,，;；\s]+/);
-  const list = [...new Set(parts.map((s) => String(s).trim().toUpperCase()).filter(Boolean))];
+  const list = snTokens(raw);
   if (list.length > LIMITS.serialResolve) {
     throw badRequest(`一次最多查 ${LIMITS.serialResolve} 个序列号，当前 ${list.length} 个，请分批`);
   }
