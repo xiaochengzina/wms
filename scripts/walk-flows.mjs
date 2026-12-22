@@ -2351,7 +2351,9 @@ export const FLOWS = [
       await t.tap('/history', '列');
       const pop2 = t.page.locator('.ant-popover:not(.ant-popover-hidden)').first();
       await pop2.waitFor({ timeout: 20_000 });
-      await pop2.getByRole('button', { name: /全部显示/ }).click({ timeout: 10_000 });
+      // 走 `tapOverlay` 而不是裸 click：这颗按钮以前被点了却从不记账，
+      // 于是它一旦进入台账扫描就成了"没人操作过的控件"（红的是工装漏记，不是界面缺功能）
+      await t.tapOverlay('/history', '全部显示');
       await t.page.waitForTimeout(700);
       const back = await heads();
       if (back.length !== before.length) t.fail(`点「全部显示」之后是 ${back.length} 列，应回到 ${before.length}`);

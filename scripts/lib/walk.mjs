@@ -1164,6 +1164,31 @@ export function makeToolkit({ page, role, ledger, apiCall, apiCallPost, baseUrl,
       }
       return ref;
     },
+    /**
+     * 点**浮层**（`.ant-popover`）里的按钮并记账 —— `tapModal` 只覆盖 modal 与 drawer。
+     *
+     * 为什么需要它：勾列面板里那颗「全部显示」一直被流程用裸 `click()` 点，
+     * 于是它"被点过"这件事在台账里不存在。平时浮层收起、它不进扫描，看不出问题；
+     * 一旦有别的行为把浮层摊开（本轮新加的流程就是），它立刻变成一条
+     * "界面看得见却没人操作过"的欠账，而 bless 掉它是错的 —— 那不是欠账，是记账漏了。
+     */
+    async tapOverlay(scopeKey, label) {
+      const sel = '.ant-popover:not(.ant-popover-hidden)';
+      const items = await inventory(page, sel);
+      ledger.observe(scopeKey, role, items);
+      const hit = items.find((i) => i.kind === '按钮' && norm(i.label).includes(norm(label)));
+      if (!hit) {
+        throw new Error(
+          `[${role}] 浮层里找不到按钮「${label}」｜现有：` +
+          (items.filter((i) => i.kind === '按钮').map((i) => i.label).join(' / ') || '（这个浮层里没有按钮）'),
+        );
+      }
+      await page.locator(`${sel} button`).filter({ hasText: hit.label }).first().click({ timeout: WAIT });
+      if (!ledger.touch(scopeKey, hit.key, role)) {
+        throw new Error(`[${role}] 点了浮层里的「${label}」却记不进台账（键 ${hit.key}）`);
+      }
+      return hit;
+    },
     async waitForOverlayGone() {
       await page
         .waitForSelector('.ant-modal-wrap:visible, .ant-drawer-open', { state: 'hidden', timeout: 12_000 })
