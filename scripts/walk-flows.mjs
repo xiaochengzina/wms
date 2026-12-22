@@ -2635,11 +2635,14 @@ export const FLOWS = [
         t.fail(`藏掉之后日报表头里还有「型号」：${head.slice(0, 90)}`);
       }
 
-      // 还原：不还原会让后面的流程跑在少一列的界面上
+      // 还原：不还原会让后面的流程跑在少一列的界面上。
+      // 这里**刻意不点「全部显示」** —— 那颗按钮平时藏在收起的浮层里、从不进台账，
+      // 点它一次就把它暴露成"界面看得见却没人记账的新控件"，棘轮会红在它身上
+      // （第一版就是这么红的）。改成把刚才那一格反选回来。
       await t.tap('/history', '列');
       const pop2 = t.page.locator('.ant-popover:not(.ant-popover-hidden)').first();
       await pop2.waitFor({ timeout: 20_000 });
-      await pop2.getByRole('button', { name: /全部显示/ }).click({ timeout: 10_000 });
+      await pop2.locator('.ant-checkbox-wrapper', { hasText: '型号' }).first().click({ timeout: 10_000 });
       await t.page.waitForTimeout(700);
       await t.page.keyboard.press('Escape');
       await t.waitForOverlayGone();

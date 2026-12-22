@@ -952,6 +952,11 @@ if (!READONLY) await step('outbound-submit', async () => {
       errors.push(`[outbound] 出库完成后客户框里还挂着「${custShown}」，应清空回「选择客户」`);
     }
   }
+  // 这张卡现在和入库那两张一样自己收场（3 秒倒计时 / 输入框一动就收）。
+  // 判据是"它确实没了"，不是"页面上还有"—— 留在原地会被读成下一台的结果
+  const gone = await until(async () => !(await page.getByText(/完成，共 \d+ 台/).first().isVisible().catch(() => false)));
+  if (!gone) errors.push('[outbound] 出库成功卡 6 秒后还挂在页面上（没有自动消失？）');
+
   const custCreated = await apiGet(`/partners?q=${encodeURIComponent(newCust)}`);
   if ((custCreated?.total ?? 0) !== 1) {
     errors.push(`[outbound] 新建客户「${newCust}」没被建出来（接口查到 ${custCreated?.total} 条）`);

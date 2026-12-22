@@ -7,9 +7,10 @@
  * 这个文件只管装配：状态在 [outbound/useOutboundState.tsx](file:///D:/Dev/wms/web/src/pages/outbound/useOutboundState.tsx)，
  * 三张卡分别在同目录 `ScanCard` / `VerifyCard` / `ReasonCard`，常量与分组类型在 `outbound/types.ts`。
  */
-import { Alert, Col, Row, Typography } from 'antd';
+import { Alert, Col, Flex, Row, Typography } from 'antd';
 import CameraScanner from '../components/CameraScanner';
 import PageContainer from '../ui/PageContainer';
+import AutoDismiss from '../ui/AutoDismiss';
 import ReasonCard from './outbound/ReasonCard';
 import ScanCard from './outbound/ScanCard';
 import VerifyCard from './outbound/VerifyCard';
@@ -27,7 +28,20 @@ export default function Outbound() {
           closable
           onClose={s.clearResult}
           style={{ marginBottom: 16 }}
-          title={`${s.result.label}完成，共 ${s.result.count} 台`}
+          title={
+            <Flex align="center" justify="space-between" gap={10}>
+              <span>
+                {`${s.result.label}完成，共 ${s.result.count} 台`}
+              </span>
+              {/*
+                和入库那两张结果卡同一个收场方式：3 秒圆环倒计时走完自己消失，
+                输入框一有动静立刻收。这张卡挂在扫码框正上方，
+                一直钉在那儿会被读成"下一台的结果"（他报的原话是"会误导其它人"）。
+                手动关闭的 × 仍然留着。
+              */}
+              <AutoDismiss onDismiss={s.clearResult} />
+            </Flex>
+          }
           description={
             <Typography.Text type="secondary" style={{ fontSize: 13 }}>
               单据号{' '}
