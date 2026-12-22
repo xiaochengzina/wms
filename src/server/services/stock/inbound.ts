@@ -152,7 +152,14 @@ async function confirmInboundTx(tx: Tx, orderId: string, ctx: OpCtx) {
     const fixedRemark = line.remark ?? order.remark;
     // 成本与备注"没有新值就保留机器原来的"，这会让同一批里出现不同的 update 数据，
     // 所以分组键必须带上这两项 —— 键相同才允许合并成一条语句
-    const key = `${line.productId}|${line.unitCostCents > 0 ? 1 : 0}|${fixedRemark ?? ''}`;
+    /**
+     * 分组键必须带上**成本的值本身**。
+     * 原来带的是 `unitCostCents > 0 ? 1 : 0`（只区分"有没有成本"），于是同一型号、
+     * 成本不同的两台会被并成一组，`data` 取第一台的那条 → 两台都被写成第一个成本。
+     * 2026-12-22 做「连扫收回」时被接口回归撞出来（两台 4100 / 5900 收回后都变成 4100）。
+     * 常见情况（整批同价）仍然并成一条语句，正确性优先于少一条语句。
+     */
+    const key = `${line.productId}|${line.unitCostCents}|${fixedRemark ?? ''}`;
     const data: Prisma.SerialItemUncheckedUpdateInput = {
       productId: line.productId,
       status: 'IN_STOCK',

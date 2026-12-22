@@ -5,15 +5,16 @@
  * mutation 的 onSuccess 里 resetFields，而相机扫码也要按落点写这张表单的 `sn` ——
  * 把 Form 实例搬进弹窗就得反过来暴露一个"重置/写入"句柄，那是为了搬家而新增的机制。
  */
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import {
-  Alert, Button, Form, Input, InputNumber, Modal, Select, Tooltip, Typography, theme,
+  Alert, Button, Form, Input, InputNumber, Modal, Segmented, Select, Tooltip, Typography, theme,
 } from 'antd';
 import type { FormInstance } from 'antd';
 import { CameraOutlined } from '@ant-design/icons';
 import type { ScreenData } from '../../types';
 import { LoadError } from '../../ui/Bits';
 import { unwrapScan } from '@shared/label-payload';
+import { ReturnBatchPanel } from './ReturnBatchPanel';
 
 const MONO = { fontFamily: "'JetBrains Mono', Consolas, 'Courier New', monospace" } as const;
 
@@ -47,6 +48,11 @@ export function ReturnModal({
   onScan: () => void;
 }) {
   const { token } = theme.useToken();
+  /**
+   * 两种收回方式共用这一个弹窗（入口不新增，`Inbound.tsx` 也已经顶在 400 行软上限上）：
+   * 一台一台退是「单台」，客户退回一整箱就切到「连扫收回」。
+   */
+  const [mode, setMode] = useState<'one' | 'batch'>('one');
   const retWarehouseId = Form.useWatch('warehouseId', form);
   const retLocations = useMemo(
     () => locations.filter((l) => l.warehouseId === retWarehouseId),
@@ -62,8 +68,33 @@ export function ReturnModal({
       okText="确认退货入库"
       confirmLoading={pending}
       destroyOnHidden
-      width={520}
+      // 连扫那半边自带提交按钮（它要按"能不能发"禁用），所以这一模式里不要弹窗底的按钮
+      footer={mode === 'batch' ? null : undefined}
+      width={mode === 'batch' ? 620 : 520}
     >
+      <Segmented
+        block
+        value={mode}
+        onChange={(v) => setMode(v as 'one' | 'batch')}
+        options={[
+          { value: 'one', label: '单台' },
+          { value: 'batch', label: '连扫收回' },
+        ]}
+        style={{ marginTop: 12 }}
+      />
+      {mode === 'batch' ? (
+        <ReturnBatchPanel
+          warehouses={warehouses}
+          locations={locations}
+          defaultWarehouseId={defaultWarehouseId}
+          screenIsError={screenIsError}
+          screenError={screenError}
+          screenRetrying={screenRetrying}
+          onRetry={onRetry}
+          onClose={onClose}
+        />
+      ) : (
+        <>
       <Alert
         type="info"
         showIcon
@@ -138,6 +169,8 @@ export function ReturnModal({
           <Input autoComplete="off" maxLength={500} placeholder="退货原因、原单据号等" />
         </Form.Item>
       </Form>
+        </>
+      )}
     </Modal>
   );
 }

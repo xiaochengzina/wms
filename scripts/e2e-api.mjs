@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cleanupDbUrl } from './lib/db-url.mjs';
+import { encryptLabelPayload, labelPayloadText } from '../src/shared/label-payload.ts';
 
 /**
  * 今天（**本地**日历天）的 YYYY-MM-DD。
@@ -1549,12 +1550,13 @@ async function main() {
     // 他点名的第②条：**不在库**的机器改档案也要记录（数据源是 SerialEdit，不是那对只在库才写的流水腿）
     const pid = await nowProduct();
     const sold = await call('/outbound', 'POST', {
-      type: 'SALE', warehouseId, partnerId: customerId,
+      confirm: true, type: 'SALE', warehouseId, partnerId: customerId,
       lines: [{ productId: pid, qty: 1, unitPriceCents: 610000, snList: [snE] }],
     });
-    if (sold.status !== 200) {
-      check('库内操作第②条的前提交代：这台能卖掉', false, JSON.stringify(sold.data?.message ?? sold.status));
-    }
+    const soldNow = (await call(`/stock/serial/${snE}`)).data?.status;
+    check('库内操作第②条的前提交代：这台真的已经售出（不在库）',
+      sold.status === 200 && soldNow === 'SOLD',
+      JSON.stringify({ status: sold.status, soldNow }));
     const e3 = await call(`/stock/serial/${snE}/edit`, 'POST', { remark: '回归：已售出后再改一次', reason: '已售出仍要留痕' });
     const r3 = (await editRows()).get(e3.data?.batch);
     check('不在库（已售出）的机器改档案，出入库记录里同样有一行',
@@ -1737,6 +1739,146 @@ async function main() {
     check('删掉之后列表里没有它（也不影响内置视图那几张）',
       del.status === 200 && !list3.mine?.some((v) => v.id === created.data?.id) && list3.builtin?.length === l0.builtin.length,
       JSON.stringify({ status: del.status, mine: list3.mine?.length }));
+  }
+
+  // ------------------------------------------------ 连扫收回（批量退货入库）
+  {
+    const t4 = Date.now().toString(36).toUpperCase().slice(-5);
+    const model = `E2E 连扫收回机${t4}`;
+    const snA = `E2ERBA${t4}`;
+    const snB = `E2ERBB${t4}`;
+    // 两台**不同成本**：验"留空逐台沿用各自当初入库成本"，而不是取第一台的值填整批
+    const mk = (sn, cost) => call('/inbound/quick', 'POST', {
+      model, cpu: 'R7-7735HS', gpu: '核显', ram: '16G', disk: '512G',
+      costYuan: cost, sn, warehouseId, allowNoLocation: true,
+    });
+    const mkA = await mk(snA, 4100);
+    await mk(snB, 5900);
+    // 先确认前提：两台的成本真的不同（`/inbound/quick` 可能按型号档案的成本盖掉这一格）
+    console.log('  · 前提诊断 两台入库后成本 =',
+      JSON.stringify(await Promise.all([snA, snB].map(async (sn) => (await call(`/stock/serial/${sn}`)).data?.costCents))));
+    // 型号 id 取建机返回里的那个：`/stock/serials?sns=` **不是过滤参数**（它会原样返回前 N 台），
+    // 拿它找这台机器会拿到 undefined，于是"先卖掉"这步静默失败，后面整段断言都在错的前提上跑
+    const pid = mkA.data?.product?.id;
+    if (!pid) check('连扫收回的前提交代：建机返回里有型号 id', false, JSON.stringify(mkA.data?.message ?? mkA.status));
+    const soldOut = await call('/outbound', 'POST', {
+      // `confirm: true` 才真的出库 —— 少了它只是建了一张草稿，机器仍在库，
+      // 后面整段"收回已售机器"就在错的前提上跑（本轮实测就是这么红的）
+      confirm: true,
+      type: 'SALE', warehouseId, partnerId: customerId,
+      lines: [
+        { productId: pid, qty: 1, unitPriceCents: 400000, snList: [snA] },
+        { productId: pid, qty: 1, unitPriceCents: 580000, snList: [snB] },
+      ],
+    });
+    /**
+     * 同一张单里同型号、两行不同成本 —— 这是那条缺陷**原本的入口**（Excel 批量入库每行一个价）。
+     * 引擎确认入库时按"数据完全相同"分组合并 `updateMany`，键里曾只带"成本有没有"，
+     * 于是第二台会被写成第一台的成本。只在新加的连扫收回上钉一颗钉子不够，这里也钉。
+     */
+    const m2 = `E2E 同型异价机${t4}`;
+    const snC = `E2ERTC${t4}`;
+    const snD = `E2ERTD${t4}`;
+    // 先建一台拿型号 id（这台**不进**下面那张单，否则"SN 已在系统里"会让确认失败、
+    // 于是断言打在草稿上 —— 上一版就是这么假红的）
+    const c1 = await call('/inbound/quick', 'POST', {
+      model: m2, cpu: 'Ultra7-155H', gpu: 'Arc A370', ram: '32G', disk: '1T',
+      costYuan: 7300, sn: `E2ERTZ${t4}`, warehouseId, allowNoLocation: true,
+    });
+    const pid2 = c1.data?.product?.id;
+    const twoLineDraft = await call('/inbound', 'POST', {
+      type: 'PURCHASE', warehouseId,
+      lines: [
+        { productId: pid2, qty: 1, unitCostCents: 730000, snList: [snD] },
+        { productId: pid2, qty: 1, unitCostCents: 810000, snList: [snC] },
+      ],
+    });
+    // `POST /inbound` 只建草稿（`confirm` 是出库那条的参数，入库这边没有），要再确认一次
+    const twoLine = await call(`/inbound/${twoLineDraft.data?.id}/confirm`, 'POST');
+    const costC = (await call(`/stock/serial/${snD}`)).data?.costCents;
+    const costD = (await call(`/stock/serial/${snC}`)).data?.costCents;
+    check('一张单里同型号两行不同成本，各自落各自的（不共用第一行的值）',
+      twoLine.status === 200 && twoLine.data?.status !== 'DRAFT'
+      && costC === 730000 && costD === 810000,
+      JSON.stringify({ status: twoLine.status, st: twoLine.data?.status, costC, costD, msg: twoLine.data?.message }));
+    if (twoLine.data?.id) await call(`/inbound/${twoLine.data.id}/cancel`, 'POST');
+
+    const soldStatus = {
+      [snA]: (await call(`/stock/serial/${snA}`)).data?.status,
+      [snB]: (await call(`/stock/serial/${snB}`)).data?.status,
+    };
+    check('连扫收回的前提交代：两台真的变成已售（不是只建了草稿）',
+      soldOut.status === 200 && soldStatus[snA] === 'SOLD' && soldStatus[snB] === 'SOLD',
+      JSON.stringify({ status: soldOut.status, soldStatus }));
+
+    const rb = await call('/inbound/return-batch', 'POST', {
+      sns: `${snA}\n${snB}`, warehouseId, remark: '回归：连扫收回一批',
+    });
+    check('一次收回两台（生成一张退货入库单）',
+      rb.status === 200 && rb.data?.qty === 2 && /^RK/.test(rb.data?.orderNo ?? ''),
+      JSON.stringify({ status: rb.status, qty: rb.data?.qty, orderNo: rb.data?.orderNo, msg: rb.data?.message }));
+    check('没选库位时如实报"未归位 2 台"（不假装已经上架）', rb.data?.unplaced === 2, JSON.stringify(rb.data?.unplaced));
+    const st = {
+      [snA]: (await call(`/stock/serial/${snA}`)).data?.status ?? (await call(`/stock/serial/${snA}`)).data?.serial?.status,
+      [snB]: (await call(`/stock/serial/${snB}`)).data?.status ?? (await call(`/stock/serial/${snB}`)).data?.serial?.status,
+    };
+    check('两台都回到在库', st[snA] === 'IN_STOCK' && st[snB] === 'IN_STOCK', JSON.stringify(st));
+    // 成本读机器本体（`/stock/serial/:sn`）：明细行的形状在几个端点里不一样，
+    // 而"收回之后这台机器身上带的成本"才是这一条要验的事实
+    const costOf = async (sn) => (await call(`/stock/serial/${sn}`)).data?.costCents;
+    const costs = { [snA]: await costOf(snA), [snB]: await costOf(snB) };
+    check('成本逐台沿用各自当初的入库成本（不是取第一台填整批）',
+      costs[snA] === 410000 && costs[snB] === 590000, JSON.stringify(costs));
+
+    // 一行错整批不入：混进一个不存在的号
+    const again = await call('/outbound', 'POST', {
+      confirm: true, type: 'SALE', warehouseId, partnerId: customerId,
+      lines: [{ productId: pid, qty: 1, unitPriceCents: 400000, snList: [snA] }],
+    });
+    const mixed = await call('/inbound/return-batch', 'POST', {
+      sns: `${snA}\nNOTEXIST99`, warehouseId,
+    });
+    check('混进一个查不到的号 → 整批被拒并点名',
+      mixed.status === 400 && String(mixed.data?.message ?? '').includes('NOTEXIST99'),
+      JSON.stringify(mixed.data?.message ?? mixed.status));
+    const stillSold = (await call(`/stock/serial/${snA}`)).data?.status;
+    check('被拒的那批一台都没入（另一台仍是已售）',
+      again.status === 200 && stillSold === 'SOLD', JSON.stringify({ again: again.status, stillSold }));
+
+    // 状态不对也要点名（这台现在是在库）
+    const wrongState = await call('/inbound/return-batch', 'POST', { sns: snB, warehouseId });
+    check('在库的机器不能退货收回，报错说出当前状态',
+      wrongState.status === 400 && String(wrongState.data?.message ?? '').includes('在库'),
+      JSON.stringify(wrongState.data?.message ?? wrongState.status));
+
+    // 扫的是标签码（密文）也要能收回：与「批量序列号」共用同一份换号口径
+    const cipher = encryptLabelPayload(labelPayloadText(snA, '4100'));
+    const byCipher = await call('/inbound/return-batch', 'POST', { sns: cipher, warehouseId });
+    check('直接贴标签码也能收回（只取号、价格不外流）',
+      byCipher.status === 200 && byCipher.data?.qty === 1,
+      JSON.stringify({ status: byCipher.status, msg: byCipher.data?.message }));
+
+    // 超上限
+    const many = Array.from({ length: 501 }, (_, i) => `OVER${i}${t4}`).join('\n');
+    const tooMany = await call('/inbound/return-batch', 'POST', { sns: many, warehouseId });
+    check('超过一次 500 台被拒并说清上限',
+      tooMany.status === 400 && String(tooMany.data?.message ?? '').includes('500'),
+      JSON.stringify(tooMany.data?.message ?? tooMany.status));
+
+    const pick = async (sn) => (await call(`/stock/serial/${sn}`)).data?.status;
+    // 只含一台、且那台之后没动过 → 可以撤销，机器回到已售（底线 3/4：可撤销、不删档案）
+    const cancelOne = await call(`/inbound/${byCipher.data?.id}/cancel`, 'POST');
+    check('收回的单可以整张撤销，机器回到已售（档案不删）',
+      cancelOne.status === 200 && (await pick(snA)) === 'SOLD',
+      JSON.stringify({ status: cancelOne.status, snA: await pick(snA) }));
+    // 那张两台的收回单里，另一台之后又被卖掉过一次 → 撤销必须被**拒绝**而不是静默改账
+    const cancelTwo = await call(`/inbound/${rb.data?.id}/cancel`, 'POST');
+    check('这批里有一台之后又出去过 → 撤销被拒绝并说明原因（不静默把账改乱）',
+      cancelTwo.status >= 400 && /之后|又|已/.test(String(cancelTwo.data?.message ?? '')),
+      JSON.stringify({ status: cancelTwo.status, msg: String(cancelTwo.data?.message ?? '').slice(0, 90) }));
+    check('被拒之后那台仍在库（撤销没半途改账）', (await pick(snB)) === 'IN_STOCK', await pick(snB));
+    await call(`/outbound/${again.data?.id}/cancel`, 'POST');
+    await call(`/outbound/${soldOut.data?.id}/cancel`, 'POST');
   }
 
   // 出库侧的占位：同一台机器不能同时出现在两张出库草稿里

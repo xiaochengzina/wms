@@ -44,6 +44,7 @@ const PAGES = [
   ['locations', '/locations'],
   ['stocktake', '/stocktake', prepStocktake],
   ['history', '/history'],
+  ['data-table', '/table'],
   ['model-stats', '/models'],
   ['customers', '/customers'],
   ['users', '/users'],
@@ -242,7 +243,9 @@ for (const [name, route, prep] of PAGES) {
     await label.screenshot({ path: path.join(OUT, 'label.png') });
     const syms = await label.evaluate((el) => ({
       bar: !!el.querySelector('.syms > div svg'),
-      qr: !!el.querySelector('.syms > svg'),
+      // 两种形状都认：叠放居中那一版把二维码包进了 `.qr-wrap`（`label-print/build.ts`），
+      // 只写 `.syms > svg` 就会把**画对了的标签**报成"没有二维码"（本轮实测红在这里）
+      qr: !!el.querySelector('.qr-wrap svg, .syms > svg'),
     }));
     console.log(`  ✓ label.png     标签内容「${text}」一维码=${syms.bar} 二维码=${syms.qr}`);
     if (!text.includes(sn)) problems.push('label：标签上没有刚入库的那个序列号');

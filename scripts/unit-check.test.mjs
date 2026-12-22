@@ -825,6 +825,13 @@ test('批量序列号只有一份切分实现，且必须认换行', () => {
   assert.deepEqual(snTokens([' a1 ', 'A1', '', 'b2']), ['A1', 'B2']);
   assert.deepEqual(snTokens(''), []);
   assert.deepEqual(snTokens(undefined), []);
+  // 自家标签码（`S:号|P:价格` 的密文）要换成序列号，且**价格不许留下**
+  const cipher = encryptLabelPayload(labelPayloadText('PF5CA5KR8X', '3800'));
+  assert.deepEqual(snTokens(`${cipher}\nPF5CA5KR8X`), ['PF5CA5KR8X']);
+  assert.deepEqual(snTokens(`s:abc123|p:9999`), ['ABC123']);
+  assert.ok(!snTokens(cipher).some((x) => x.includes('9') && x.includes('|')), '标签码里不该带出价格');
+  // 认不出的串原样保留（不能把"扫到厂商二维码"静默变成一个号）
+  assert.deepEqual(snTokens('https://x.example/a'), ['HTTPS://X.EXAMPLE/A']);
   // 光钉行为不够（两份实现可以各自都对）——再钉"只剩一份"：
   // 这两个文件里谁再自己写一条切分正则，这条就地红。
   for (const f of ['web/src/pages/history/types.ts', 'src/server/routes/history/query.ts']) {

@@ -7,6 +7,7 @@
  *
  * 前后端共用这一份规则：前端用它即时预览，后端用它落库，保证"看到的"和"存进去的"一致。
  */
+import { readLabelCode } from './label-payload.ts';
 
 export interface PastedRow {
   raw: string;
@@ -174,6 +175,8 @@ export function parsePastedRows(text: string): (PastedRow & { line: number })[] 
 export function parsePastedRow(raw: string): PastedRow {
   const cells = splitCells(raw ?? '');
   const at = (i: number) => (cells[i] ?? '').trim();
+  /** 整行只有一格时先看它是不是自家标签码（扫码枪连扫就是一行一个号 + 回车） */
+  const scanned = cells.length === 1 ? readLabelCode(cells[0] ?? '') : null;
 
   const issues: string[] = [];
   const date = parseDateCell(at(0));
@@ -182,12 +185,19 @@ export function parsePastedRow(raw: string): PastedRow {
   const gpuRaw = at(3);
   const { ram, disk } = parseMemoryCell(at(4));
   const costYuan = parseMoneyCell(at(5));
-  const sn = at(6).toUpperCase();
+  const sn = (scanned?.sn ?? at(6)).toUpperCase();
   const handler = at(7);
   const remark = at(11);
 
   if (cells.length === 0) {
     issues.push('没有内容');
+  } else if (scanned?.sn) {
+    /**
+     * 整行只有一个串、而且解得出自家标签码 —— 这不是"粘错了 Excel 行"，是**扫码枪扫了一台机器**。
+     * 说清楚该走哪一条路：标签是我们入库时才打印的，所以扫到自家标签意味着这台机器已有档案，
+     * 走批量入库必然被"SN 已存在"拦下；收回请用「连扫收回」。
+     */
+    issues.push('这是自家标签码（这台机器已在档案里）——收回请用「连扫收回」，新机器请从 Excel 选中整行复制');
   } else if (cells.length === 1) {
     issues.push('没有识别到列分隔符，请从 Excel 里选中整行复制（Ctrl+C），不要手工输入');
   } else if (cells.length < 8) {

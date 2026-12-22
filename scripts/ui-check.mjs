@@ -10,6 +10,7 @@ import { checkTarget } from './lib/instance.mjs';
 import { specLine } from '../src/shared/spec.ts';
 import { parsePastedRow } from '../src/shared/pastedRow.ts';
 import { LIMITS } from '../src/shared/constants.ts';
+import { HISTORY_DIRECTION_LABELS } from '../src/shared/history-columns.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import { cleanupDbUrl } from './lib/db-url.mjs';
@@ -51,8 +52,14 @@ const ymd = (v) => {
 };
 // 记录类时间一律**到秒**（2026-12-02）。这里少了 `:ss`，界面时间列就对不上，断言会红 —— 是有意为之的耦合
 const ymdhms = (v) => `${ymd(v)} ${pad2(new Date(v).getHours())}:${pad2(new Date(v).getMinutes())}:${pad2(new Date(v).getSeconds())}`;
+/**
+ * 界面那一格的期望值。**null = 这一行不涉及金额**（库内操作改档案不动钱），
+ * 界面渲染成 `—`；写成 ¥0.00 就是把"不涉及"报成"这台不值钱"，两边口径必须同一份。
+ */
 const yuanStr = (cents) =>
-  `¥${(cents / 100).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  cents === null || cents === undefined
+    ? '—'
+    : `¥${(cents / 100).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 /** 与真实 Excel 复制一致：制表符分隔 */
 const rowOf = (sn) => `2026-11-22\t${MODEL}\ti7-0000U\t\t16+512\t5999\t${sn}\t自检\t\t\t\t自动化测试`;
@@ -2871,7 +2878,9 @@ if (!READONLY) await step('history-truth', async () => {
     // （哪怕只在两个日期不同日时塞），这里当场说出来 —— 他要的是"看一眼不会先问哪个时间才是真的"。
     else if (cols[0].trim() !== wantAt) bad.push(`${r.orderNo}/${cols[7]} 操作时间那一格不止一个时间：「${cols[0]}」（应当只有 ${wantAt}）`);
     shownTimes.push(Date.parse(shownAt?.replace(' ', 'T')) || 0);
-    const dirLabel = r.direction === 'IN' ? '入库' : '出库';
+    // 方向中文名读 shared 那一份（界面与导出也是它）—— 自己写 `IN?入库:出库`
+    // 就会在加第三种方向时把正确的界面报成缺陷（本轮实测：库内操作被报成「库内」≠ 出库）
+    const dirLabel = HISTORY_DIRECTION_LABELS[r.direction] ?? r.direction;
     if (cols[1] !== dirLabel) bad.push(`${r.orderNo} 方向列「${cols[1]}」≠ ${dirLabel}`);
     if (r.status === 'CANCELLED' && !cols[2].includes('作废')) bad.push(`${r.orderNo} 已作废却显示「${cols[2]}」`);
     if (cols[4] !== r.typeLabel) bad.push(`${r.orderNo} 类型列「${cols[4]}」≠ 接口「${r.typeLabel}」`);

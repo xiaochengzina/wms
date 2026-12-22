@@ -2610,6 +2610,62 @@ export const FLOWS = [
     },
   },
 
+  {
+    page: '/inbound',
+    role: 'WAREHOUSE',
+    label: '连扫收回：扫已售机器 → 一次生成一张退货单、未归位要当面说清、撤销后回到已售',
+    async run(t) {
+      const sold = await t.api('/stock/serials?status=SOLD&pageSize=2');
+      const sns = (sold?.items ?? []).map((x) => x.sn).filter(Boolean);
+      if (!sns.length) throw new Error('演示库里没有「已售」机器，连扫收回这条走不下去');
+
+      await t.goto('/inbound');
+      await t.tap('/inbound', '客户退货入库');
+      // Segmented 的选项是 div，不在台账扫描范围里 → 直接点 DOM（要验的是切过去之后那条路能用）
+      await t.page.locator('.ant-modal .ant-segmented-item', { hasText: '连扫收回' }).first().click({ timeout: 20_000 });
+      await t.page.waitForTimeout(700);
+      await t.fill('/inbound', '每行一个序列号', sns.join('\n'));
+
+      const counted = await until(async () => {
+        const txt = (await t.page.locator('.ant-modal').innerText()).replace(/\s+/g, '');
+        return txt.includes(`已识别${sns.length}个号`);
+      });
+      if (!counted) {
+        const txt = (await t.page.locator('.ant-modal').innerText()).replace(/\s+/g, ' ').slice(0, 160);
+        t.fail(`扫了 ${sns.length} 个号，弹窗没写「已识别 ${sns.length} 个号」：${txt}`);
+      }
+      const listed = await t.page.locator('.ant-modal .ant-table-tbody tr.ant-table-row').count();
+      if (listed !== sns.length) t.fail(`逐台清单应有 ${sns.length} 行，实际 ${listed} 行`);
+
+      await t.tapModal('/inbound', `收回 ${sns.length} 台`);
+      const done = await until(async () => {
+        const txt = (await t.page.locator('.ant-modal').innerText()).replace(/\s+/g, ' ');
+        return txt.includes('已收回') && txt.includes('单号');
+      });
+      const modalText = (await t.page.locator('.ant-modal').innerText()).replace(/\s+/g, ' ');
+      if (!done) t.fail(`提交后没看到"已收回 N 台，单号 …"：${modalText.slice(0, 200)}`);
+      // 没选库位时必须当面说"未归位"，否则人会以为已经上架了
+      if (!modalText.replace(/\s+/g, '').includes('未归位')) {
+        t.fail(`没选库位收回，成功提示里没说这批未归位：${modalText.slice(0, 200)}`);
+      }
+
+      // 接口侧核对：确实生成了这张退货单、台数对得上，然后撤销回到已售
+      const orders = await t.api('/inbound?type=RETURN&pageSize=1');
+      const newest = orders?.items?.[0];
+      const back = await t.api(`/inbound/${newest?.id}`);
+      if ((back?.lines ?? []).length !== sns.length) {
+        t.fail(`单上明细 ${(back?.lines ?? []).length} 行 ≠ 扫的 ${sns.length} 台`);
+      }
+      await t.apiPost(`/inbound/${newest?.id}/cancel`, {});
+      const after = await t.api('/stock/serials?status=SOLD&pageSize=50');
+      const stillSold = (after?.items ?? []).map((x) => x.sn);
+      if (!sns.every((sn) => stillSold.includes(sn))) {
+        t.fail(`撤销后这些号没回到已售：${sns.filter((sn) => !stillSold.includes(sn)).join('、')}`);
+      }
+      return `扫 ${sns.length} 台已售 → 一张退货单 → 提示写明未归位 → 撤销后回到已售`;
+    },
+  },
+
 ];
 
 async function pickInStock(t) {

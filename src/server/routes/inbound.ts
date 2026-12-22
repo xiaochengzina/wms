@@ -11,7 +11,7 @@ import { hasPermission } from '../../shared/constants.ts';
 import { buildListWhere } from './inbound/list.ts';
 import { normalizeLines, orderSchema, validateRefs } from './inbound/draft.ts';
 import { createQuickInbound, quickSchema } from './inbound/quick.ts';
-import { createReturnInbound, returnSchema } from './inbound/return.ts';
+import { createReturnBatch, createReturnInbound, returnBatchSchema, returnSchema } from './inbound/return.ts';
 import { batchSchema, createBatchInbound } from './inbound/batch.ts';
 
 /**
@@ -195,6 +195,39 @@ export default async function inboundRoutes(app: FastifyInstance) {
       product: r.serial.product,
       location: r.location,
       costCents: r.costCents,
+    };
+  });
+
+  /**
+   * 连扫收回（一批 N 台退货入库）。实现与逐台校验都在 `inbound/return.ts`，
+   * 端点必须留在这个文件里 —— `scripts/docs-drift-check.mjs` 是按静态扫描核对文档的。
+   */
+  app.post('/return-batch', { preHandler: requirePermission('inbound:write') }, async (req) => {
+    const user = currentUser(req);
+    const body = parse(returnBatchSchema, req.body);
+    const r = await createReturnBatch(body, user);
+
+    await writeAudit(req, {
+      action: 'INBOUND_RETURN_BATCH',
+      targetType: 'InboundOrder',
+      targetId: r.order.id,
+      detail: {
+        orderNo: r.order.orderNo,
+        qty: r.qty,
+        unplaced: r.unplaced,
+        // 审计只留前 20 个号：一批 500 台把整串塞进 detail 会让审计表本身变成负担，
+        // 而"哪几台"的真相本来就在这张单的明细行里（底线 6：业务事实不寄存审计日志）
+        sns: r.serials.slice(0, 20).map((s) => s.sn),
+      },
+    });
+
+    return {
+      id: r.order.id,
+      orderNo: r.order.orderNo,
+      qty: r.qty,
+      unplaced: r.unplaced,
+      location: r.location,
+      serials: r.serials,
     };
   });
 
