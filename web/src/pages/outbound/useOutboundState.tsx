@@ -33,7 +33,6 @@ export function useOutboundState() {
   const [partnerId, setPartnerId] = useState<string | undefined>();
   /** 输入了档案里没有的客户名 → 交给出库接口顺手建档案（0.2.1） */
   const [partnerName, setPartnerName] = useState<string | undefined>();
-  const [remark, setRemark] = useState('');
   const [scanOpen, setScanOpen] = useState(false);
   const [result, setResult] = useState<DoneResult | null>(null);
   const snRef = useRef<InputRef>(null);
@@ -95,13 +94,18 @@ export function useOutboundState() {
     const map = new Map<string, SnGroup>();
     for (const i of hits) {
       if (i.status !== 'IN_STOCK') continue;
-      const g = map.get(i.productId) ?? {
+      // 单价带**这台机器当初的入库成本**（他这条要求的原话："出库时带上入库时的价格"）；
+      // 机器身上没有值才退回型号档案的售价，再没有就是 0
+      const priceCents = i.costCents || i.product?.priceCents || 0;
+      const key = `${i.productId}|${priceCents}`;
+      const g = map.get(key) ?? {
+        productId: i.productId,
         name: i.product?.name ?? '未知型号',
-        priceCents: i.product?.priceCents ?? 0,
+        priceCents,
         sns: [] as string[],
       };
       g.sns.push(i.sn);
-      map.set(i.productId, g);
+      map.set(key, g);
     }
     return map;
   }, [hits]);
@@ -131,8 +135,8 @@ export function useOutboundState() {
   const submit = useMutation({
     mutationFn: async (): Promise<DoneResult> => {
       if (!warehouseId) throw new Error('未能确定发出仓库，请重新扫描');
-      const lines = Array.from(grouped.entries()).map(([productId, g]) => ({
-        productId,
+      const lines = Array.from(grouped.values()).map((g) => ({
+        productId: g.productId,
         qty: g.sns.length,
         unitPriceCents: type === 'SALE' ? g.priceCents : 0,
         snList: g.sns,
@@ -143,7 +147,6 @@ export function useOutboundState() {
         ...(needPartner && !partnerId && partnerName ? { partnerName } : {}),
         targetWarehouseId: needTargetWarehouse ? targetWarehouseId ?? null : null,
         warehouseId,
-        remark: remark.trim() || null,
         lines,
         confirm: true,
       });
@@ -153,7 +156,6 @@ export function useOutboundState() {
       setResult(res);
       setSnText('');
       resolveView.reset();
-      setRemark('');
       setPartnerId(undefined);
       refreshStockViews(queryClient);
       message.success(`${res.label}完成，共 ${res.count} 台`);
@@ -220,8 +222,6 @@ export function useOutboundState() {
     needPartner,
     needTargetWarehouse,
     canWrite,
-    remark,
-    onRemarkChange: setRemark,
     /* 下拉 */
     options,
     partnerOptions,

@@ -1709,6 +1709,58 @@ async function main() {
     await call(`/outbound/${soldOut.data?.id}/cancel`, 'POST');
   }
 
+  // ------------------------------------------------ 出库行显示"原机器数据"（价格与备注）
+  {
+    const t6 = Date.now().toString(36).toUpperCase().slice(-5);
+    const model = `E2E 出库带价机${t6}`;
+    const snP = `E2EDGP${t6}`;
+    const snQ = `E2EDGQ${t6}`;
+    // 同一型号、两台**不同进价**，且备注各写一句
+    const mkP = await call('/inbound/quick', 'POST', {
+      model, cpu: 'R5-5600H', gpu: '核显', ram: '8G', disk: '256G',
+      costYuan: 3600, sn: snP, warehouseId, allowNoLocation: true, remark: '客户预留（甲）',
+    });
+    await call('/inbound/quick', 'POST', {
+      model, cpu: 'R5-5600H', gpu: '核显', ram: '8G', disk: '256G',
+      costYuan: 5200, sn: snQ, warehouseId, allowNoLocation: true, remark: '屏幕有划痕（乙）',
+    });
+    const pidP = mkP.data?.product?.id;
+    // 出库单上故意填一个和进价完全不同的"售价"与备注：记录上**不该**显示这两个
+    const soldP = await call('/outbound', 'POST', {
+      confirm: true, type: 'SALE', warehouseId, partnerId: customerId, remark: '出库单上写的备注不该出现在记录里',
+      lines: [
+        { productId: pidP, qty: 1, unitPriceCents: 999900, snList: [snP] },
+        { productId: pidP, qty: 1, unitPriceCents: 999900, snList: [snQ] },
+      ],
+    });
+    if (soldP.status !== 200) {
+      check('出库显示原机器数据的前提交代：两台能一起卖掉', false, JSON.stringify(soldP.data?.message ?? soldP.status));
+    }
+    const rows = (await call(`/history?sns=${snP},${snQ}&direction=OUT&pageSize=20`)).data?.items ?? [];
+    const bySn = Object.fromEntries(rows.map((r) => [r.sn, r]));
+    check('出库行的金额是**这台机器当初的入库成本**，不是出库单上的售价',
+      bySn[snP]?.amountCents === 360000 && bySn[snQ]?.amountCents === 520000,
+      JSON.stringify(Object.fromEntries(rows.map((r) => [r.sn, r.amountCents]))));
+    check('同型号两台不同进价 → 两行各自显示自己的成本（不共用第一台）',
+      bySn[snP]?.amountCents !== bySn[snQ]?.amountCents, JSON.stringify(rows.map((r) => r.amountCents)));
+    check('出库行的备注是**机器档案上原有那句**，不是出库单备注',
+      bySn[snP]?.remark === '客户预留（甲）' && bySn[snQ]?.remark === '屏幕有划痕（乙）',
+      JSON.stringify(rows.map((r) => r.remark)));
+    const orderBack = (await call(`/outbound/${soldP.data?.id}`)).data;
+    check('出库单本体的售价与备注仍照原样存着（对接方传了不会丢）',
+      orderBack?.remark === '出库单上写的备注不该出现在记录里'
+      && (orderBack?.lines ?? []).every((l) => l.unitPriceCents === 999900),
+      JSON.stringify({ remark: orderBack?.remark, prices: (orderBack?.lines ?? []).map((l) => l.unitPriceCents) }));
+
+    // 入库行不受影响：仍是当初那条明细的成本与备注
+    const inRows = (await call(`/history?sns=${snP}&direction=IN`)).data?.items ?? [];
+    check('入库行的口径没被改动（金额=入库成本、备注=入库时那句）',
+      inRows[0]?.amountCents === 360000 && inRows[0]?.remark === '客户预留（甲）',
+      JSON.stringify(inRows.map((r) => [r.amountCents, r.remark])));
+
+    if (soldP.data?.id) await call(`/outbound/${soldP.data.id}/cancel`, 'POST');
+  }
+
   // ------------------------------------------------ 每日入库表 / 每日出货表
   {
     const t5 = Date.now().toString(36).toUpperCase().slice(-5);

@@ -4,7 +4,7 @@
  * 卡片在桌面上 `position: sticky`（左列比它高得多，跟着滚才不会右下空到底），窄屏不粘。
  */
 import { useState } from 'react';
-import { Button, Card, Divider, Flex, Input, Radio, Select, Typography, theme } from 'antd';
+import { Button, Card, Divider, Flex, Radio, Select, Typography, theme } from 'antd';
 import { ScanOutlined } from '@ant-design/icons';
 import { useIsMobile } from '../../hooks/useIsMobile';
 import { Money } from '../../ui/Bits';
@@ -30,8 +30,6 @@ export default function ReasonCard({
   targetWarehouseId,
   onTargetWarehouseChange,
   targetWarehouseOptions,
-  remark,
-  onRemarkChange,
   itemCount,
   grouped,
   totalAmountCents,
@@ -59,8 +57,6 @@ export default function ReasonCard({
   targetWarehouseId: string | undefined;
   onTargetWarehouseChange: (v?: string) => void;
   targetWarehouseOptions: { value: string; label: string }[];
-  remark: string;
-  onRemarkChange: (v: string) => void;
   itemCount: number;
   grouped: Map<string, SnGroup>;
   totalAmountCents: number;
@@ -190,12 +186,15 @@ export default function ReasonCard({
           </div>
         )}
 
-        <Input autoComplete="off"
-          maxLength={500}
-          placeholder="备注（可选）：经手人、快递单号等"
-          value={remark}
-          onChange={(e) => onRemarkChange(e.target.value)}
-        />
+        {/*
+          这里原来是一个「备注（可选）：经手人、快递单号等」输入框，已按他的要求去掉。
+          备注改成**跟着机器走**：出库记录上显示的是这台机器档案里原有的备注
+          （`history/query.ts` 的 `attachMachineFacts`），而不是发货时临时写的一句。
+          要留痕的信息（快递单号等）请写在机器备注里 —— 它本来就该跟着这台机器。
+        */}
+        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+          出库不再填写备注；记录上的备注沿用这台机器档案里原有的说明。
+        </Typography.Text>
 
         <Divider style={{ margin: '4px 0' }} />
 

@@ -5,6 +5,7 @@ import { LIMITS } from '../../../shared/constants.ts';
 import { snTokens } from '../../../shared/sn-list.ts';
 import { expandOrder, include, type HistoryRow, type OrderRow } from './row.ts';
 import { countEditRows, fetchEditRows } from './edits.ts';
+import { attachMachineFacts } from './machine-facts.ts';
 import { SERIAL_EDIT_HISTORY } from '../../../shared/serial-edit.ts';
 import { z } from 'zod';
 
@@ -291,6 +292,7 @@ export async function fetchHistory(f: HistoryFilter, opts: { take: number; skip?
     ...outUnconfirmed.flatMap((o) => expandOrder(o, 'OUT', snSet)),
     ...edits,
   ].sort(compareRows);
+  await attachMachineFacts(rows);
 
   let [inRows, outRows, editRows] = await counts;
   let total = inRows + outRows + editRows;

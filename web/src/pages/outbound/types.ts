@@ -22,8 +22,15 @@ export const TYPE_KEYS = OUTBOUND_TYPE_KEYS;
  */
 export const MAX_RESOLVE = LIMITS.serialResolve;
 
-/** 按商品分组后的出库明细行 */
+/**
+ * 按「商品 + 这台机器的入库成本」分组后的出库明细行。
+ *
+ * 分组键里**必须带成本**：同一型号的两台机器可能 4100 / 5900 两种进价，
+ * 只按商品分组的话这一组只能取一个单价，第二台就被按第一台的钱记出去了
+ * （引擎侧同一个形状 2026-12-22 刚修过一次，见 CHANGELOG 第二十一笔）。
+ */
 export interface SnGroup {
+  productId: string;
   name: string;
   priceCents: number;
   sns: string[];

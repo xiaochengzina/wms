@@ -88,8 +88,6 @@ export default function Outbound() {
             targetWarehouseId={s.targetWarehouseId}
             onTargetWarehouseChange={s.onTargetWarehouseChange}
             targetWarehouseOptions={s.targetWarehouseOptions}
-            remark={s.remark}
-            onRemarkChange={s.onRemarkChange}
             itemCount={s.items.length}
             grouped={s.grouped}
             totalAmountCents={s.totalAmountCents}
