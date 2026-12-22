@@ -7,7 +7,6 @@
  *   - 不该有的（库位）没有
  *   - 尺寸确实是 100×30mm
  *   - 短边方向「一维码条带 + 二维码」相加不超过内容宽，长边方向总长不超出画布（超了会被裁）
- *   - 两档版式都走一遍：默认档 10 位必须画得出一维码；旧版档 10 位必须只给提示行
  *
  * 运行：node scripts/label-shot.mjs
  */
@@ -45,14 +44,12 @@ const MEASURE = () => {
   const portrait = pg.querySelector('.portrait');
   const pad = parseFloat(getComputedStyle(portrait).paddingTop) || 0;
   const barBox = pg.querySelector('.syms .bar-rot');
-  // 一维码永远装在 .syms 的第一个 div 里（转置档是 .bar-rot，旧版档是占位 div）；
-  // 不这么限定就会在"旧版档没画一维码"时把二维码当成一维码量出 25.4mm 的假数
-  const barWrap = pg.querySelector('.syms > div');
-  const barSvg = barWrap ? barWrap.querySelector('svg') : null;
-  // 叠放档的二维码外面套了一层（要让开一维码端头的静区），旧版档是直接挂子节点
-  const qrSvg = pg.querySelector('.syms .qr-wrap > svg') || pg.querySelector('.syms > svg');
-  // 短边方向吃掉多宽：转置档量 .bar-rot 的宽；旧版档量占位 div 的高（= 条高 + 静区那一段）
-  const barBandMm = barBox ? mm(barBox.offsetWidth) : barWrap ? mm(barWrap.offsetHeight) : null;
+  // 一维码装在 .bar-rot 容器里；不限定就会在「没画一维码」时把二维码当成一维码量
+  const barSvg = barBox ? barBox.querySelector('svg') : null;
+  // 二维码外面套一层 .qr-wrap（自检需要一个稳定锚点，见 build.ts 注释）
+  const qrSvg = pg.querySelector('.syms .qr-wrap > svg');
+  // 短边方向吃掉多宽 = .bar-rot 容器的宽（条高 + 上下静区）
+  const barBandMm = barBox ? mm(barBox.offsetWidth) : null;
   const barLenMm = barSvg ? svgMm(barSvg) : null;
   const qr = svgMm(qrSvg);
   return {
@@ -209,46 +206,6 @@ if (info.centerOffsetMm != null && Math.abs(info.centerOffsetMm) > 0.6) {
 if (!info.rotated) problems.push('默认档没走转置容器（一维码又横回短边上了？）');
 if (info.barcode && info.barcode.h < 30) problems.push(`一维码长度只有 ${info.barcode.h}mm，10 位 Code 93 应约 36.75mm`);
 
-// 第二档：切到"旧版（横放）"再走一次入库。这一趟证明两档都活着 ——
-// 只测默认档的话，旧档哪天被改坏（比如横放那条分支删了）没人知道。
-// **必须开新上下文**：版式是开机时从 localStorage 灌进 label.ts 的，
-// 只改 localStorage 不重载的话，页面里跑的还是旧档（第一版就是这么假红/假绿各一半）。
-const ctx2 = await browser.newContext({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 3, locale: 'zh-CN' });
-await ctx2.addInitScript(PRINT_STUB);
-await ctx2.addInitScript(() => localStorage.setItem('wms.label.template', 'classic'));
-const page2 = await ctx2.newPage();
-page2.on('pageerror', (e) => errors.push(`旧版档：${e.message}`));
-await loginToInbound(page2, inst.base);
-const SN2 = `LS${Date.now().toString().slice(-5)}CL`;
-await page2.locator('textarea').first().fill(rowOf(SN2));
-await page2.waitForTimeout(700);
-await page2.getByText('A-01-01', { exact: true }).first().click();
-await page2.waitForTimeout(300);
-await page2.getByRole('button', { name: '确认入库' }).click();
-const label2 = page2.locator('.label-preview').first();
-await label2.waitFor({ timeout: 20_000 });
-async function readLabel2() {
-  return page2.evaluate(MEASURE);
-}
-const info2 = await readLabel2();
-if (!info2) {
-  problems.push('旧版档量不到标签预览');
-} else {
-  const t2 = info2.text.replace(/\s+/g, ' ');
-  const hinted = t2.includes('SN长度超出无法生成');
-  console.log(
-    `  旧版档：一维码 ${info2.barcode && !hinted ? `${info2.barcode.w}×${info2.barcode.h}mm` : '没画（10 位 > 6）'} · ` +
-      `二维码 ${info2.qr?.w}mm · 提示行 ${hinted ? '在' : '不在'} · 短边合计 ${info2.shortEdgeMm ?? '-'}mm`,
-  );
-  // 旧档的语义就是"横放只装得下 6 位"：10 位必须走提示行，且不许顶出纸外
-  if (!hinted) problems.push('旧版档遇到 10 位 SN 却没有给出"未生成条码"的提示（横放的几何上限被改坏了？）');
-  if (info2.barcode && !hinted) problems.push('旧版档把 10 位 SN 硬塞成一维码了（必然出废码）');
-  if (info2.qr && info2.qr.w < 20) problems.push(`旧版档二维码只有 ${info2.qr.w}mm（横放档应把短边整段给二维码，约 25mm）`);
-  if (info2.overflowsLong) problems.push(`旧版档长边超出 ${info2.longUsedMm}/${info2.longAvailMm}mm`);
-  if (info2.rotated) problems.push('旧版档却走了转置容器（档名没生效？）');
-  await label2.screenshot({ path: path.join(OUT, '26-label-classic.png') });
-  await ctx2.close();
-}
 if (errors.length) problems.push(`页面报错：${errors[0]}`);
 
 await label.screenshot({ path: path.join(OUT, '24-label.png') });

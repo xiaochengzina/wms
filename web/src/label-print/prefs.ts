@@ -9,7 +9,7 @@
  * SecurityError（不是返回 null），裸调会让标签整块白屏。读失败当没存过，写失败当没必要存。
  */
 import { useSyncExternalStore } from 'react';
-import { LABEL, LABEL_TEMPLATES, setLabelTemplate, type LabelTemplateId } from '../label';
+import { LABEL } from '../label';
 
 export type UserPrefKey = 'price' | 'handler' | 'remark';
 
@@ -17,8 +17,7 @@ export interface LabelPrefs {
   price: boolean;
   handler: boolean;
   remark: boolean;
-  /** 版式档：完整 SN（一维码转 90°）/ 旧版（横放） */
-  template: LabelTemplateId;
+
 }
 
 /** 默认值取自 label.ts 的 LABEL —— 不在这里再抄一份 true/false */
@@ -26,7 +25,6 @@ const DEFAULTS: LabelPrefs = {
   price: LABEL.show.price,
   handler: LABEL.show.handler,
   remark: LABEL.show.remark,
-  template: LABEL.template,
 };
 
 const KEY: Record<UserPrefKey, string> = {
@@ -35,7 +33,6 @@ const KEY: Record<UserPrefKey, string> = {
   remark: 'wms.label.remark',
 };
 
-const TEMPLATE_KEY = 'wms.label.template';
 
 function read(): LabelPrefs {
   const out = { ...DEFAULTS };
@@ -47,15 +44,6 @@ function read(): LabelPrefs {
       /* 隐私模式：当没存过 */
     }
   }
-  try {
-    const t = localStorage.getItem(TEMPLATE_KEY);
-    // 只认存在的档名：手改 localStorage 或以后删档时不会让版式变成 undefined
-    if (t && t in LABEL_TEMPLATES) out.template = t as LabelTemplateId;
-  } catch {
-    /* 同上 */
-  }
-  // 灌进 label.ts，让 build.ts / 自检只读一个地方
-  setLabelTemplate(out.template);
   return out;
 }
 
@@ -80,18 +68,6 @@ export function setLabelPref(key: UserPrefKey, value: boolean): void {
     /* 记不住而已，本次会话内照样生效 */
   }
   snapshot = { ...getLabelPrefs(), [key]: value };
-  for (const fn of listeners) fn();
-}
-
-/** 换版式档：写 localStorage + 灌进 label.ts + 通知订阅者（预览要立刻跟着变） */
-export function setLabelTemplatePref(id: LabelTemplateId): void {
-  try {
-    localStorage.setItem(TEMPLATE_KEY, id);
-  } catch {
-    /* 记不住而已，本次会话内照样生效 */
-  }
-  setLabelTemplate(id);
-  snapshot = { ...getLabelPrefs(), template: id };
   for (const fn of listeners) fn();
 }
 

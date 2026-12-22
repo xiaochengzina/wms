@@ -40,13 +40,6 @@ export const LABEL = {
   widthMm: 100,
   /** 标签纸短边（毫米） */
   heightMm: 30,
-  /**
-   * 一维码与二维码的版式档。**纸的长/短边不变、文字方向不变**，变的是一维码怎么摆、
-   * 由此腾出多少短边给二维码。设置页「标签打印」里可切，选择存在这台浏览器
-   * （`label-print/prefs.ts`）—— 它属于"我这台打印机/这把枪"的偏好，不是业务事实。
-   * 两档的数字见下面 `LABEL_TEMPLATES`。
-   */
-  template: 'full' as LabelTemplateId,
   /** 行间距基准（毫米）；fit 会随整体缩放系数一起缩 */
   gapMm: 0.9,
   /** 打印时的页边距，标签纸一般设 0 */
@@ -104,120 +97,57 @@ export const LABEL = {
   printChunkMax: 50,
 };
 
-/** 一维码的几何参数（每档一份，见 `LABEL_TEMPLATES`） */
 export interface BarcodeCfg {
   /**
-   * 码制。`code128` 是默认：**很多廉价激光枪默认不开 Code 93**（要在说明书里扫设置码才启用），
-   * 而 Code 128 几乎总是默认开启 —— 客户反馈"扫不出来"最常见的原因就是这个，与打印质量无关。
-   * 代价：Code 128 每字符 11 模块（Code 93 是 9），同宽度下少放约 3 个字符。
+   * 码制固定 Code 128：**很多廉价激光枪默认不开 Code 93**（要扫说明书上的设置码才启用），
+   * 而 Code 128 几乎总是默认开启 —— 这是客户反馈"扫不出来"的直接结论。
    */
-  symbology: 'code93' | 'code128';
-  /**
-   * 超过这个位数就不生成一维码，只印一行提示。
-   * 叠放档 = 30（他 2026-12-22 要的余量；实际最长 18 位）。
-   */
+  symbology: 'code128';
+  /** 超过这个位数就不生成一维码，只印一行提示。30 = 实际最长 18 位 + 余量 */
   maxLen: number;
   /** 首选模块宽 = 几个点（2 点 = 0.25mm，203dpi 下能稳定识读的推荐值） */
   moduleDots: number;
-  /**
-   * 位数多到首选宽度放不下时降到的模块宽（1 点 = 0.125mm）。
-   * 低于 ANSI 对 203dpi 的 0.191mm 建议，所以只在"否则整条码都印不出来"时才用 ——
-   * 宁可给一条难扫一点的码，也不要一行"未生成条码"的提示。
-   */
-  minModuleDots?: number;
-  /** 首选宽度能容纳的最大位数（超过就降到 `minModuleDots`），由 `barcodeMaxLen` 按预算算 */
-  denseLenLimit?: number;
-  /** 条高（毫米） */
+  /** 位数多到 2 点放不下时降到 1 点（0.125mm，低于 ANSI 的 0.191mm 建议但印得出来） */
+  minModuleDots: number;
+  /** 2 点能容纳的最大位数（超过就降到 minModuleDots） */
+  denseLenLimit: number;
+  /** 条高（毫米）。3.5mm 按"激光是一条线扫过去"定的；ANSI 建议手持枪最低 6.35mm，偏矮 */
   heightMm: number;
-  /** true = 一维码自身转 90°，长度沿纸长边；false = 旧版横放（模块方向落在短边上） */
-  alongLongEdge: boolean;
-  /** 与二维码之间的额外间距（毫米）。0 是有意的：静区本身就是间隔 */
+  /** 一维码自身转 90°，长度沿纸长边（旧版横放档已在 0.2.1 删除） */
+  alongLongEdge: true;
+  /** 与二维码之间的额外间距：0 是有意的，静区本身就是间隔 */
   gapToQrMm: number;
 }
 
-export interface LabelTemplate {
-  id: LabelTemplateId;
-  /** 设置页与自检都直接显示这两句，别再抄第二份 */
-  name: string;
-  desc: string;
-  /** 画布四边安全边距（毫米）——热敏纸边缘容易卷、也容易打不到 */
-  paddingMm: number;
-  barcode: BarcodeCfg;
-}
-
-/** 档名是死的（设置页与 localStorage 里存的就是它），别用 keyof 反推——那会和下面的 satisfies 成环 */
-export type LabelTemplateId = 'full' | 'classic';
-
 /**
- * 两档版式。**纸 100×30 与文字方向都不变**，差别只在一维码怎么摆，
- * 以及由此腾出多少短边给二维码（几何账见文件头注意事项 3）。
- */
-export const LABEL_TEMPLATES = {
-  /**
-   * 完整 SN 档（2026-12-22 起为默认）：一维码转 90° 走长边，短边只吃「条高 + 上下静区」，
-   * 于是 17 位 SN 与 18.125mm 的二维码能同张共存。
-   * 条高 3.5mm 是按"激光是一条线扫过去，条短也读得出"定的；
-   * 但客户反馈不好扫之后要记住：ANSI 对手持枪的建议最低条高是 6.35mm，3.5mm 偏矮。
-   */
-  full: {
-    id: 'full',
-    name: '完整 SN（转 90°）',
-    desc: '一维码横躺在长边方向，Code 128 最多 20 位；二维码约 18mm。枪默认就能读',
-    paddingMm: 1.5,
-    /**
-     * `symbology: 'code128'` 是客户反馈"扫不出来"的直接结论：**很多廉价激光枪默认不开 Code 93**
-     * （要扫说明书上的设置码才启用），而 Code 128 几乎总是默认开启。
-     * 20 而不是公式给的 17：公式按"文字栈 35mm"算，但 `fit.ts` 会把文字缩到
-     * 下限（6pt）来给条码让路，实测 20 位（含静区 71mm）仍然放得下且不截断。
-     * `label-check` 用他实际最长的两个号（18 位、15 位）+ 21 位各跑一遍钉住这个数。
-     */
-    barcode: {
-      symbology: 'code128',
-      /**
-       * 30 = 他 2026-12-22 要的余量（实际最长 18 位）。
-       * ≤20 位用 2 点（0.25mm，推荐密度，实测不截断文字）；
-       * 21~30 位自动降到 1 点（0.125mm，低于 ANSI 建议但印得出来）；
-       * >30 位才退化成一行提示。`label-check` 用 18 / 20 / 25 / 30 / 31 位各跑一遍钉住这套边界。
-       */
-      maxLen: 30,
-      moduleDots: 2,
-      minModuleDots: 1,
-      denseLenLimit: 20,
-      heightMm: 3.5,
-      alongLongEdge: true,
-      gapToQrMm: 0,
-    },
-  },
-  /**
-   * 旧版档：一维码横放（模块方向落在 30mm 短边上），2 点模块宽最多 6 位，超了只剩一行提示。
-   * 保留它有两个真实用途：拿旧纸/旧模板对版，以及**不勾一维码时二维码能占满短边（26mm）**。
-   * 码制仍是 Code 93 —— 这一档存在的意义就是"和已经贴出去的旧标签一致"，换码制就没意义了。
-   */
-  classic: {
-    id: 'classic',
-    name: '旧版（横放）',
-    desc: '一维码沿短边横放（Code 93），SN 超过 6 位只印提示；关掉一维码时二维码最大',
-    paddingMm: 2,
-    barcode: { symbology: 'code93', maxLen: 6, moduleDots: 2, heightMm: 6.5, alongLongEdge: false, gapToQrMm: 2.5 },
-  },
-} as const satisfies Record<LabelTemplateId, LabelTemplate>;
-
-/**
- * 当前生效的版式档。
+ * 唯一的标签版式（2026-12-22 定，随 0.2.1）。
  *
- * 状态放在这里而不是 prefs.ts：`build.ts` 与自检都只读它，而 prefs 要负责持久化，
- * 让 label.ts 反过来 import prefs 会成环。所以 prefs 在启动与改动时调 `setLabelTemplate`
- * 把选择灌进来（`label-print/prefs.ts`）。
+ * 曾经有第二档「旧版（横放）」：一维码沿短边横放，2 点下最多 6 位。删它的理由是 ——
+ * 那一档唯一价值是"和已贴出去的旧标签一致"，而**旧标签照样能扫**：相机候选里仍含
+ * CODE_93，二维码的解码也与打印档无关。留着只是让设置页多一个没人该选的分支。
  */
-let activeTemplate: LabelTemplateId = LABEL.template;
+export const LABEL_LAYOUT: { paddingMm: number; barcode: BarcodeCfg } = {
+  /** 1.5 而不是 2：短边要腾出「条带 8.5 + 二维码 18.125」= 26.63mm */
+  paddingMm: 1.5,
+  barcode: {
+    symbology: 'code128',
+    maxLen: 30,
+    moduleDots: 2,
+    minModuleDots: 1,
+    /**
+     * 20 = 公式给的 17 放宽到实测值：fit.ts 会把文字缩到下限（6pt）给条码让路，
+     * 实测 20 位（含静区 68.7mm）放得下且不截断；21~30 位降到 1 点。
+     */
+    denseLenLimit: 20,
+    heightMm: 3.5,
+    alongLongEdge: true,
+    gapToQrMm: 0,
+  },
+};
 
-export function labelTemplate(): LabelTemplate {
-  return LABEL_TEMPLATES[activeTemplate];
-}
-
-export function setLabelTemplate(id: LabelTemplateId): void {
-  if (!LABEL_TEMPLATES[id]) return;
-  activeTemplate = id;
+/** 取当前版式（函数形式保留，是为了让 build.ts 与自检只读一个入口） */
+export function labelTemplate(): { paddingMm: number; barcode: BarcodeCfg } {
+  return LABEL_LAYOUT;
 }
 
 export type LabelShow = typeof LABEL.show;

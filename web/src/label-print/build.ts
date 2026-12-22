@@ -32,12 +32,12 @@ function barcodeSvgOf(cfg: { symbology: 'code93' | 'code128'; moduleDots: number
     : barcodeSvg93(text, xMm, cfg.heightMm);
 }
 
-let paperApplied: string | null = null;
+let paperApplied = false;
 
-/** 把 LABEL 的 mm 数落到 :root 与 @page（换版式要重写，所以守卫按档名而不是"跑过没有"） */
+/** 把 LABEL 的 mm 数落到 :root 与 @page（幂等，建第一张标签前调用） */
 export function applyPaper(): void {
+  if (paperApplied) return;
   const t = labelTemplate();
-  if (paperApplied === t.id) return;
   const root = document.documentElement.style;
   root.setProperty('--sheetW', `${LABEL.widthMm}mm`);
   root.setProperty('--sheetH', `${LABEL.heightMm}mm`);
@@ -51,7 +51,7 @@ export function applyPaper(): void {
     document.head.appendChild(style);
   }
   style.textContent = `@page { size: ${LABEL.widthMm}mm ${LABEL.heightMm}mm; margin: ${LABEL.pageMarginMm}mm; }`;
-  paperApplied = t.id;
+  paperApplied = true;
 }
 
 /** 内容区宽（毫米）= 纸短边 − 2×内边距。码组与行的可用宽度都受它限制 */

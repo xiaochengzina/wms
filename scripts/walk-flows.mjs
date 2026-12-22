@@ -375,7 +375,7 @@ export const FLOWS = [
   {
     page: '/settings',
     role: 'ADMIN',
-    label: '标签打印：纸面三项开关点得动、状态真的翻转（开→关各一次），版式两档也都点得到',
+    label: '标签打印：纸面三项开关点得动、状态真的翻转（开→关各一次）',
     async run(t) {
       // 这三只开关是"存这台浏览器的偏好 → 标签建 DOM 时读它"，中间没有接口，
       // 所以接口回归一条都碰不到；不点它，"勾了没反应"这种缺陷界面上也看不出来。
@@ -395,15 +395,9 @@ export const FLOWS = [
       for (const n of names) {
         if ((await sw(n).getAttribute('aria-checked')) !== 'false') t.fail(`关回「${n}」之后 aria-checked 还是 true`);
       }
-      // 版式档（完整 SN / 旧版横放）：点一遍两档，断言选择真的落进这台浏览器的偏好。
-      // 这里只验"存下来了"——"两档纸上印得不一样"由 `label-shot` 各跑一遍入库守着
-      // （设置页没有预览卡，那张卡按他的要求撤了）。
-      const readTpl = () => t.page.evaluate(() => localStorage.getItem('wms.label.template'));
-      await t.tap('/settings', '旧版（横放）', '分段');
-      if ((await readTpl()) !== 'classic') t.fail(`点「旧版（横放）」之后偏好里是 ${await readTpl()}，应为 classic`);
-      await t.tap('/settings', '完整 SN（转 90°）', '分段');
-      if ((await readTpl()) !== 'full') t.fail(`点回「完整 SN（转 90°）」之后偏好里是 ${await readTpl()}，应为 full`);
-      return '三项开关 开→关 各一次 + 版式两档各点一次，状态与偏好都真的落下去了';
+      // 0.2.1 起这里**没有**「标签版式」可选：旧版（横放）档已删除，只留一档。
+      // 原来这条流程会把两档各点一次并断言偏好落进 localStorage —— 那是给一个不该存在的分支付维护费。
+      return '三项开关 开→关 各一次，状态都真的翻转';
     },
   },
   {
