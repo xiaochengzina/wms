@@ -191,6 +191,7 @@ function buildSymbols(data: LabelData, show: LabelShow, skipped: string[]): HTML
          * 用 marginTop 是因为叠放时码组走画布横排，交叉轴（画布 Y）= 纸的长边方向。
          */
         const wrap = document.createElement('div');
+        wrap.className = 'qr-wrap';
         wrap.style.marginTop = `${barcodeQuietMm(cfg).toFixed(2)}mm`;
         wrap.innerHTML = r.svg;
         g.appendChild(wrap);

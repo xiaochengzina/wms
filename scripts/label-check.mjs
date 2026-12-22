@@ -26,7 +26,13 @@ fs.mkdirSync(OUT, { recursive: true });
 
 const stamp = Date.now().toString(36).toUpperCase().slice(-4);
 const SHORT_SN = `L${stamp}7KQ2Z`; // 10 位 = 万台库里真实 SN 的形状：默认档必须画得出一维码
-const LONG_SN = `L${stamp}7KQ2ZABCD`; // 13 位 > maxLen 12：该退化成提示行
+const MID_SN = `L${stamp}7KQ2ZABCDEFGHIJ`; // 20 位 = 叠放档的几何上限：仍然必须画得出一维码
+const LONG_SN = `L${stamp}7KQ2ZABCDEFGHIJK`; // 21 位 > maxLen 20：该退化成提示行
+// 长度是这两条断言的全部意义：改 stamp 位数或抄错字符串，测试会静默变成"两个都没越界"
+if (MID_SN.length !== 20 || LONG_SN.length !== 21) {
+  console.error(`✗ 自检自己的靶子错了：MID_SN ${MID_SN.length} 位（应 20）、LONG_SN ${LONG_SN.length} 位（应 21）`);
+  process.exit(1);
+}
 const MODEL_A = `版式检查型号甲${stamp}`;
 const MODEL_B = `版式检查型号乙${stamp}`;
 const row = (model, sn) =>
@@ -87,14 +93,21 @@ check(
 check(b?.lines.some((l) => l.key === 'price' && l.text.includes('¥3,800')), '价格行用界面的金额口径（¥3,800）');
 check(!b?.lines.some((l) => l.cut), '九行仍然放得下（100×30 纸）');
 
-// ---------------------------------------------------------------- ③ 超长 SN 的退化
-console.log('\n③ 超过 6 位的 SN');
+// ---------------------------------------------------------------- ③ 长 SN：20 位仍画得出、21 位才退化
+console.log('\n③ 20 位仍然画得出、21 位才退化（叠放档不限制常见长度）');
 // 上一步跳去了设置页与单据中心，回到入库页再走一次粘贴入库
 await page.locator('.ant-menu-item', { hasText: '收货入库' }).first().click();
 await page.getByText('粘贴 Excel 里的一整行').first().waitFor({ timeout: 45_000 });
-const c = await inboundRow(page, row(MODEL_B, LONG_SN));
-console.log(`  行：${c?.lines.map((l) => l.key).join('、')}；warn：${c?.warn || '(无)'}`);
-check(!c?.barcode, `长 SN（${LONG_SN}，${LONG_SN.length} 位）不该硬画一条扫不出来的码`);
+const mid = await inboundRow(page, row(MODEL_B, MID_SN));
+console.log(`  ${MID_SN.length} 位：行 ${mid?.lines?.map((l) => l.key).join('、')}；一维码 ${mid?.barcode ? '画了' : '没画'}；warn ${mid?.warn || '(无)'}`);
+check(!!mid?.barcode, `${MID_SN.length} 位 SN（几何上限内）应画得出一维码，实际没画`);
+check(!mid?.lines?.some((l) => l.key === '条码'), '画出了一维码就不该再有"未生成条码"那一行');
+check(!!mid?.qr, '20 位时二维码仍然在');
+check(!(mid?.overflows ?? false), '20 位的内容不许顶出纸外（长边溢出说明预算算错）');
+
+const c = await inboundRow(page, row(MODEL_A, LONG_SN));
+console.log(`  ${LONG_SN.length} 位：一维码 ${c?.barcode ? '画了' : '没画'}；warn ${c?.warn || '(无)'}`);
+check(!c?.barcode, `超过上限的 ${LONG_SN.length} 位 SN 不该硬画一条扫不出来的码`);
 check(!!c?.qr, '二维码仍然在');
 check(
   !!c?.lines.some((l) => l.key === '条码' && l.text === 'SN长度超出无法生成'),

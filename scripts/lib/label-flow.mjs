@@ -25,22 +25,40 @@ export const PRINT_STUB = () => {
   window.print = () => {
     window.__printed += 1;
     const pg = document.querySelector('#print-root .page');
-    window.__snap = pg
-      ? {
-          skipped: pg.dataset.skipped ?? '',
-          page: box(pg),
-          lines: [...pg.querySelectorAll('.ln')].map((e) => ({
-            key: e.dataset.key,
-            text: e.textContent,
-            pt: e.style.fontSize,
-            cut: !!e.dataset.cut,
-          })),
-          barcode: box(pg.querySelector('.syms > div svg')),
-          qr: box(pg.querySelector('.syms > svg')),
-          warn: pg.querySelector('.syms')?.dataset.warn ?? '',
-          html: pg.outerHTML,
-        }
-      : null;
+    if (!pg) {
+      window.__snap = null;
+      return;
+    }
+    const portrait = pg.querySelector('.portrait');
+    const pad = parseFloat(getComputedStyle(portrait).paddingTop) || 0;
+    // 一维码：叠放档装在 .bar-rot，旧版档装在裸 div；二维码：叠放档多一层 .qr-wrap
+    const barHost = pg.querySelector('.syms .bar-rot') || pg.querySelector('.syms > div:not(.qr-wrap)');
+    const qrEl = pg.querySelector('.syms .qr-wrap svg') || pg.querySelector('.syms > svg');
+    // 内容自然长度（fit.ts 的 contentBox 同一算法）：量 scrollHeight 不行 ——
+    // 内容比画布短时它恒等于 clientHeight，"顶出纸外"就永远量不出来
+    const kids = [...portrait.children];
+    const natural = kids.length
+      ? kids[kids.length - 1].offsetTop + kids[kids.length - 1].offsetHeight - kids[0].offsetTop
+      : 0;
+    window.__snap = {
+      skipped: pg.dataset.skipped ?? '',
+      page: box(pg),
+      lines: [...pg.querySelectorAll('.ln')].map((e) => ({
+        key: e.dataset.key,
+        text: e.textContent,
+        pt: e.style.fontSize,
+        cut: !!e.dataset.cut,
+      })),
+      barcode: box(barHost?.querySelector('svg')),
+      barBand: box(barHost),
+      qr: box(qrEl),
+      warn: pg.querySelector('.syms')?.dataset.warn ?? '',
+      // 长边方向：内容总长 vs 画布可用长（超了会被 overflow:hidden 静默裁掉）
+      overflows: natural > portrait.clientHeight - 2 * pad + 1.5,
+      longUsedMm: mm(natural),
+      longAvailMm: mm(portrait.clientHeight - 2 * pad),
+      html: pg.outerHTML,
+    };
   };
 };
 

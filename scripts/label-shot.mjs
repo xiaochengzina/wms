@@ -50,7 +50,7 @@ const MEASURE = () => {
   const barWrap = pg.querySelector('.syms > div');
   const barSvg = barWrap ? barWrap.querySelector('svg') : null;
   // 叠放档的二维码外面套了一层（要让开一维码端头的静区），旧版档是直接挂子节点
-  const qrSvg = pg.querySelector('.syms > div:not(.bar-rot) > svg') || pg.querySelector('.syms > svg');
+  const qrSvg = pg.querySelector('.syms .qr-wrap > svg') || pg.querySelector('.syms > svg');
   // 短边方向吃掉多宽：转置档量 .bar-rot 的宽；旧版档量占位 div 的高（= 条高 + 静区那一段）
   const barBandMm = barBox ? mm(barBox.offsetWidth) : barWrap ? mm(barWrap.offsetHeight) : null;
   const barLenMm = barSvg ? svgMm(barSvg) : null;

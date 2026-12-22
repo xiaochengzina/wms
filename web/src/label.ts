@@ -17,8 +17,10 @@
  *      靠安全边距吸收）。这就是旧版 `maxLen: 6` 的由来 —— 它是几何上限，不是保守策略。
  *    - 现在：一维码**自身转 90°**，模块方向改走长边（内容长 100 − 2×1.5 = 97mm），
  *      短边方向只吃「条高 + 上下静区」= 3.5 + 2×2.5 = 8.5mm，与二维码相加仍在 27mm 内。
- *      于是 12 位（含静区 41.25mm）轻松放得下，`maxLen` 提到 12。
+ *      长边能放多少位由 `barcodeMaxLen(cfg, 预算)` 反解：给一维码留 62mm（97 减掉文字栈约 35）
+ *      → **20 位**，覆盖实际能见到的整机序列号（联想/惠普 10、苹果 11~12、宏碁 14、厂内前缀 16~18）。
  *      再长就退化成一行提示文字（见 `barcode.maxLen`）——那条路径仍然必须有，别删。
+ *      `label-check` 用 20 位与 21 位各跑一遍钉住这个数：20 必须画得出、21 必须退化。
  *    二维码大小由短边剩余决定：27 − 8.5 = 18.5mm 的槽，按 0.125mm 栅格取整后 **18.125mm**
  *    （真 payload 是 v3 = 29 模块 → 模块宽 0.625mm = 5 点，手机与扫码枪都够）。
  *    下一档要 21.75mm 的槽，等于把条高压到 0.25mm —— 所以 18.125mm 是这条布局的上限。
@@ -142,9 +144,14 @@ export const LABEL_TEMPLATES = {
   full: {
     id: 'full',
     name: '完整 SN（转 90°）',
-    desc: '一维码横躺在长边方向，最多 12 位；二维码约 18mm。激光枪与手机都扫得动',
+    desc: '一维码横躺在长边方向，最多 20 位；二维码约 18mm。激光条码枪与手机都扫得动',
     paddingMm: 1.5,
-    barcode: { maxLen: 12, moduleDots: 2, heightMm: 3.5, alongLongEdge: true, gapToQrMm: 0 },
+    /**
+     * 20 = `barcodeMaxLen(这份 cfg, 62mm)`，即"长边 97mm 减掉文字栈约 35mm"的几何上限
+     * （`label-check` 用 20 位 / 21 位各跑一遍钉住它：20 必须画得出、21 必须退化）。
+     * 覆盖实际能见到的整机序列号（联想/惠普 10、苹果 11~12、宏碁 14、带厂内前缀 16~18）。
+     */
+    barcode: { maxLen: 20, moduleDots: 2, heightMm: 3.5, alongLongEdge: true, gapToQrMm: 0 },
   },
   /**
    * 旧版档：一维码横放（模块方向落在 30mm 短边上），2 点模块宽最多 6 位，超了只剩一行提示。
@@ -260,6 +267,22 @@ export function barcodeBandMm(cfg: BarcodeCfg = labelTemplate().barcode): number
  */
 export function barcodeQuietMm(cfg: BarcodeCfg = labelTemplate().barcode): number {
   return Math.max(10 * cfg.moduleDots * LABEL.dotMm, 0.25 * cfg.heightMm);
+}
+
+/**
+ * 一维码最多能编几个字符 —— 由几何反解，不是拍脑袋：
+ * Code 93 总模块数 = 46（起停 + 双校验符）+ 9 × 位数，占宽 = 模块数 × 模块宽 + 两端静区。
+ * 于是 `n = (⌊(预算 − 2×静区) / 模块宽⌋ − 46) / 9` 向下取整。
+ *
+ * 叠放档的预算 = 纸长边内容 − 文字栈（97 − 约 35 ≈ 62mm）→ **20 位**，
+ * 覆盖任何实际见过的整机序列号（联想/惠普 10、苹果 11~12、宏碁 14、带厂内前缀的也就 16~18）。
+ * 旧版横放档按公式只有 4 位，但实测 6 位（27.75mm）能被两侧安全边距吸收，
+ * 所以那一档保留经验值 6 —— 它本来就不是给人装长 SN 用的。
+ */
+export function barcodeMaxLen(cfg: BarcodeCfg, budgetMm: number): number {
+  const x = cfg.moduleDots * LABEL.dotMm;
+  const quiet = barcodeQuietMm(cfg);
+  return Math.max(1, Math.floor((Math.floor((budgetMm - 2 * quiet) / x) - 46) / 9));
 }
 
 /**
