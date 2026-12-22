@@ -112,10 +112,21 @@ export interface BarcodeCfg {
    * 代价：Code 128 每字符 11 模块（Code 93 是 9），同宽度下少放约 3 个字符。
    */
   symbology: 'code93' | 'code128';
-  /** 超过这个位数就不生成一维码，只印一行提示 */
+  /**
+   * 超过这个位数就不生成一维码，只印一行提示。
+   * 叠放档 = 30（他 2026-12-22 要的余量；实际最长 18 位）。
+   */
   maxLen: number;
-  /** 模块宽 = 几个点（2 点 = 0.25mm，203dpi 下能稳定识读的最低值；1 点低于 ANSI 建议） */
+  /** 首选模块宽 = 几个点（2 点 = 0.25mm，203dpi 下能稳定识读的推荐值） */
   moduleDots: number;
+  /**
+   * 位数多到首选宽度放不下时降到的模块宽（1 点 = 0.125mm）。
+   * 低于 ANSI 对 203dpi 的 0.191mm 建议，所以只在"否则整条码都印不出来"时才用 ——
+   * 宁可给一条难扫一点的码，也不要一行"未生成条码"的提示。
+   */
+  minModuleDots?: number;
+  /** 首选宽度能容纳的最大位数（超过就降到 `minModuleDots`），由 `barcodeMaxLen` 按预算算 */
+  denseLenLimit?: number;
   /** 条高（毫米） */
   heightMm: number;
   /** true = 一维码自身转 90°，长度沿纸长边；false = 旧版横放（模块方向落在短边上） */
@@ -151,15 +162,31 @@ export const LABEL_TEMPLATES = {
   full: {
     id: 'full',
     name: '完整 SN（转 90°）',
-    desc: '一维码横躺在长边方向，Code 128 最多 17 位；二维码约 18mm。枪默认就能读',
+    desc: '一维码横躺在长边方向，Code 128 最多 20 位；二维码约 18mm。枪默认就能读',
     paddingMm: 1.5,
     /**
      * `symbology: 'code128'` 是客户反馈"扫不出来"的直接结论：**很多廉价激光枪默认不开 Code 93**
      * （要扫说明书上的设置码才启用），而 Code 128 几乎总是默认开启。
-     * `maxLen: 17` = `barcodeMaxLen(这份 cfg, 62mm)`（长边 97 − 文字栈约 35），
-     * `label-check` 用 17 位 / 18 位各跑一遍钉住它：17 必须画得出、18 必须退化。
+     * 20 而不是公式给的 17：公式按"文字栈 35mm"算，但 `fit.ts` 会把文字缩到
+     * 下限（6pt）来给条码让路，实测 20 位（含静区 71mm）仍然放得下且不截断。
+     * `label-check` 用他实际最长的两个号（18 位、15 位）+ 21 位各跑一遍钉住这个数。
      */
-    barcode: { symbology: 'code128', maxLen: 17, moduleDots: 2, heightMm: 3.5, alongLongEdge: true, gapToQrMm: 0 },
+    barcode: {
+      symbology: 'code128',
+      /**
+       * 30 = 他 2026-12-22 要的余量（实际最长 18 位）。
+       * ≤20 位用 2 点（0.25mm，推荐密度，实测不截断文字）；
+       * 21~30 位自动降到 1 点（0.125mm，低于 ANSI 建议但印得出来）；
+       * >30 位才退化成一行提示。`label-check` 用 18 / 20 / 25 / 30 / 31 位各跑一遍钉住这套边界。
+       */
+      maxLen: 30,
+      moduleDots: 2,
+      minModuleDots: 1,
+      denseLenLimit: 20,
+      heightMm: 3.5,
+      alongLongEdge: true,
+      gapToQrMm: 0,
+    },
   },
   /**
    * 旧版档：一维码横放（模块方向落在 30mm 短边上），2 点模块宽最多 6 位，超了只剩一行提示。
@@ -276,6 +303,19 @@ export function barcodeBandMm(cfg: BarcodeCfg = labelTemplate().barcode): number
  */
 export function barcodeQuietMm(cfg: BarcodeCfg = labelTemplate().barcode): number {
   return Math.max(10 * cfg.moduleDots * LABEL.dotMm, 0.25 * cfg.heightMm);
+}
+
+/**
+ * 按位数选模块宽：≤ `denseLenLimit` 用首选宽度（2 点，好扫），
+ * 更长的降到 `minModuleDots`（1 点，能印但更难扫），再长就交给调用方退化。
+ *
+ * 为什么这样切：Code 128 的 30 位在 2 点下要 96.25mm，等于把整条 100mm 长边全给条码，
+ * 文字与二维码无处安放；降到 1 点只要 50.6mm。真实序列号最长 18 位（2 点区，63.25mm），
+ * 所以**这台机器实际打出来的码仍然是好扫的 2 点**，30 位只是"再长也不至于印不出"的兜底。
+ */
+export function barcodeDotsFor(cfg: BarcodeCfg, len: number): number {
+  if (cfg.minModuleDots && cfg.denseLenLimit && len > cfg.denseLenLimit) return cfg.minModuleDots;
+  return cfg.moduleDots;
 }
 
 /**

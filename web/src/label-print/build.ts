@@ -8,6 +8,7 @@
 import qrcode from 'qrcode-generator';
 import {
   barcodeBandMm,
+  barcodeDotsFor,
   barcodeText,
   FONT_MONO,
   FONT_SANS,
@@ -132,9 +133,15 @@ function buildSymbols(data: LabelData, show: LabelShow, skipped: string[]): HTML
   /**
    * 一维码转 90° 时，短边方向先被它吃掉一条带（条高 + 上下静区），
    * 二维码只能用剩下的那段 —— 这就是"完整 SN 与 18mm 二维码能同张共存"的全部代价分配。
+   *
+   * **先定序列号与模块宽，再算条带**：静区 = max(10X, 25% 条高) 随模块宽变
+   * （2 点时 2.5mm、1 点时 1.25mm），所以条带宽度也跟着变 —— 超长号降到 1 点后
+   * 二维码反而能更大一点。顺序写反会得到"按 2 点留了 8.5mm、实际只用了 6mm"的空带。
    */
   const stacked = show.barcode && cfg.alongLongEdge;
-  const band = stacked ? barcodeBandMm(cfg) + cfg.gapToQrMm : 0;
+  const barText = show.barcode ? barcodeText(data.sn) : '';
+  const eff: typeof cfg = { ...cfg, moduleDots: barText ? barcodeDotsFor(cfg, barText.length) : cfg.moduleDots };
+  const band = stacked ? barcodeBandMm(eff) + eff.gapToQrMm : 0;
   const slot = contentW - band;
 
   const g = document.createElement('div');
@@ -142,7 +149,7 @@ function buildSymbols(data: LabelData, show: LabelShow, skipped: string[]): HTML
   g.style.width = `${contentW.toFixed(2)}mm`;
   // 静区本身就是间隔，另留间距只是从二维码身上扣肉（见 label.ts 注意事项 3）
   if (stacked) {
-    g.style.gap = `${cfg.gapToQrMm}mm`;
+    g.style.gap = `${eff.gapToQrMm}mm`;
     /**
      * **叠放靠的是画布横排**：画布整体转了 90°，所以画布的 X 轴 = 纸的短边、画布的 Y 轴 = 纸的长边。
      * `.syms` 默认是 column（沿画布 Y 排 = 纸面上左右并排），那正是第一版打错的样子
@@ -160,7 +167,7 @@ function buildSymbols(data: LabelData, show: LabelShow, skipped: string[]): HTML
   let tooLong = false;
 
   if (show.barcode) {
-    const text = barcodeText(data.sn);
+    const text = barText;
     if (!text) {
       skipped.push('条码');
     } else if (text.length > cfg.maxLen) {
@@ -169,16 +176,16 @@ function buildSymbols(data: LabelData, show: LabelShow, skipped: string[]): HTML
       tooLong = true;
       warn.push(`SN「${text}」${text.length} 位 > ${cfg.maxLen}，未生成条码`);
     } else {
-      const r = barcodeSvgOf(cfg, text);
+      const r = barcodeSvgOf(eff, text);
       if (r) {
         const box = document.createElement('div');
-        if (cfg.alongLongEdge) {
+        if (eff.alongLongEdge) {
           // 容器按"转置后"的外形占位：宽 = 条高 + 静区，长 = 条码长度（沿画布高 = 纸长边）
           box.className = 'bar-rot';
-          box.style.width = `${barcodeBandMm(cfg)}mm`;
+          box.style.width = `${barcodeBandMm(eff)}mm`;
           box.style.height = `${r.totalMm.toFixed(2)}mm`;
         } else {
-          box.style.height = `${cfg.heightMm}mm`;
+          box.style.height = `${eff.heightMm}mm`;
           box.style.width = `${r.totalMm.toFixed(2)}mm`;
         }
         box.innerHTML = r.svg;

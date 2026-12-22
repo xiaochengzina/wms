@@ -26,11 +26,20 @@ fs.mkdirSync(OUT, { recursive: true });
 
 const stamp = Date.now().toString(36).toUpperCase().slice(-4);
 const SHORT_SN = `L${stamp}7KQ2Z`; // 10 位 = 万台库里真实 SN 的形状：默认档必须画得出一维码
-const MID_SN = `L${stamp}7KQ2ZABCDEFG`; // 17 位 = 叠放档 Code 128 的几何上限：必须画得出一维码
-const LONG_SN = `L${stamp}7KQ2ZABCDEFGH`; // 18 位 > maxLen 17：该退化成提示行
-// 长度是这两条断言的全部意义：改 stamp 位数或抄错字符串，测试会静默变成"两个都没越界"
-if (MID_SN.length !== 17 || LONG_SN.length !== 18) {
-  console.error(`✗ 自检自己的靶子错了：MID_SN ${MID_SN.length} 位（应 17）、LONG_SN ${LONG_SN.length} 位（应 18）`);
+const MID_SN = '425112C325B1020441'; // 18 位 = 他实际最长的真实序列号（2026-12-22 给的）：必须画得出一维码
+const EDGE_SN = `L${stamp}7KQ2ZABCDEFGHIJ`; // 20 位 = 2 点（推荐密度）的边界
+const DENSE_SN = `L${stamp}7KQ2ZABCDEFGHIJKLMNO`; // 25 位 → 降到 1 点，仍必须画得出
+const MAX_SN = `L${stamp}7KQ2ZABCDEFGHIJKLMNOPQRST`; // 30 位 = maxLen 本身，1 点
+const LONG_SN = `L${stamp}7KQ2ZABCDEFGHIJKLMNOPQRSTU`; // 31 位 > maxLen：该退化成提示行
+// 长度是这几条断言的全部意义：改 stamp 位数或抄错字符串，测试会静默变成"两个都没越界"
+if (
+  MID_SN.length !== 18 || EDGE_SN.length !== 20 || DENSE_SN.length !== 25
+  || MAX_SN.length !== 30 || LONG_SN.length !== 31
+) {
+  console.error(
+    `✗ 自检自己的靶子错了：MID ${MID_SN.length}（应 18）、EDGE ${EDGE_SN.length}（应 20）、`
+    + `DENSE ${DENSE_SN.length}（应 25）、MAX ${MAX_SN.length}（应 30）、LONG ${LONG_SN.length}（应 31）`,
+  );
   process.exit(1);
 }
 const MODEL_A = `版式检查型号甲${stamp}`;
@@ -100,7 +109,13 @@ await page.locator('.ant-menu-item', { hasText: '收货入库' }).first().click(
 await page.getByText('粘贴 Excel 里的一整行').first().waitFor({ timeout: 45_000 });
 const mid = await inboundRow(page, row(MODEL_B, MID_SN));
 console.log(`  ${MID_SN.length} 位：行 ${mid?.lines?.map((l) => l.key).join('、')}；一维码 ${mid?.barcode ? '画了' : '没画'}；warn ${mid?.warn || '(无)'}`);
-check(!!mid?.barcode, `${MID_SN.length} 位 SN（几何上限内）应画得出一维码，实际没画`);
+check(!!mid?.barcode, `${MID_SN.length} 位 SN（他实际最长）应画得出一维码，实际没画`);
+check(!mid?.lines?.some((l) => l.cut), `${MID_SN.length} 位时没有任何一行被截断（截断说明文字栈给条码让路让过头）`);
+const edge = await inboundRow(page, row(MODEL_A, EDGE_SN));
+check(!!edge?.barcode, `${EDGE_SN.length} 位（上限本身）应画得出一维码，实际没画`);
+check(!(edge?.overflows ?? false), `${EDGE_SN.length} 位的内容顶出纸外了（长边预算算错）`);
+console.log(`  20 位时最小字号 ${Math.min(...(edge?.lines ?? []).map((l) => parseFloat(l.pt) || 99)).toFixed(2)}pt（热敏纸下限约 5pt），条码长 ${Math.max(edge?.barBand?.w ?? 0, edge?.barBand?.h ?? 0)}mm`);
+check(!edge?.lines?.some((l) => l.cut), `${EDGE_SN.length} 位时出现了被截断的行：${(edge?.lines ?? []).filter((l) => l.cut).map((l) => l.key).join('、')}`);
 check(!mid?.lines?.some((l) => l.key === '条码'), '画出了一维码就不该再有"未生成条码"那一行');
 check(!!mid?.qr, '17 位时二维码仍然在');
 check(!(mid?.overflows ?? false), '17 位的内容不许顶出纸外（长边溢出说明预算算错）');
@@ -118,7 +133,34 @@ check(
   `一维码长度 ${barLen}mm，Code 128 的 17 位应为 ${want128}mm（Code 93 会是 54.75mm）`,
 );
 
-const c = await inboundRow(page, row(MODEL_A, LONG_SN));
+const dense = await inboundRow(page, row(MODEL_B, DENSE_SN));
+const maxed = await inboundRow(page, row(MODEL_A, MAX_SN));
+/**
+ * 密度自适应：≤20 位用 2 点（0.25mm，推荐），21~30 位降到 1 点（0.125mm，能印但更难扫）。
+ * 用占宽验，不去读 SVG 结构：128 的 n 位 = (11n+35) 模块，
+ * 2 点 = ×0.25 + 静区 5mm；1 点 = ×0.125 + 静区 2.5mm。两者差一倍以上，足够区分。
+ */
+const lenOf = (snap) => Math.max(snap?.barBand?.w ?? 0, snap?.barBand?.h ?? 0);
+const wantWidth = (n, dots) => +(((11 * n + 35) * dots * 0.125) + 2 * Math.max(10 * dots * 0.125, 0.875)).toFixed(2);
+check(!!dense?.barcode, `${DENSE_SN.length} 位（降到 1 点）必须仍然画得出一维码`);
+check(
+  Math.abs(lenOf(dense) - wantWidth(DENSE_SN.length, 1)) <= 0.8,
+  `${DENSE_SN.length} 位的条码宽 ${lenOf(dense)}mm，1 点应为 ${wantWidth(DENSE_SN.length, 1)}mm（2 点是 ${wantWidth(DENSE_SN.length, 2)}mm，塞不下）`,
+);
+check(!!maxed?.barcode, `${MAX_SN.length} 位（maxLen 本身）必须画得出一维码`);
+check(
+  Math.abs(lenOf(maxed) - wantWidth(MAX_SN.length, 1)) <= 0.8,
+  `${MAX_SN.length} 位的条码宽 ${lenOf(maxed)}mm，1 点应为 ${wantWidth(MAX_SN.length, 1)}mm`,
+);
+check(!(maxed?.overflows ?? false), `${MAX_SN.length} 位的内容顶出纸外了`);
+check(!maxed?.lines?.some((l) => l.cut), `${MAX_SN.length} 位时出现了被截断的行：${(maxed?.lines ?? []).filter((l) => l.cut).map((l) => l.key).join('、')}`);
+// 20 位仍应是 2 点（他实际最长 18 位，落在推荐密度区）
+check(
+  Math.abs(lenOf(edge) - wantWidth(EDGE_SN.length, 2)) <= 0.8,
+  `${EDGE_SN.length} 位的条码宽 ${lenOf(edge)}mm，2 点应为 ${wantWidth(EDGE_SN.length, 2)}mm（不该提前降到 1 点）`,
+);
+
+const c = await inboundRow(page, row(MODEL_B, LONG_SN));
 console.log(`  ${LONG_SN.length} 位：一维码 ${c?.barcode ? '画了' : '没画'}；warn ${c?.warn || '(无)'}`);
 check(!c?.barcode, `超过上限的 ${LONG_SN.length} 位 SN 不该硬画一条扫不出来的码`);
 check(!!c?.qr, '二维码仍然在');
