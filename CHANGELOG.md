@@ -212,29 +212,32 @@
 
 | 文件 | 大小 | sha256 |
 |---|---|---|
-| `release/wms-0.2.1-linux.tar.gz` | 49,261,267 字节（47.0MB，解压后 154.2MB / 6,836 个文件） | `4c57af56f5de5d68c4ad334d87c734022acdd7c33b9f30ff5df2e4248aa580cf` |
-| `release/wms-0.2.1-setup.exe` | 76,618,541 字节（73.1MB） | `caf268b6298c09eecc07b992ac4daa09ac2ca7fa3808d059e934aca645e9ff08` |
+| `release/wms-0.2.1-linux.tar.gz` | 49,271,596 字节（47.0MB，解压后 154.2MB / 6,837 个文件） | `4f025b1d35f92c93f2c927a4f2fa94a73c5f28e2092836511f910ed35c7758b1` |
+| `release/wms-0.2.1-setup.exe` | 76,624,187 字节（73.1MB） | `738f0173ee0d7f1a4f4b501cc909f06583da323ea94683049dc9924c6829325b` |
 
-> 这一对是**含批量序列号查找 + 出库写客户名 + 切分正则修复 + 新建客户选中值显示**之后的最终产物（15:17 出）。
-> 同日早先的 `c9ed4ece…` / `ac9ad89e…`（14:21，少最后两项修复）、`2c15727d…` / `1c8de73f…`（少两项新功能）、
-> `ad23b3a8…` / `5fb4d3ee…`、`6fdc7428…` / `a3331d84…` 都别拿上线。
+> 这一对是**含「库内操作 - 修改档案」那一档**之后的产物（16:0x 出）。
+> 同日更早的 `c9ed4ece…`/`ac9ad89e…`（14:21）、`2c15727d…`/`1c8de73f…`、
+> `ad23b3a8…`/`5fb4d3ee…`、`6fdc7428…`/`a3331d84…` 都不含后面的改动，别拿那些上线。
 
 自证（都真跑过，不是脚本报绿）：
 
-- **GNU tar 解压回逐文件比哈希**：staging 6,836 个文件 ↔ 解压 6,836 个，
+- **GNU tar 解压回逐文件比哈希**：staging 6,837 个文件 ↔ 解压 6,837 个，
   **缺 0 / 多 0 / 内容不同 0**（历史上 bsdtar 会段错误并静默少文件，所以这一步必须用 Git Bash 的 GNU tar）。
 - **包内依赖解析**：`package-check` 两个目标都过（win / linux），源码里 7 个裸 `import` 说明符
   全部在**包内** `node_modules` 解析成功（这条判据 0.2.1 之前是坏的 —— 它 `resolve` 会爬出包外，见第十五笔）。
 - **不该有的都不在**：`docs/`、`web/` 源码、`README/AGENTS/CHANGELOG/DESIGN`、《审查发现》、
   `package-lock.json`、`tsconfig.json`、`vite.config.ts`、`.env`、**`data/wms.db`**；
-  `data/` 只有 `wms-template.db`（499,712 字节）。
-- **bundle 里验到本轮改动**：包内就是 `index-D8EXcqSM.js`，其中**含修好的那条
-  `[,，;；\s]`、不含坏的那条 `[,，;；s]`**（字符串原文逐串比，不是正则匹配 —— 后者会被前者误命中）；
-  「批量序列号」「新建客户」两处文案也在这一个 bundle 里。
-- **真跑这份 Windows 包**：整份拷到 `.artifacts/boot-win` 后 `runtime\node.exe src/server/boot.mjs`
+  `data/` 只有 `wms-template.db`。
+- **bundle 是本轮那一份**：包内 `dist/web/assets/index-dpAtRAUk.js`，含「查档案」「只看库内操作」两处文案；
+  同时**含修好的那条 `[,，;；\s]`、不含坏的那条 `[,，;；s]`**（字符串原文逐串比，不用正则 —— 后者会被前者误命中）。
+- **真跑这份 Windows 包把「库内操作」整条链路走了一遍**：整份拷到 `.artifacts/boot-win`
   （`PORT=18099`、`WMS_DB_FILE` 指到拷贝目录，绝不碰正式实例的库）→ 首启从包内模板建库 →
-  `/api/health` 报 `version: 0.2.1` → 登录 200 拿到会话 Cookie（这个系统是 cookie 会话，响应体里没有 token）→
-  `GET /history?sns=AAA%0ABBB%0ACCC` **200** → `GET /system/ui-settings` 200 `labelRemark:true` →
+  入库建一台 `16G/512G` → `POST /stock/serial/:sn/edit {ram:'32G'}` 返回批次 `BG20261222-0001` →
+  `GET /history?direction=EDIT` **1 条**，那一行 `direction=EDIT / status=INTERNAL / type=SERIAL_EDIT`、
+  **配置显示 32G/512G（改完的那一版，不是入库那一版）**、`amountCents = null`；
+  默认（全部方向）里这台是 2 行 = 1 入库 + 1 库内；`direction=IN` 里不含库内操作；
+  `direction=XX` 仍 400 且报错里的枚举已含 `EDIT`；导出 xlsx 200 / 3,708 字节 / PK 头正确，
+  导出 CSV 里读得到「库内」「修改档案」，金额那一格是**空而不是 0**。
   `POST /system/shutdown` 200，端口释放、无残留进程（正式实例全程没被打扰）。
 
 **没做**：`test:installer`（真装/真覆盖/真卸载，要弹一次 UAC，只能人点）、打 tag、发 GitHub Release。
