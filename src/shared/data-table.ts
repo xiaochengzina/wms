@@ -1,0 +1,92 @@
+/**
+ * 「数据表」这一页的目录：能按什么分组、能算什么、默认看哪些机器。
+ *
+ * **和「出入库记录」的根本区别**（他点名要区分的两件事）：
+ * - 出入库记录 = **时间轴上发生过什么**。一行是"某台机器跟着某张单进出过一次"，
+ *   事后改档案、改库位都不会改写它；筛的是日期区间。
+ * - 数据表 = **此刻仓库里有什么**。算的是 `SerialItem` 现在的归属、现在的状态、现在的库位、
+ *   现在的成本；同一台机器只出现一次；没有"日期"这个概念（今天查和明天查可以不一样）。
+ * 所以这一页不读流水，也不该被拿去回答"上个月出了多少台"——那是出入库记录的活。
+ *
+ * 目录放在 shared 的理由和 `history-columns.ts` 一样：界面选择器、后端 SQL、导出表头、
+ * 内置视图定义四处都要认同一份名字，抄两份就会出现"界面有这项、后端说参数不对"。
+ */
+import { SERIAL_STATUS } from './constants.ts';
+
+export const DATA_DIMENSIONS = [
+  { key: 'product.name', label: '型号', group: '机器属性' },
+  { key: 'product.brand', label: '品牌', group: '机器属性' },
+  { key: 'product.model', label: '机型', group: '机器属性' },
+  { key: 'product.cpu', label: 'CPU', group: '机器属性' },
+  { key: 'product.gpu', label: '显卡', group: '机器属性' },
+  { key: 'product.ram', label: '内存', group: '机器属性' },
+  { key: 'product.disk', label: '硬盘', group: '机器属性' },
+  { key: 'product.screen', label: '屏幕', group: '机器属性' },
+  { key: 'product.color', label: '颜色', group: '机器属性' },
+  { key: 'warehouse.name', label: '仓库', group: '现在在哪' },
+  { key: 'location.code', label: '库位', group: '现在在哪' },
+  { key: 'serial.status', label: '机器状态', group: '现在在哪' },
+  { key: 'serial.inboundMonth', label: '入库月份', group: '时间属性' },
+  { key: 'serial.ageBand', label: '库龄档', group: '时间属性' },
+] as const;
+
+export type DimKey = (typeof DATA_DIMENSIONS)[number]['key'];
+
+/**
+ * 能算什么。`needsDim` 表示这一列**只有按那个维度分组才成立**：
+ * 「库位容量」在按库位分组时是那一格的容量，按型号分组时一台机器可能散在十几个库位上，
+ * 取 max 还是 sum 都说不清 —— 那种列宁可不给，也不能给一个含义模糊的数字。
+ * 界面按这份禁用选项，服务端按同一份拒绝（两边不同步就是"界面放行、后端 400"）。
+ */
+export const DATA_MEASURES = [
+  { key: 'count', label: '台数', unit: '台' },
+  { key: 'costCents', label: '库存成本金额', unit: '元' },
+  { key: 'avgCostCents', label: '平均单台成本', unit: '元' },
+  { key: 'stillDays', label: '最久未变动', unit: '天' },
+  { key: 'capacity', label: '库位容量', unit: '台', needsDim: 'location.code' },
+  { key: 'freeSeats', label: '还能放几台', unit: '台', needsDim: 'location.code' },
+] as const;
+
+export type MeasureKey = (typeof DATA_MEASURES)[number]['key'];
+
+/**
+ * 「按状态拆列」用哪几个状态。取自 `SERIAL_STATUS` 的**在库口径那几档**：
+ * `VOIDED`（作废档案）不在其中 —— 它不是"机器在哪"，而是"这条记录已撤销"，
+ * 混进拆列会让人以为有一批货还在。
+ */
+export const DATA_SPLIT_STATUSES = ['IN_STOCK', 'LOANED', 'SOLD', 'REPAIR', 'SCRAP'] as const;
+
+/** 空值那一格显示什么：`（未指定）` 与界面其它页保持一致，别留成空串（会被读成"数据丢了"） */
+export const DATA_BLANK_CELL = '（未指定）';
+
+/** 库龄档的切点（天）。放在这里是因为界面要按同样的顺序排列这几档 */
+export const DATA_AGE_BANDS = [30, 90, 180, 365] as const;
+
+/**
+ * 这一页能表达的一张表（视图的定义就是它，存进数据库的也是它）。
+ * `sort.key` 允许是维度键、`count` 或拆出来的状态列（`status:IN_STOCK`）。
+ */
+export interface DataTableFilters {
+  /** 只看这几个仓库；空/缺 = 全部仓库 */
+  warehouseIds?: string[];
+  /** 只看这几个机器状态；**缺省 = 只在库**（默认口径，界面上必须写明这一格筛的是什么） */
+  statuses?: string[];
+  /** 型号名 / SKU / 序列号 的前缀或包含 */
+  q?: string;
+  /** 归位情况：any 不管 / none 只看未归位 / has 只看已归位 */
+  atLocation?: 'ANY' | 'NONE' | 'HAS';
+}
+
+export interface TableDef {
+  dims: DimKey[];
+  measures: MeasureKey[];
+  /** 把台数按状态拆成几列（看"各仓各状态多少台"这种） */
+  splitStatus?: boolean;
+  filters?: DataTableFilters;
+  sort?: { key: string; desc?: boolean };
+}
+
+/** 状态中文名（拆列的列头与筛选项都从这儿取，不再抄一份） */
+export function dataStatusLabel(status: string): string {
+  return SERIAL_STATUS[status as keyof typeof SERIAL_STATUS]?.label ?? status;
+}

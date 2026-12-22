@@ -359,6 +359,10 @@ export const LIMITS = {
    * 以前这个数字只写在 `lib/http.ts` 的 `Math.min(...)` 里，"一次能拉多少"没有出处。
    */
   pageSizeMax: 500,
+  /** 「数据表」最多同时按几个维度分组（三个以上界面放不下，而且没人真能读出那张表） */
+  dataTableDims: 3,
+  /** 「数据表」一次最多返回多少分组行，超出时界面明说"只列了前 N 行" */
+  dataTableRows: 2000,
 } as const;
 
 // 上面每一项都只在 `LIMITS` 里出现一次。界面里那些就地写的分页/上限数字

@@ -1567,6 +1567,102 @@ async function main() {
     if (sold.data?.id) await call(`/outbound/${sold.data.id}/cancel`, 'POST');
   }
 
+  // ------------------------------------------------ 数据表（只认当前库存，0.2.2 新增）
+  {
+    const t2 = Date.now().toString(36).toUpperCase().slice(-5);
+    const modelA = `E2E 数据表机${t2}`;
+    const snD = `E2EDT${t2}`;
+    const mkD = await call('/inbound/quick', 'POST', {
+      model: modelA, cpu: 'I5-1340P', gpu: '核显', ram: '16G', disk: '512G',
+      costYuan: 4200, sn: snD, warehouseId, allowNoLocation: true,
+    });
+    if (mkD.status !== 200) {
+      check('数据表的前提交代：这台建出来了', false, JSON.stringify(mkD.data?.message ?? mkD.status));
+    }
+    /** 按型号分组的那张表 */
+    const byModel = async () => (await call('/data-table/query', 'POST', {
+      dims: ['product.name'], measures: ['count'], filters: { q: '' },
+    })).data;
+    const sumOf = (d, key = 'count') => (d?.rows ?? []).reduce((s, r) => s + Number(r[key] ?? 0), 0);
+
+    const first = await byModel();
+    check('数据表：列 = 维度在前 + 台数在后',
+      first?.columns?.[0]?.key === 'product.name' && first?.columns?.[1]?.key === 'count',
+      JSON.stringify((first?.columns ?? []).map((c) => c.key)));
+    check('数据表：各组合计 = 这一屏盖到的台数（分组不许漏机器也不许重复计数）',
+      sumOf(first) === first?.serialTotal, JSON.stringify({ sum: sumOf(first), total: first?.serialTotal }));
+    /**
+     * `total` 是**组数**。主查询按别名 `GROUP BY "c0"` 能跑，计数那条子查询里别名不存在，
+     * SQLite 会把整集折成一组 → 曾经报 `total: 1` 而行数是对的。这条钉住那个形状。
+     */
+    check('数据表：total 是组数、与返回行数一致（不是被子查询折成 1 组）',
+      first?.total > 1 && first?.total === (first?.rows ?? []).length,
+      JSON.stringify({ total: first?.total, rows: (first?.rows ?? []).length }));
+
+    const inStock = await call('/stock/serials?status=IN_STOCK&pageSize=1');
+    check('数据表默认口径 = 只在库，且与库存查询的在库台数对得上',
+      first?.serialTotal === inStock.data?.total,
+      JSON.stringify({ table: first?.serialTotal, serials: inStock.data?.total }));
+
+    const split = (await call('/data-table/query', 'POST', {
+      dims: ['warehouse.name'],
+      measures: ['count'],
+      splitStatus: true,
+      filters: { statuses: ['IN_STOCK', 'LOANED', 'SOLD', 'REPAIR', 'SCRAP'] },
+    })).data;
+    const splitKeys = (split?.columns ?? []).filter((c) => c.key.startsWith('status:')).map((c) => c.key);
+    const splitSum = (split?.rows ?? []).reduce(
+      (s, r) => s + splitKeys.reduce((a, k) => a + Number(r[k] ?? 0), 0), 0,
+    );
+    check('按状态拆列：各状态列之和 = 覆盖台数，且不再单独出「台数」列（两列并排没人知道信哪个）',
+      splitKeys.length === 5 && splitSum === split?.serialTotal
+      && !(split?.columns ?? []).some((c) => c.key === 'count'),
+      JSON.stringify({ splitSum, serialTotal: split?.serialTotal, cols: (split?.columns ?? []).map((c) => c.key) }));
+
+    /**
+     * 换绑只改配置、**不改型号名**（`findOrCreateProduct` 按 specKey = 名+CPU+显卡+内存+硬盘 建档案，
+     * 名字沿用同一个），所以要看"这台从哪一组挪到哪一组"必须把变化的那一维也摆进分组里。
+     * 第一版只按 `product.name` 分组，断言等的是"旧组消失"，而旧组一直都在 —— 红的是断言。
+     */
+    const bySpec = async () => (await call('/data-table/query', 'POST', {
+      dims: ['product.name', 'product.ram'], measures: ['count'], filters: { q: modelA },
+    })).data;
+    const before = (await bySpec()).rows.find((r) => r['product.name'] === modelA && r['product.ram'] === '16G');
+    const e2 = await call(`/stock/serial/${snD}/edit`, 'POST', { ram: '32G', reason: '回归：换绑到另一个配置' });
+    const after = await bySpec();
+    const gone = !after.rows.some((r) => r['product.name'] === modelA && r['product.ram'] === '16G');
+    const moved = after.rows.find((r) => r['product.name'] === modelA && r['product.ram'] === '32G');
+    check('改档案（换绑）后：数据表里 16G 那组不再含这台、32G 那组含它（这一页只认当前归属）',
+      e2.status === 200 && before?.count === 1 && gone && moved?.count === 1,
+      JSON.stringify({ before: before?.count, gone, moved: moved?.count, rows: after.rows }));
+    const histIn = (await call(`/history?sns=${snD}&direction=IN`)).data?.items ?? [];
+    check('同一台在出入库记录里那一行**仍是 16G 那一版**（历史不被当前归属改写）',
+      histIn.length === 1 && histIn[0].product?.name === modelA && histIn[0].product?.ram === '16G',
+      JSON.stringify(histIn.map((x) => `${x.product?.name}/${x.product?.ram}`)));
+
+    const needLoc = await call('/data-table/query', 'POST', { dims: ['product.name'], measures: ['capacity'] });
+    check('不按库位分组却要「库位容量」被拒并说清原因',
+      needLoc.status === 400 && String(needLoc.data?.message ?? '').includes('库位'),
+      JSON.stringify(needLoc.data?.message ?? needLoc.status));
+    const wild = await call('/data-table/query', 'POST', { dims: ['sn'], measures: ['count'] });
+    check('目录外的维度被拒（键名只能从 shared 那张表里取）', wild.status === 400, JSON.stringify(wild.data?.message ?? wild.status));
+    const tooManyDims = await call('/data-table/query', 'POST', {
+      dims: ['product.name', 'product.cpu', 'product.ram', 'product.disk'], measures: ['count'],
+    });
+    check('维度超过 3 个被拒并说清上限',
+      tooManyDims.status === 400 && String(tooManyDims.data?.message ?? '').includes('3'),
+      JSON.stringify(tooManyDims.data?.message ?? tooManyDims.status));
+
+    const defJson = encodeURIComponent(JSON.stringify({ dims: ['product.name'], measures: ['count', 'costCents'] }));
+    const xl = await call(`/data-table/export.xlsx?def=${defJson}`);
+    check('导出 xlsx 走同一份定义解析（GET ?def=）', xl.status === 200, `${xl.status}`);
+    const csv = await call(`/data-table/export?def=${defJson}`);
+    // `call()` 在非 JSON 响应时把正文原样放进 `data`（CSV 就是这种）
+    check('导出 CSV 表头就是那张表的列名',
+      csv.status === 200 && String(csv.data).includes('型号') && String(csv.data).includes('台数'),
+      JSON.stringify(String(csv.data).split('\n')[0]?.slice(0, 40)));
+  }
+
   // 出库侧的占位：同一台机器不能同时出现在两张出库草稿里
   const freeStock = await call('/stock/serials?status=IN_STOCK&pageSize=50');
   const holdOutSn = (freeStock.data?.items ?? []).map((x) => x.sn).find((sn) => sn && !sn.startsWith('E2EBK'));
