@@ -1580,9 +1580,9 @@ async function main() {
       check('数据表的前提交代：这台建出来了', false, JSON.stringify(mkD.data?.message ?? mkD.status));
     }
     /** 按型号分组的那张表 */
-    const byModel = async () => (await call('/data-table/query', 'POST', {
-      dims: ['product.name'], measures: ['count'], filters: { q: '' },
-    })).data;
+    /** 查询与导出同形状：GET ?def=<JSON>（界面、导出、判据走的是同一条路） */
+    const dt = (def) => call(`/data-table/query?def=${encodeURIComponent(JSON.stringify(def))}`);
+    const byModel = async () => (await dt({ dims: ['product.name'], measures: ['count'] })).data;
     const sumOf = (d, key = 'count') => (d?.rows ?? []).reduce((s, r) => s + Number(r[key] ?? 0), 0);
 
     const first = await byModel();
@@ -1604,7 +1604,7 @@ async function main() {
       first?.serialTotal === inStock.data?.total,
       JSON.stringify({ table: first?.serialTotal, serials: inStock.data?.total }));
 
-    const split = (await call('/data-table/query', 'POST', {
+    const split = (await dt({
       dims: ['warehouse.name'],
       measures: ['count'],
       splitStatus: true,
@@ -1624,7 +1624,7 @@ async function main() {
      * 名字沿用同一个），所以要看"这台从哪一组挪到哪一组"必须把变化的那一维也摆进分组里。
      * 第一版只按 `product.name` 分组，断言等的是"旧组消失"，而旧组一直都在 —— 红的是断言。
      */
-    const bySpec = async () => (await call('/data-table/query', 'POST', {
+    const bySpec = async () => (await dt({
       dims: ['product.name', 'product.ram'], measures: ['count'], filters: { q: modelA },
     })).data;
     const before = (await bySpec()).rows.find((r) => r['product.name'] === modelA && r['product.ram'] === '16G');
@@ -1640,13 +1640,13 @@ async function main() {
       histIn.length === 1 && histIn[0].product?.name === modelA && histIn[0].product?.ram === '16G',
       JSON.stringify(histIn.map((x) => `${x.product?.name}/${x.product?.ram}`)));
 
-    const needLoc = await call('/data-table/query', 'POST', { dims: ['product.name'], measures: ['capacity'] });
+    const needLoc = await dt({ dims: ['product.name'], measures: ['capacity'] });
     check('不按库位分组却要「库位容量」被拒并说清原因',
       needLoc.status === 400 && String(needLoc.data?.message ?? '').includes('库位'),
       JSON.stringify(needLoc.data?.message ?? needLoc.status));
-    const wild = await call('/data-table/query', 'POST', { dims: ['sn'], measures: ['count'] });
+    const wild = await dt({ dims: ['sn'], measures: ['count'] });
     check('目录外的维度被拒（键名只能从 shared 那张表里取）', wild.status === 400, JSON.stringify(wild.data?.message ?? wild.status));
-    const tooManyDims = await call('/data-table/query', 'POST', {
+    const tooManyDims = await dt({
       dims: ['product.name', 'product.cpu', 'product.ram', 'product.disk'], measures: ['count'],
     });
     check('维度超过 3 个被拒并说清上限',
@@ -1666,6 +1666,7 @@ async function main() {
   // ------------------------------------------------ 数据表的视图存储（0.2.2）
   {
     const t3 = Date.now().toString(36).toUpperCase().slice(-5);
+    const dt = (def) => call(`/data-table/query?def=${encodeURIComponent(JSON.stringify(def))}`);
     const list = async () => (await call('/data-table/views')).data;
     const l0 = await list();
     check('内置视图随代码给出（不落库也列得出来）',
@@ -1674,7 +1675,7 @@ async function main() {
     // 内置视图就是界面一进来点的那几张，坏一张就是白屏 / 空表
     const badViews = [];
     for (const v of l0?.builtin ?? []) {
-      const r = await call('/data-table/query', 'POST', v.def);
+      const r = await dt(v.def);
       if (r.status !== 200) badViews.push(`${v.name}→${r.status}`);
     }
     check('每张内置视图都查得动', badViews.length === 0, badViews.join(' '));
@@ -1685,7 +1686,7 @@ async function main() {
       JSON.stringify(created.data?.message ?? created.status));
     const got = (await list()).mine?.find((v) => v.id === created.data?.id);
     check('存进去的视图能重新打开（存前过的就是查询那个解析器，所以"存进去打不开"不成立）',
-      !!got && (await call('/data-table/query', 'POST', got.def)).status === 200,
+      !!got && (await call(`/data-table/query?def=${encodeURIComponent(JSON.stringify(got.def))}`)).status === 200,
       JSON.stringify(got?.def ?? null));
     check('列表里说的是谁建的（共享视图要能看出不是自己的）', got?.ownerName?.length > 0,
       JSON.stringify(got?.ownerName));

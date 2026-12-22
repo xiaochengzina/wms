@@ -18,9 +18,11 @@ import { sendSheet, sheetToCsv, sheetToXlsx, type Sheet } from '../lib/sheet.ts'
 import { parseDefParam, parseTableDef, runDataTable, type DataTableResult } from './data-table/query.ts';
 
 export default async function dataTableRoutes(app: FastifyInstance) {
-  app.post('/query', { preHandler: requirePermission('stock:read') }, async (req) => {
-    const def = parseTableDef(req.body);
-    return runDataTable(def);
+  // 查询与导出同一个形状（`?def=<JSON>`）：一条解析路径、可被浏览器缓存与分享，
+  // 也让「每一页的刷新都必须真发一次接口」那条判据看得见它（它只数 GET）
+  app.get('/query', { preHandler: requirePermission('stock:read') }, async (req) => {
+    const q = req.query as { def?: unknown };
+    return runDataTable(parseDefParam(typeof q.def === 'string' ? q.def : undefined));
   });
 
   app.get('/export.xlsx', { preHandler: requirePermission('stock:read') }, async (req, reply) => {

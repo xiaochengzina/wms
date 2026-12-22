@@ -209,6 +209,14 @@ await step('history', async () => {
   await shot('10-history');
 });
 
+await step('table', async () => {
+  await nav('数据表');
+  await page.getByText('按当前仓库真实数据自己拼一张表').first().waitFor({ timeout: WAIT });
+  await page.waitForTimeout(900);
+  await measure('数据表');
+  await shot('10b-table');
+});
+
 await step('models', async () => {
   await nav('在库机型');
   await page.getByText('在库机型统计').first().waitFor({ timeout: WAIT });

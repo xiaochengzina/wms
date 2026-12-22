@@ -16,6 +16,7 @@ import Locations from './pages/Locations';
 import Stocktake from './pages/Stocktake';
 import Settings from './pages/Settings';
 import History from './pages/History';
+import DataTable from './pages/DataTable';
 import ModelStats from './pages/ModelStats';
 import Users from './pages/Users';
 import Customers from './pages/Customers';
@@ -47,6 +48,7 @@ const PAGES: Record<NavKey, React.ComponentType> = {
   '/stocktake': Stocktake,
   '/history': History,
   '/models': ModelStats,
+  '/table': DataTable,
   '/users': Users,
   '/customers': Customers,
   '/settings': Settings,

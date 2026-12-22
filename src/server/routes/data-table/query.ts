@@ -33,9 +33,7 @@ const LOCAL_OFFSET_MS = -new Date().getTimezoneOffset() * 60_000;
 
 const DIM_LABEL = new Map<string, string>(DATA_DIMENSIONS.map((d) => [d.key, d.label]));
 const MEASURE_LABEL = new Map<string, string>(DATA_MEASURES.map((m) => [m.key, m.label]));
-const MEASURE_NEEDS = new Map<string, string>(
-  DATA_MEASURES.filter((m) => 'needsDim' in m).map((m) => [m.key, String((m as { needsDim?: string }).needsDim)]),
-);
+const MEASURE_NEEDS = new Map<string, DimKey>(DATA_MEASURES.filter((m) => m.needsDim).map((m) => [m.key, m.needsDim as DimKey]));
 
 /** 一列：键名、表头、渲染口径、以及它的 SQL 表达式 */
 interface Planned {
@@ -154,7 +152,7 @@ const defSchema = z.object({
   .superRefine((d, ctx) => {
     for (const m of d.measures) {
       const need = MEASURE_NEEDS.get(m);
-      if (need && !d.dims.includes(need as DimKey)) {
+      if (need && !d.dims.includes(need)) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           path: ['measures'],

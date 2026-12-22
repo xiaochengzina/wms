@@ -1135,6 +1135,35 @@ export function makeToolkit({ page, role, ledger, apiCall, apiCallPost, baseUrl,
       }
       return (await chosenText(ref)).slice(0, 60);
     },
+    /**
+     * 在**多选**下拉里点一项（勾上或取消），并记一笔账。
+     *
+     * 为什么不复用 `selectOption`：那条最后会断言"下拉里显示的就是这个值"——
+     * 单选下拉成立，而多选配了 `maxTagCount="responsive"` 时标签会被折成「库位 +1 …」，
+     * 选中的名字根本不在显示文本里，于是**正确的界面被报成缺陷**（实测：
+     * `点了选项「仓库」，下拉里显示的还是「库位+0...」`）。
+     * 这里只保证"这一下真点到了那一行、且记进了台账"，值对不对由调用方去读**表格列头**——
+     * 那一处才是这一页真正要验的东西。
+     */
+    async multiSelectOption(pageKey, label, optionText) {
+      const ref = await openDropdown(pageKey, label);
+      const opt = optionTexts().filter({ hasText: optionText }).first();
+      if ((await opt.count()) === 0) {
+        await revealOption(optionText);
+      }
+      if ((await opt.count()) === 0) {
+        const seen = (await optionTexts().allInnerTexts().catch(() => [])).map((s) => s.trim()).slice(0, 10);
+        throw new Error(
+          `[${role}] 多选下拉「${label}」里没有「${optionText}」｜看见：${seen.join(' / ') || '（一个选项都没扫到，下拉可能没打开）'}`,
+        );
+      }
+      await opt.click({ timeout: WAIT });
+      await page.waitForTimeout(600);
+      if (!ledger.touch(pageKey, ref.hit.key, role)) {
+        throw new Error(`[${role}] 在「${label}」里点了「${optionText}」却记不进台账（键 ${ref.hit.key}）`);
+      }
+      return ref;
+    },
     async waitForOverlayGone() {
       await page
         .waitForSelector('.ant-modal-wrap:visible, .ant-drawer-open', { state: 'hidden', timeout: 12_000 })

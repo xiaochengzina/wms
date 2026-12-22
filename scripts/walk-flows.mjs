@@ -2484,6 +2484,132 @@ export const FLOWS = [
     },
   },
 
+  {
+    page: '/table',
+    role: 'WAREHOUSE',
+    label: '数据表：换内置视图重排列头、加维度即时重查、另存为能存能删，界面数字与接口同一份',
+    async run(t) {
+      const notes = [];
+      const headTexts = async () => (await t.page.locator('.ant-table-thead th').allInnerTexts()).map((s) => s.trim());
+      const rowCount = async () => (await t.page.locator('.ant-table-tbody tr.ant-table-row').count());
+
+      await t.goto('/table');
+      await until(async () => (await rowCount()) > 0);
+
+      // ① 换一张内置视图：列头必须跟着换 —— "视图"这个概念成立与否就看这一条
+      await t.selectOption('/table', '视图', '库位占用');
+      const swapped = await until(async () => {
+        const hs = await headTexts();
+        return hs.includes('库位容量') && hs.includes('还能放几台');
+      });
+      if (!swapped) t.fail(`选了「库位占用」那张视图，列头却还是：${(await headTexts()).join('|')}`);
+
+      // ② 真值从接口拿：界面这几列必须就是后端那张表（不是页面自己另算一遍）
+      const views = await t.api('/data-table/views');
+      const view = (views?.builtin ?? []).find((v) => v.name.includes('库位占用'));
+      if (!view) throw new Error('接口没给出「库位占用」这张内置视图，这条流程走不下去');
+      const data = await t.api(`/data-table/query?def=${encodeURIComponent(JSON.stringify(view.def))}`);
+      const shown = await rowCount();
+      if (shown === 0) t.fail('接口有行、界面是空的');
+      const apiValues = (data?.rows ?? []).map((r) => Object.values(r)[0]).filter((x) => typeof x === 'string');
+      const body = (await t.page.locator('.ant-table-tbody').innerText()).replace(/\s+/g, '');
+      const missing = apiValues.filter((v) => !body.includes(String(v).replace(/\s+/g, '')));
+      if (missing.length) t.fail(`接口第一列这些值界面没有：${missing.slice(0, 3).join(' / ')}`);
+      notes.push(`换视图 → 列头带容量与剩余、界面 ${shown} 行与接口同源`);
+
+      // ③ 另存为 → 接口列得出 → 最后删掉（视图的整条生命周期）
+      const name = `走查视图${Date.now().toString(36).slice(-5)}`;
+      // 先收掉可能还开着的下拉：上一步选完视图时下拉偶尔还在动，
+      // 那一下点「另存为」会被"点空白关闭下拉"吃掉，弹窗根本不开（实测两次跑一次红）
+      await t.page.keyboard.press('Escape');
+      await t.page.waitForTimeout(400);
+      await t.tap('/table', '另存为');
+      const modalUp = await until(async () => (await t.page.locator('.ant-modal input').count()) > 0);
+      if (!modalUp) throw new Error('点「另存为」之后弹窗没出来（或出来得太慢）');
+      // 用 `fill` 而不是 `fillField`：那个按 **Form.Item 标签**找格子，而这个弹窗里
+      // 就一个裸 Input（没有表单标签），按标签找必然找不到（实测报"弹窗里找不到这一格"）
+      await t.fill('/table', '各仓在库台数', name);
+      await t.tapModal('/table', '保存');
+      const saved = await until(async () => {
+        const v = await t.api('/data-table/views');
+        return (v?.mine ?? []).some((x) => x.name === name);
+      });
+      if (!saved) t.fail('点了保存，接口里却没有这张视图（另存为没落到后端？）');
+      notes.push('另存为 → 接口列得出');
+
+      // ④ 加一个维度：这一页没有「查询」按钮，一改就得重查
+      // （多选下拉走 `multiSelectOption`，理由见那里；"对不对"读的是**表格列头**而不是下拉的显示值）
+      await t.multiSelectOption('/table', '分组维度', '内存');
+      const widened = await until(async () => (await headTexts()).includes('内存'));
+      if (!widened) t.fail(`加了「内存」这个维度，列头却还是：${(await headTexts()).join('|')}（一改即查没生效）`);
+      // 开关走 `tapSwitch`：`tap` 只认按钮和链接（第三种参数它会去 `a` 标签里找，必然超时）
+      await t.tapSwitch('/table', '拆合');
+      // 「算什么」也真点一下：这一列出来与否就是这一页的核心承诺（自定义汇总）
+      await t.multiSelectOption('/table', '算什么', '最久未变动');
+      const gotDays = await until(async () => (await headTexts()).includes('最久未变动'));
+      if (!gotDays) t.fail(`勾了「最久未变动」，列头却没出现它：${(await headTexts()).join('|')}`);
+      const split = await until(async () => {
+        const hs = await headTexts();
+        return hs.includes('在库') && !hs.includes('台数');
+      });
+      if (!split) t.fail(`打开「按状态拆列」之后列头是：${(await headTexts()).join('|')}（应换成各状态且不再单出台数列）`);
+      notes.push('加维度 / 打开拆列 → 即时重算');
+
+      // ⑤ 归位与关键字：筛的都是"此刻"，必须真发请求
+      // Segmented 的选项是 `<div>`，不在台账的扫描范围里（`inventory` 的 SEL 只认 button/a/input/
+      // textarea/select/.ant-select/.ant-switch/…），所以这里直接点 DOM —— 要验的是"筛完数字变了"，
+      // 不是"这颗格子被记过账"
+      await t.page.locator('.ant-segmented-item', { hasText: '未归位' }).first().click({ timeout: 20_000 });
+      await t.page.waitForTimeout(900);
+      const noneRows = await rowCount();
+      await t.fill('/table', '如 LN00', '不可能存在的型号名XYZQ');
+      const filtered = await until(async () => (await rowCount()) === 0);
+      if (!filtered) t.fail('关键字改成不存在的型号名之后表还是满的（筛选没发出去？）');
+      await t.clearField('/table', '如 LN00');
+      await t.page.locator('.ant-segmented-item', { hasText: '全部' }).first().click({ timeout: 20_000 });
+      await t.page.waitForTimeout(900);
+      notes.push(`未归位 ${noneRows} 行 → 关键字拦住 → 收回全部`);
+
+      // ⑥ 剩下的入口都点一遍：刷新、两个筛选下拉、每页条数、翻页、导出
+      await t.tap('/table', '刷新');
+      await t.multiSelectOption('/table', '仓库', '总仓');
+      await t.multiSelectOption('/table', '算哪些机器', '已售');
+      const cardHead = async () => (await t.page.locator('.ant-card-head').last().innerText()).replace(/\s+/g, '');
+      const statusShown = await until(async () => (await cardHead()).includes('已售'));
+      if (!statusShown) t.fail(`勾了「已售」，卡片头那句口径却没写它：${await cardHead()}`);
+      await t.setSize('/table', 50);
+      await t.tapPager('/table', '页 2');
+      const dp = t.page.waitForEvent('download', { timeout: 30_000 });
+      await t.tap('/table', '导出 Excel');
+      const dl = await dp;
+      const p = await dl.path();
+      const bytes = p ? fs.statSync(p).size : -1;
+      if (!/^数据表-.*\.xlsx$/.test(dl.suggestedFilename())) {
+        t.fail(`导出的文件名是「${dl.suggestedFilename()}」（应是 数据表-<时间>.xlsx）`);
+      }
+      if (bytes <= 0) t.fail(`导出的 xlsx 是 ${bytes} 字节（空文件？）`);
+      const head = Buffer.alloc(2);
+      const fd = fs.openSync(p, 'r');
+      fs.readSync(fd, head, 0, 2, 0);
+      fs.closeSync(fd);
+      if (head.toString('latin1') !== 'PK') t.fail('导出的 xlsx 头两字节不是 PK（不是真 Excel？）');
+      notes.push(`筛选/条数/翻页/导出都对（xlsx ${bytes} 字节）`);
+
+      // ⑦ 收尾：删掉刚存的那张，别在库里留垃圾视图
+      //（选完视图之后又改过维度和开关，选中态被清掉了 → 下拉又显示「手选的」那一格）
+      await t.selectOption('/table', '视图', '走查视图');
+      await t.tap('/table', '删除');
+      await t.tapModal('/table', '删除');
+      const gone = await until(async () => {
+        const v = await t.api('/data-table/views');
+        return !(v?.mine ?? []).some((x) => x.name === name);
+      });
+      if (!gone) t.fail('删掉之后接口里还有这张视图');
+      notes.push('删除 → 接口不再列它');
+      return notes.join('；');
+    },
+  },
+
 ];
 
 async function pickInStock(t) {

@@ -57,6 +57,9 @@ export const STOCK_VIEWS = [
   'stocktake-match-preview',
   'options',
   'sn-check',
+  // 「数据表」：算的是此刻的库存，所以跟着 stock 前缀一起刷（0.2.2）
+  'data-table',
+  'data-table-views',
 ] as const;
 
 export type StockView = (typeof STOCK_VIEWS)[number];

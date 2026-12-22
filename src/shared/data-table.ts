@@ -38,7 +38,7 @@ export type DimKey = (typeof DATA_DIMENSIONS)[number]['key'];
  * 取 max 还是 sum 都说不清 —— 那种列宁可不给，也不能给一个含义模糊的数字。
  * 界面按这份禁用选项，服务端按同一份拒绝（两边不同步就是"界面放行、后端 400"）。
  */
-export const DATA_MEASURES = [
+const DATA_MEASURE_DEFS = [
   { key: 'count', label: '台数', unit: '台' },
   { key: 'costCents', label: '库存成本金额', unit: '元' },
   { key: 'avgCostCents', label: '平均单台成本', unit: '元' },
@@ -47,7 +47,21 @@ export const DATA_MEASURES = [
   { key: 'freeSeats', label: '还能放几台', unit: '台', needsDim: 'location.code' },
 ] as const;
 
-export type MeasureKey = (typeof DATA_MEASURES)[number]['key'];
+export type MeasureKey = (typeof DATA_MEASURE_DEFS)[number]['key'];
+
+/**
+ * 对外给的那一份：`needsDim` 写成**可选字段**。
+ * 直接把 `as const` 的数组导出去，读它的人就得先 `in` 再断言（web 侧 tsc 直接拒），
+ * 而为了绕过它写 `any` 就把这个键的类型保护丢掉了。
+ */
+export interface DataMeasure {
+  key: MeasureKey;
+  label: string;
+  unit: string;
+  needsDim?: DimKey;
+}
+
+export const DATA_MEASURES: readonly DataMeasure[] = DATA_MEASURE_DEFS;
 
 /**
  * 「按状态拆列」用哪几个状态。取自 `SERIAL_STATUS` 的**在库口径那几档**：

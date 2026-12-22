@@ -36,6 +36,7 @@ import {
   ShopOutlined,
   AppstoreOutlined,
   HistoryOutlined,
+  TableOutlined,
   TeamOutlined,
   UserOutlined,
 } from '@ant-design/icons';
@@ -98,6 +99,7 @@ export const NAV = [
   { key: '/locations', label: '库位管理', icon: <AppstoreOutlined />, perm: 'stock:read', group: '仓储管理' },
   { key: '/stocktake', label: '库存盘点', icon: <AuditOutlined />, perm: 'stock:read', group: '仓储管理' },
   { key: '/history', label: '出入库记录', icon: <HistoryOutlined />, perm: 'stock:read', group: '仓储管理' },
+  { key: '/table', label: '数据表', icon: <TableOutlined />, perm: 'stock:read', group: '仓储管理' },
   { key: '/models', label: '在库机型', icon: <BarChartOutlined />, perm: 'stock:read', group: '仓储管理' },
   { key: '/customers', label: '客户管理', icon: <ShopOutlined />, perm: 'partner:read', group: '基础资料' },
   { key: '/users', label: '账号管理', icon: <TeamOutlined />, perm: 'user:read', group: '系统' },
