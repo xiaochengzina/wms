@@ -1,5 +1,5 @@
 import { ORDER_STATUS } from '../../../shared/constants.ts';
-import { exportColumnsOf } from '../../../shared/history-columns.ts';
+import { exportColumnsOf, HISTORY_DIRECTION_LABELS, HISTORY_STATUS_LABELS } from '../../../shared/history-columns.ts';
 import { specLine } from '../../../shared/spec.ts';
 import type { Sheet } from '../../lib/sheet.ts';
 import type { HistoryRow } from './row.ts';
@@ -42,18 +42,23 @@ const CELL: Record<string, (r: HistoryRow) => string | number> = {
   业务日期: (r) => timeText(r.bizDate).slice(0, 10),
   // 操作时间 = 系统里真正点确认的那一刻（草稿没确认过 = 录入时刻），一台一行、同单同一秒
   操作时间: (r) => timeText(r.confirmedAt ?? r.createdAt),
-  方向: (r) => (r.direction === 'IN' ? '入库' : '出库'),
+  // 库内操作既不是进也不是出（那一行写「库内」），三种方向一张表，别再套一层三元
+  方向: (r) => HISTORY_DIRECTION_LABELS[r.direction] ?? r.direction,
   单号: (r) => r.orderNo,
   类型: (r) => r.typeLabel,
-  状态: (r) => ORDER_STATUS[r.status as keyof typeof ORDER_STATUS]?.label ?? r.status,
+  状态: (r) =>
+    ORDER_STATUS[r.status as keyof typeof ORDER_STATUS]?.label
+    ?? HISTORY_STATUS_LABELS[r.status] ?? r.status,
   型号: (r) => r.product?.name ?? '',
+  // 「配置」对库内操作那一行 = **那一次改完之后的配置**（不是这台机器现在的），口径见 edits.ts
   配置: (r) => (r.product ? specLine(r.product) : ''),
   // 没有序列号的单（草稿只填台数、老库历史单）留空，让 Excel 里能筛出这一批
   序列号: (r) => r.sn ?? '',
   同单序次: (r) => (r.sn ? r.snIndex : ''),
   该单台数: (r) => r.snCount,
-  // 单台金额；这一行没有机子时是整单合计（口径见 expandOrder 第③条）
-  '金额(元)': (r) => Number((r.amountCents / 100).toFixed(2)),
+  // 单台金额；这一行没有机子时是整单合计（口径见 expandOrder 第③条）。
+  // null = 这一行不涉及金额（库内操作），导出留空而不是 0 —— 0 会被求和、会被当成"这台不值钱"
+  '金额(元)': (r) => (r.amountCents == null ? '' : Number((r.amountCents / 100).toFixed(2))),
   仓库: (r) => r.warehouse,
   操作人: (r) => r.operator,
   往来单位: (r) => r.partner,

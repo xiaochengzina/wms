@@ -76,3 +76,22 @@ export const SERIAL_SPEC_FIELDS = ['name', 'cpu', 'gpu', 'ram', 'disk'] as const
  * 而界面是对的。这条由单元测试钉住"与 `BIZ_TYPE_LABELS` 里 RESPEC_ 开头的那几个一致"。
  */
 export const RESPEC_LEG_BIZ_TYPES = ['RESPEC_IN', 'RESPEC_OUT'] as const;
+
+/**
+ * 「库内操作 - 修改档案」这一行在**出入库记录**里的身份（那一页的四个列各取一段）。
+ *
+ * 为什么收在这里而不是各写各的：服务端造行、界面渲染、导出表头、走查流程四处都要认这个名字。
+ * 抄成两份的后果这个仓库已经吃过多次（状态标签、按钮文案、上限数字）。
+ * 拆成"状态 = 库内操作 + 类型 = 修改档案"两列是因为列宽：84px 装不下整句，
+ * 而这两列在读的人眼里连起来就是他要的那句「库内操作 - 修改档案」。
+ */
+export const SERIAL_EDIT_HISTORY = {
+  /** 那一行的行键前缀（`SE:批次:SN`）—— 与单据行 `单据id#SN` 的形状区分开 */
+  rowPrefix: 'SE',
+  direction: 'EDIT',
+  directionLabel: '库内',
+  status: 'INTERNAL',
+  statusLabel: '库内操作',
+  type: 'SERIAL_EDIT',
+  typeLabel: '修改档案',
+} as const;

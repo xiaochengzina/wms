@@ -2436,6 +2436,54 @@ export const FLOWS = [
     },
   },
 
+  {
+    page: '/history',
+    role: 'WAREHOUSE',
+    label: '改一次档案 → 出入库记录里出现「库内操作」那一行 → 点「查档案」落到单据中心并自动查出这台',
+    async run(t) {
+      // 这一条管的是"改档案这件事在核对入口看得见"。以前它只住在单据中心，
+      // 日常翻出入库记录的人看不见；界面层也一条判据都没有。
+      const picked = await pickInStock(t);
+      const sn = picked.sn;
+      const stamp = Date.now().toString(36);
+      // 只改备注：改配置五项会顺手新建一份型号档案，走查不该在演示库里留垃圾型号；
+      // 而"改任何字段都算一条"正是要验的口径
+      const edit = await t.apiPost(`/stock/serial/${encodeURIComponent(sn)}/edit`, {
+        remark: `走查改档案 ${stamp}`,
+        reason: '走查：出入库记录要能看到这次修改',
+      });
+      if (!edit?.batch) throw new Error(`改档案没落批次（返回 ${JSON.stringify(edit).slice(0, 120)}），这一条走不下去`);
+
+      await t.goto('/history');
+      await t.fill('/history', '粘贴一列序列号', sn);
+      await t.tap('/history', '查询');
+      // `until()` 返回的是**成不成立**（布尔），不是那行文本 —— 直接把它的返回值当字符串用会
+      // 炸在 `.replace` 上（本轮第一次跑就是这么红的，症状还是"查档案没人点过"，看着像界面问题）
+      let rowText = '';
+      const shown = await until(async () => {
+        const rows = await t.page.locator('.ant-table-tbody tr.ant-table-row').allInnerTexts();
+        rowText = rows.find((r) => r.includes(sn) && r.includes('修改档案')) ?? '';
+        return rowText.length > 0;
+      });
+      if (!shown) {
+        const seen = (await t.page.locator('.ant-table-tbody tr.ant-table-row').allInnerTexts())
+          .map((r) => r.replace(/\s+/g, ' ').slice(0, 70));
+        t.fail(`改了档案，出入库记录里却没有那一行｜界面行：${seen.join(' ／ ') || '（表是空的）'}`);
+      } else if (!rowText.replace(/\s+/g, '').includes('库内')) {
+        t.fail(`那一行的方向没写「库内」：${rowText.replace(/\s+/g, ' ').slice(0, 80)}`);
+      }
+
+      await t.tap('/history', '查档案');
+      if (!t.page.url().includes('/machine')) t.fail(`点「查档案」之后停在 ${t.page.url()}，应落到单据中心 /machine`);
+      const landed = await until(async () => (await t.page.locator('body').innerText()).includes(sn));
+      if (!landed) t.fail(`落到单据中心了，但没自动查出这台 ${sn}（带 sn 那一步没生效？）`);
+
+      // 收尾：退回那次修改，别在演示库里留一条假备注
+      await t.apiPost(`/stock/serial/${encodeURIComponent(sn)}/edit/${encodeURIComponent(edit.batch)}/undo`, {});
+      return `改备注（批次 ${edit.batch}）→ 记录里出现「库内 / 修改档案」那一行 → 「查档案」落到 /machine 并自动查出 ${sn} → 已退回`;
+    },
+  },
+
 ];
 
 async function pickInStock(t) {

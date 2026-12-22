@@ -5,6 +5,7 @@ import { App as AntApp } from 'antd';
 import type { Dayjs } from 'dayjs';
 import { INBOUND_TYPES, LIMITS, OUTBOUND_TYPES } from '@shared/constants';
 import { snTokens } from '@shared/sn-list';
+import { SERIAL_EDIT_HISTORY } from '@shared/serial-edit';
 
 
 /** 后端导出接口的条数上限（超过只给最近的一部分） */
@@ -23,7 +24,8 @@ export interface FlowRow {
   id: string;
   /** 单据 id：详情抽屉与整单作废用它 */
   orderId: string;
-  direction: 'IN' | 'OUT';
+  /** `'IN' | 'OUT'` 是两张单据表；第三个值是「库内操作」（改档案，既不是进也不是出） */
+  direction: 'IN' | 'OUT' | typeof SERIAL_EDIT_HISTORY.direction;
   orderNo: string;
   type: string;
   typeLabel: string;
@@ -37,8 +39,11 @@ export interface FlowRow {
   snIndex: number;
   snCount: number;
   qty: number;
-  /** 单台金额（分）；无序列号的那一行是整单合计 */
-  amountCents: number;
+  /**
+   * 单台金额（分）；无序列号的那一行是整单合计。
+   * null = 这一行不涉及金额（库内操作改档案不动钱），渲染处留空而不是显示 ¥0.00。
+   */
+  amountCents: number | null;
   product?: { name?: string; sku?: string; cpu?: string | null; gpu?: string | null; ram?: string | null; disk?: string | null } | null;
   warehouse: string;
   operator: string;
@@ -103,6 +108,8 @@ export const TYPE_OPTIONS = [
   { value: 'ALL', label: '全部类型' },
   ...Object.entries(INBOUND_TYPES).map(([key, meta]) => ({ value: `IN:${key}`, label: `入库·${meta.label}` })),
   ...Object.entries(OUTBOUND_TYPES).map(([key, meta]) => ({ value: `OUT:${key}`, label: `出库·${meta.label}` })),
+  // 库内操作不是单据，没有 IN:/OUT: 前缀可拼（`splitType` 认不出来就整串当类型值比对）
+  { value: SERIAL_EDIT_HISTORY.type, label: `库内·${SERIAL_EDIT_HISTORY.typeLabel}` },
 ];
 
 // ------------------------------------------------------------------ 单据详情抽屉

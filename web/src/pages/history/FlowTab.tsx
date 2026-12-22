@@ -6,6 +6,7 @@ import {
 } from 'antd';
 import { ReloadOutlined, SearchOutlined } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useNavigate } from 'react-router-dom';
 import { api } from '../../api';
 import type { ApiError } from '../../api';
 import { useAuth } from '../../auth';
@@ -30,6 +31,7 @@ export function FlowTab() {
   const { can } = useAuth();
   const { message, modal } = AntApp.useApp();
   const qc = useQueryClient();
+  const navigate = useNavigate();
 
   const [form] = Form.useForm<FlowForm>();
   const [filters, setFilters] = useState<FlowForm>(INITIAL_FLOW);
@@ -137,7 +139,15 @@ export function FlowTab() {
   // "Cannot access 'A' before initialization"（压缩过的名字看不出是谁 —— 这一版就是这么炸的，
   // 是界面探针抓到的，不是类型检查：`tsc` 只在这一版把它挪错位置时才报，放在前面它不报）
   const flowCols = useMemo(
-    () => buildFlowColumns({ hidden: new Set(hidden), can, setDetail, askCancel }),
+    () =>
+      buildFlowColumns({
+        hidden: new Set(hidden),
+        can,
+        setDetail,
+        askCancel,
+        // 库内操作那一行的"更多信息"= 单据中心那台机器的履历（带 sn 过去，那页会自动查）
+        onViewMachine: (sn) => navigate(`/machine?sn=${encodeURIComponent(sn)}`),
+      }),
     // askCancel / setDetail 每次渲染都是新的（前者闭着 message/modal，后者是 setState），
     // 放进依赖会让这份列数组每帧重建、整张表重渲染。这里真正会让列发生变化的只有 hidden
     [hidden, can],
@@ -160,12 +170,13 @@ export function FlowTab() {
         >
           <Row gutter={[16, 0]}>
             <Col xs={12} md={6} lg={4}>
-              <Form.Item name="direction" label="方向" tooltip="按业务方向筛选">
+              <Form.Item name="direction" label="方向" tooltip="按业务方向筛选。改档案这类不动库存的操作算第三种：「库内」，默认混在全部里，选「只看库内操作」就只列它们">
                 <Select
                   options={[
                     { value: 'ALL', label: '全部方向' },
                     { value: 'IN', label: '只看入库' },
                     { value: 'OUT', label: '只看出库' },
+                    { value: 'EDIT', label: '只看库内操作' },
                   ]}
                 />
               </Form.Item>

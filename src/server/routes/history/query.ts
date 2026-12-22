@@ -4,6 +4,8 @@ import { badRequest, endOfDay, toDate } from '../../lib/http.ts';
 import { LIMITS } from '../../../shared/constants.ts';
 import { snTokens } from '../../../shared/sn-list.ts';
 import { expandOrder, include, type HistoryRow, type OrderRow } from './row.ts';
+import { countEditRows, fetchEditRows } from './edits.ts';
+import { SERIAL_EDIT_HISTORY } from '../../../shared/serial-edit.ts';
 import { z } from 'zod';
 
 /**
@@ -16,7 +18,13 @@ import { z } from 'zod';
  */
 
 export const historySchema = z.object({
-  direction: z.enum(['ALL', 'IN', 'OUT']).default('ALL'),
+  /**
+   * ALL  全部（含库内操作）
+   * IN   只看出库腿之外的入库
+   * OUT  只看出库
+   * EDIT 只看库内操作（改档案）—— 它既不是进也不是出，所以单独一档
+   */
+  direction: z.enum(['ALL', 'IN', 'OUT', 'EDIT']).default('ALL'),
   /**
    * ALL      全部
    * VALID    只看有效的（排除已作废）
@@ -170,9 +178,23 @@ export async function fetchHistory(f: HistoryFilter, opts: { take: number; skip?
   const keyed = keyword.length > 0 || snSet.size > 0;
   const base = buildWhere(f);
   // 类型带了方向前缀时，只查那一张表 —— 与 direction 取交集，两者都指定时以交集为准
-  const tdir = splitType(f.type).dir;
-  const wantIn = f.direction !== 'OUT' && tdir !== 'OUT';
-  const wantOut = f.direction !== 'IN' && tdir !== 'IN';
+  const type = splitType(f.type);
+  const tdir = type.dir;
+  const typeValue = type.value && type.value !== 'ALL' ? type.value : '';
+  const status = (f.status ?? '').trim();
+  /**
+   * 库内操作（改档案）这一档的可见性。
+   * 它**不是单据**，所以没有"草稿 / 已作废"这些状态可言：只在"全部状态"或"排除已作废"时出现，
+   * 选了「只看已作废」还混进来就是凭空造出一类永远作废不掉的单据。
+   * 「只看库内操作」有两条入口（方向选 EDIT、或类型选修改档案），都要求两张单据表一起让开。
+   */
+  const askedEditsOnly = f.direction === 'EDIT' || typeValue === SERIAL_EDIT_HISTORY.type;
+  const wantEdit = askedEditsOnly
+    || (f.direction !== 'IN' && f.direction !== 'OUT' && tdir !== 'IN' && tdir !== 'OUT'
+      && (!typeValue || typeValue === SERIAL_EDIT_HISTORY.type)
+      && (!status || status === 'ALL' || status === 'VALID'));
+  const wantIn = !askedEditsOnly && f.direction !== 'OUT' && tdir !== 'OUT';
+  const wantOut = !askedEditsOnly && f.direction !== 'IN' && tdir !== 'IN';
   const skip = opts.skip ?? 0;
   const take = opts.take;
 
@@ -224,11 +246,15 @@ export async function fetchHistory(f: HistoryFilter, opts: { take: number; skip?
         : prisma.outboundOrder.count({ where: outEmpty }),
   };
   const countRows = () =>
-    Promise.all([wantIn ? countRecordRows(inCount) : Promise.resolve(0), wantOut ? countRecordRows(outCount) : Promise.resolve(0)]);
+    Promise.all([
+      wantIn ? countRecordRows(inCount) : Promise.resolve(0),
+      wantOut ? countRecordRows(outCount) : Promise.resolve(0),
+      wantEdit ? countEditRows(f, snSet) : Promise.resolve(0),
+    ]);
 
   // 计数与取数并发：这台机器只有一个写者，读之间不互相挡（见 AGENTS 底线 7 的写队列）
   const counts = countRows();
-  const [ins, inUnconfirmed, outs, outUnconfirmed] = await Promise.all([
+  const [ins, inUnconfirmed, outs, outUnconfirmed, edits] = await Promise.all([
     wantIn
       ? prisma.inboundOrder.findMany({
           where: confirmed,
@@ -251,6 +277,8 @@ export async function fetchHistory(f: HistoryFilter, opts: { take: number; skip?
     wantOut
       ? prisma.outboundOrder.findMany({ where: draftOnly, orderBy: [{ createdAt: 'desc' }, { bizDate: 'desc' }], take: deep, include })
       : Promise.resolve([] as OrderRow[]),
+    // 第三个数据源：库内操作（改档案）。它不是单据，行数就是 (批次, 机器) 对数，见 `edits.ts`
+    wantEdit ? fetchEditRows(f, { take: deep, snSet }) : Promise.resolve([] as HistoryRow[]),
   ]);
 
   // 按操作时间倒序（刚做的那一笔在最上面），同一秒再按业务日期、再按录入时间。
@@ -261,22 +289,24 @@ export async function fetchHistory(f: HistoryFilter, opts: { take: number; skip?
     ...inUnconfirmed.flatMap((o) => expandOrder(o, 'IN', snSet)),
     ...outs.flatMap((o) => expandOrder(o, 'OUT', snSet)),
     ...outUnconfirmed.flatMap((o) => expandOrder(o, 'OUT', snSet)),
+    ...edits,
   ].sort(compareRows);
 
-  let [inRows, outRows] = await counts;
-  let total = inRows + outRows;
+  let [inRows, outRows, editRows] = await counts;
+  let total = inRows + outRows + editRows;
 
   /**
    * `total` 与自己数出来的行矛盾 ⇒ 那个"没有无号单"的缓存是旧的，作废后重算一次。
    *
-   * 每一行都来自一张命中筛选的单据，所以 `rows.length > total` 在数学上只有一种可能：
-   * 计数漏掉了无号单据那部分（`anyOrderWithoutSerials` 走的是 60 秒缓存）。
+   * 每一行都来自一张命中筛选的单据或一次命中的档案修改，所以 `rows.length > total` 在数学上只有一种可能：
+   * 计数漏掉了无号单据那部分（`anyOrderWithoutSerials` 走的是 60 秒缓存）——
+   * 库内操作那一栏的条数是当场 SQL 数出来的，不参与这个缓存。
    * 走到这里的代价是多一次计数，而它只在"有人绕过接口塞进无号单"后的头 60 秒里发生。
    */
   if (rows.length > total) {
     noSerialProbe = null;
-    [inRows, outRows] = await countRows();
-    total = inRows + outRows;
+    [inRows, outRows, editRows] = await countRows();
+    total = inRows + outRows + editRows;
   }
 
   return { rows, total };

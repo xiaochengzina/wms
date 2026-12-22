@@ -2,6 +2,7 @@ import React from 'react';
 import { Alert, Button, Card, Empty, Flex, Skeleton, Tag, Typography } from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
 import { LIMITS, ORDER_STATUS, SERIAL_STATUS } from '@shared/constants';
+import { HISTORY_STATUS_LABELS } from '@shared/history-columns';
 
 /**
  * 通用展示件 —— 状态标签 / 序列号 / 空值 / 金额 / KPI 卡片。
@@ -17,7 +18,14 @@ export function SerialStatusTag({ status }: { status?: string | null }) {
 export function OrderStatusTag({ status }: { status?: string | null }) {
   if (!status) return <EmptyCell />;
   const meta = ORDER_STATUS[status];
-  return <Tag color={meta?.color}>{meta?.label ?? status}</Tag>;
+  /**
+   * 「出入库记录」里还有**不是单据**的行（库内操作 - 修改档案），它的状态不在 `ORDER_STATUS` 里
+   * —— 那里是单据的本体，把非单据的值塞进去会让「单据中心」的状态筛选多出一个假选项。
+   * 补充表在 `shared/history-columns.ts`，导出那边读的是同一份。
+   * 必须改在这个基建文件里的原因写在 CHANGELOG（DESIGN 的"禁止绕开"就是不许各页再拼一份 Tag）。
+   */
+  const extra = HISTORY_STATUS_LABELS[status];
+  return <Tag color={meta?.color ?? (extra ? 'processing' : undefined)}>{meta?.label ?? extra ?? status}</Tag>;
 }
 
 /** 序列号：与正文同一字体族，只加 500 字重让 SN 在整行里跳出来（单据号等仍用 .wms-sn 的常规字重） */

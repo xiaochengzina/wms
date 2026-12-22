@@ -12,6 +12,7 @@
  * `HISTORY_EXPORT_COLUMNS` 是 Excel 里的顺序（沿用改版之前的既有顺序，
  * 不因为加了开关就顺手把已经被人拿去筛选/透视的表头顺序打乱）。
  */
+import { SERIAL_EDIT_HISTORY } from './serial-edit.ts';
 
 export interface HistoryScreenColumn {
   key: string;
@@ -126,3 +127,22 @@ export function exportColumnsOf(hidden: string[]) {
   const set = new Set(hidden);
   return HISTORY_EXPORT_COLUMNS.filter((c) => !c.key || !set.has(c.key));
 }
+
+/**
+ * 「方向」列的取值 → 中文。界面那一列与导出的「方向」列都从这儿取（别各写一份三元）。
+ * 库内操作既不是进也不是出：写成"入库"就等于告诉读的人"这台机器今天进来了"。
+ */
+export const HISTORY_DIRECTION_LABELS: Record<string, string> = {
+  IN: '入库',
+  OUT: '出库',
+  [SERIAL_EDIT_HISTORY.direction]: SERIAL_EDIT_HISTORY.directionLabel,
+};
+
+/**
+ * 「状态」列里**不属于单据**的取值 → 中文。
+ * 单据状态仍由 `constants.ORDER_STATUS` 说（那里是单据的本体，不该混进非单据的行），
+ * 这里只补库内操作；两个消费者（界面的状态标签与导出的状态列）都是先读 ORDER_STATUS 再读这份。
+ */
+export const HISTORY_STATUS_LABELS: Record<string, string> = {
+  [SERIAL_EDIT_HISTORY.status]: SERIAL_EDIT_HISTORY.statusLabel,
+};

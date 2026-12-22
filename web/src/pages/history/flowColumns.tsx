@@ -10,10 +10,22 @@ import { Button, Flex, Tag, Tooltip, Typography } from 'antd';
 import { StopOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import { specLine } from '@shared/spec';
+import { HISTORY_DIRECTION_LABELS } from '@shared/history-columns';
+import { SERIAL_EDIT_HISTORY } from '@shared/serial-edit';
 import { fmtDateTime } from '../../api';
 import { EmptyCell, Money, SnText, OrderStatusTag } from '../../ui/Bits';
 import type { Permission } from '@shared/constants';
 import type { FlowRow } from './types';
+
+/**
+ * 方向的中文名在 `shared/history-columns`（导出那一列读的是同一份，两边不许各写三元）；
+ * 颜色是纯界面事，所以只在这一份里。
+ */
+const DIRECTION_COLORS: Record<string, string> = {
+  IN: 'green',
+  OUT: 'orange',
+  [SERIAL_EDIT_HISTORY.direction]: 'blue',
+};
 
 interface Opts {
   /** 被勾掉的列 key（锁定的两列不会出现在这里） */
@@ -21,9 +33,11 @@ interface Opts {
   can: (p: Permission) => boolean;
   setDetail: (r: FlowRow) => void;
   askCancel: (r: FlowRow) => void;
+  /** 「库内操作」那一行没有单据可看，给的是"去单据中心查这台机器" */
+  onViewMachine: (sn: string) => void;
 }
 
-export function buildFlowColumns({ hidden, can, setDetail, askCancel }: Opts): ColumnsType<FlowRow> {
+export function buildFlowColumns({ hidden, can, setDetail, askCancel, onViewMachine }: Opts): ColumnsType<FlowRow> {
   const cols: ColumnsType<FlowRow> = [
     {
       title: '操作时间',
@@ -57,8 +71,11 @@ export function buildFlowColumns({ hidden, can, setDetail, askCancel }: Opts): C
       dataIndex: 'direction',
       width: 74,
       align: 'center',
-      render: (v: FlowRow['direction']) =>
-        v === 'IN' ? <Tag color="green" variant="filled">入库</Tag> : <Tag color="orange" variant="filled">出库</Tag>,
+      render: (v: FlowRow['direction']) => (
+        <Tag color={DIRECTION_COLORS[v] ?? 'default'} variant="filled">
+          {HISTORY_DIRECTION_LABELS[v] ?? v}
+        </Tag>
+      ),
     },
     // 状态放前面：已作废是重点核对项，不该藏在横向滚动之后
     { title: '状态', key: 'status', dataIndex: 'status', width: 90, align: 'center', render: (v: string) => <OrderStatusTag status={v} /> },
@@ -136,8 +153,16 @@ export function buildFlowColumns({ hidden, can, setDetail, askCancel }: Opts): C
       width: 92,
       align: 'right',
       // 一台一行 → 这一列是**单台**金额；整单合计在「详情」抽屉里
-      render: (v: number, r) =>
-        r.sn === null ? (
+      render: (v: number | null, r) =>
+        // null = 这一行不涉及金额（库内操作改档案不动钱）。显示 ¥0.00 会被读成"这台机器不值钱"，
+        // 也会被 Excel 那侧一起求和进去（导出留空见 `routes/history/sheets.ts`）
+        v === null ? (
+          <Tooltip title="库内操作（改档案）不涉及金额">
+            <span>
+              <EmptyCell />
+            </span>
+          </Tooltip>
+        ) : r.sn === null ? (
           <Tooltip title="这张单没有可落位的机器，金额是整单合计">
             <span>
               <Money cents={v} />
@@ -162,28 +187,44 @@ export function buildFlowColumns({ hidden, can, setDetail, askCancel }: Opts): C
       title: '操作',
       width: 144,
       fixed: 'right',
-      render: (_, r) => (
-        <Flex gap={4} wrap={false}>
-          {can(r.direction === 'IN' ? 'inbound:read' : 'outbound:read') && (
-            // Button type="link" 而不是 Typography.Link：没有 href 的 <a> 拿不到
-            // 键盘焦点，"详情 / 作废" 就只能用鼠标点（同 Loans:381、Outbound:290 的写法）
-            <Button type="link" size="small" onClick={() => setDetail(r)}>
-              详情
-            </Button>
-          )}
-          {r.status !== 'CANCELLED' &&
-            // 撤销已确认单要 order:cancel，作废草稿只要对应的 :write
-            // （服务端也是这么分的，两边不一致就会留一个"点了只报错"的按钮）
-            can(r.direction === 'IN' ? 'inbound:write' : 'outbound:write') &&
-            (r.status === 'DRAFT' ? true : can('order:cancel')) && (
-              <Tooltip title={r.status === 'CONFIRMED' ? '作废整张单并反向冲销库存（红冲）' : '作废这张草稿单'}>
-                <Button type="link" size="small" danger onClick={() => askCancel(r)}>
-                  <StopOutlined /> 作废
-                </Button>
-              </Tooltip>
+      render: (_, r) => {
+        if (r.direction === SERIAL_EDIT_HISTORY.direction) {
+          const sn = r.sn;
+          // 库内操作**不是单据**：详情抽屉读的是单据明细，套上去只能画出一张空壳单；
+          // 而"这次到底改了哪几个字段"的正本是单据中心那台机器的履历，所以给的是跳过去的链接
+          return sn ? (
+            <Tooltip title="到「单据中心」看这台机器的档案与历次修改">
+              <Button type="link" size="small" onClick={() => onViewMachine(sn)}>
+                查档案
+              </Button>
+            </Tooltip>
+          ) : (
+            <EmptyCell />
+          );
+        }
+        return (
+          <Flex gap={4} wrap={false}>
+            {can(r.direction === 'IN' ? 'inbound:read' : 'outbound:read') && (
+              // Button type="link" 而不是 Typography.Link：没有 href 的 <a> 拿不到
+              // 键盘焦点，"详情 / 作废" 就只能用鼠标点（同 Loans:381、Outbound:290 的写法）
+              <Button type="link" size="small" onClick={() => setDetail(r)}>
+                详情
+              </Button>
             )}
-        </Flex>
-      ),
+            {r.status !== 'CANCELLED' &&
+              // 撤销已确认单要 order:cancel，作废草稿只要对应的 :write
+              // （服务端也是这么分的，两边不一致就会留一个"点了只报错"的按钮）
+              can(r.direction === 'IN' ? 'inbound:write' : 'outbound:write') &&
+              (r.status === 'DRAFT' ? true : can('order:cancel')) && (
+                <Tooltip title={r.status === 'CONFIRMED' ? '作废整张单并反向冲销库存（红冲）' : '作废这张草稿单'}>
+                  <Button type="link" size="small" danger onClick={() => askCancel(r)}>
+                    <StopOutlined /> 作废
+                  </Button>
+                </Tooltip>
+              )}
+          </Flex>
+        );
+      },
     },
   ];
   return cols.filter((c) => !c.key || !hidden.has(String(c.key)));

@@ -1482,6 +1482,91 @@ async function main() {
     }
   }
 
+  // ------------------------------------------------ 出入库记录里的「库内操作 - 修改档案」
+  {
+    const tag = Date.now().toString(36).toUpperCase().slice(-5);
+    const model = `E2E 改档案测试机${tag}`;
+    const snE = `E2EED${tag}`;
+    const mkE = () => call('/inbound/quick', 'POST', {
+      model, cpu: 'I7-1360P', gpu: '核显', ram: '16G', disk: '512G',
+      costYuan: 5200, sn: snE, warehouseId, allowNoLocation: true,
+    });
+    const born = await mkE();
+    if (born.status !== 200) {
+      check('库内操作的前提交代：测试机器建出来了', false, JSON.stringify(born.data?.message ?? born.status));
+    }
+    /** 这一台专用的型号 id（每次换绑都变，所以每次都重新读） */
+    const nowProduct = async () => {
+      const list = (await call('/stock/serials?status=IN_STOCK&pageSize=200')).data?.items ?? [];
+      return list.find((x) => x.sn === snE)?.productId;
+    };
+    const editRows = async () => {
+      const d = (await call(`/history?sns=${snE}&pageSize=200`)).data?.items ?? [];
+      return new Map(d.filter((x) => x.direction === 'EDIT').map((x) => [x.orderNo, x]));
+    };
+
+    const e1 = await call(`/stock/serial/${snE}/edit`, 'POST', { ram: '32G', reason: '回归：加装内存' });
+    check('改档案返回批次号（那一行的"单号"就是它）', e1.status === 200 && !!e1.data?.batch,
+      JSON.stringify(e1.data?.batch ?? e1.data ?? e1.status));
+    const b1 = (await editRows()).get(e1.data?.batch);
+    check('出入库记录里出现「库内操作」那一行（以前只能在单据中心看到）',
+      !!b1 && b1.type === 'SERIAL_EDIT' && b1.status === 'INTERNAL' && b1.typeLabel === '修改档案',
+      JSON.stringify(b1 && { type: b1.type, status: b1.status }));
+    check('那一行显示的是**改完之后**的配置（内存 32G）', b1?.product?.ram === '32G',
+      JSON.stringify(b1?.product));
+    check('那一行不涉及金额（null，不是 0）', b1 && b1.amountCents === null, JSON.stringify(b1?.amountCents));
+    check('那一行是一台：同单 1/1、批次号当单号',
+      b1?.snIndex === 1 && b1?.snCount === 1 && b1?.orderNo === e1.data?.batch,
+      JSON.stringify(b1 && { i: b1.snIndex, n: b1.snCount, no: b1.orderNo }));
+
+    // 第二次修改：第一条那一行必须还停在"第一次改完"的样子 —— 读最新值会把历史行全刷成同一个配置
+    const e2 = await call(`/stock/serial/${snE}/edit`, 'POST', { disk: '1T', reason: '回归：换硬盘' });
+    const two = await editRows();
+    const r1 = two.get(e1.data?.batch);
+    const r2 = two.get(e2.data?.batch);
+    check('两次修改 → 第一条那一行仍是第一次改完的配置（硬盘没跟着变）',
+      r1?.product?.ram === '32G' && r1?.product?.disk === '512G',
+      JSON.stringify(r1?.product));
+    check('第二条那一行是第二次改完的配置', r2?.product?.disk === '1T' && r2?.product?.ram === '32G',
+      JSON.stringify(r2?.product));
+
+    const onlyEdit = await call('/history?direction=EDIT&pageSize=200');
+    const oe = onlyEdit.data?.items ?? [];
+    check('方向选「只看库内操作」只回库内操作（且确实有）',
+      onlyEdit.status === 200 && oe.length > 0 && oe.every((x) => x.direction === 'EDIT'),
+      JSON.stringify({ n: oe.length, kinds: [...new Set(oe.map((x) => x.direction))] }));
+    check('「只看库内操作」的条数与界面行数同口径', oe.length === onlyEdit.data?.total || oe.length === 200,
+      JSON.stringify({ n: oe.length, total: onlyEdit.data?.total }));
+    const onlyIn = await call(`/history?direction=IN&sns=${snE}&pageSize=200`);
+    check('方向选「只看入库」时不混入库内操作',
+      (onlyIn.data?.items ?? []).every((x) => x.direction !== 'EDIT'),
+      JSON.stringify((onlyIn.data?.items ?? []).map((x) => x.direction)));
+    const onlyCancelled = await call(`/history?status=CANCELLED&sns=${snE}&pageSize=200`);
+    check('「只看已作废」里不会冒出库内操作（它不是单据，作废不掉）',
+      (onlyCancelled.data?.items ?? []).every((x) => x.direction !== 'EDIT'),
+      JSON.stringify((onlyCancelled.data?.items ?? []).map((x) => x.direction)));
+
+    // 他点名的第②条：**不在库**的机器改档案也要记录（数据源是 SerialEdit，不是那对只在库才写的流水腿）
+    const pid = await nowProduct();
+    const sold = await call('/outbound', 'POST', {
+      type: 'SALE', warehouseId, partnerId: customerId,
+      lines: [{ productId: pid, qty: 1, unitPriceCents: 610000, snList: [snE] }],
+    });
+    if (sold.status !== 200) {
+      check('库内操作第②条的前提交代：这台能卖掉', false, JSON.stringify(sold.data?.message ?? sold.status));
+    }
+    const e3 = await call(`/stock/serial/${snE}/edit`, 'POST', { remark: '回归：已售出后再改一次', reason: '已售出仍要留痕' });
+    const r3 = (await editRows()).get(e3.data?.batch);
+    check('不在库（已售出）的机器改档案，出入库记录里同样有一行',
+      e3.status === 200 && !!r3 && r3.type === 'SERIAL_EDIT',
+      JSON.stringify({ status: e3.status, seen: !!r3 }));
+    check('那一次没动配置，配置列仍是当时的配置（32G / 1T）而不是空',
+      r3?.product?.ram === '32G' && r3?.product?.disk === '1T', JSON.stringify(r3?.product));
+
+    // 收尾：撤销那张出库单，机器回到在库（这一台是独立型号，不影响别的计数）
+    if (sold.data?.id) await call(`/outbound/${sold.data.id}/cancel`, 'POST');
+  }
+
   // 出库侧的占位：同一台机器不能同时出现在两张出库草稿里
   const freeStock = await call('/stock/serials?status=IN_STOCK&pageSize=50');
   const holdOutSn = (freeStock.data?.items ?? []).map((x) => x.sn).find((sn) => sn && !sn.startsWith('E2EBK'));

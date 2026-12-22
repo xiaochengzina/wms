@@ -12,6 +12,7 @@
 import { Prisma } from '@prisma/client';
 import { lineSns } from '../../services/orderSerials.ts';
 import { INBOUND_TYPES, OUTBOUND_TYPES } from '../../../shared/constants.ts';
+import { SERIAL_EDIT_HISTORY } from '../../../shared/serial-edit.ts';
 import { handlerFromRemark, orderHandler } from '../../../shared/remark.ts';
 
 /**
@@ -59,7 +60,11 @@ export interface HistoryRow {
   id: string;
   /** 单据本身的 id —— 详情抽屉与整单作废用它（作废是单据级动作，不是台级） */
   orderId: string;
-  direction: 'IN' | 'OUT';
+  /**
+   * `'IN' | 'OUT'` 来自两张单据表；第三个值是「库内操作」（改档案，既不是进也不是出）。
+   * 写成从 `SERIAL_EDIT_HISTORY` 取而不是再打一遍 `'EDIT'`：那一行的身份只有一个出处。
+   */
+  direction: 'IN' | 'OUT' | typeof SERIAL_EDIT_HISTORY.direction;
   orderNo: string;
   type: string;
   typeLabel: string;
@@ -76,8 +81,12 @@ export interface HistoryRow {
   snCount: number;
   /** 恒为 1（无序列号的那一行 = 单据声明的台数） */
   qty: number;
-  /** 单台金额（分）：入库 = 该行成本，出库 = 该行售价；无序列号的行 = 整单合计 */
-  amountCents: number;
+  /**
+   * 单台金额（分）：入库 = 该行成本，出库 = 该行售价；无序列号的行 = 整单合计。
+   * **null = 这一行没有金额可言**（库内操作改档案不动钱）—— 不是 0，
+   * 填 0 会让「金额」列出现一串 ¥0.00，读的人以为这台机器不值钱。
+   */
+  amountCents: number | null;
   product: HistoryProduct | null;
   warehouse: string;
   operator: string;

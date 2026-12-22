@@ -11,7 +11,8 @@
  * 「修改这台机器」也在这里：机器已经入库了还想改配置（32G+1T 改成 16G+512G、改成本、改备注），
  * 只有这一页同时看得见"现在是什么"和"改之前是什么"。SN 不在可改范围（它是实物身份）。
  */
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   Alert,
   App as AntApp,
@@ -124,6 +125,17 @@ export default function Machine() {
     setEditOpen(false);
     setRecent((prev) => [only, ...prev.filter((x) => x !== only)].slice(0, 8));
   };
+
+  /**
+   * 从「出入库记录」的**库内操作**那一行点「查档案」跳过来时带着 `?sn=`，这里直接查好。
+   * 走的是页面自己那个 `lookup`，不在第二处再做一遍归一化（`parseSnStrict` 的口径只有一份）。
+   */
+  const [params] = useSearchParams();
+  const deepSn = (params.get('sn') ?? '').trim();
+  useEffect(() => {
+    if (deepSn) lookup(deepSn);
+    // 只在这一格出现时查一次：lookup 每次渲染都是新函数，放进依赖会变成无限重查
+  }, [deepSn]);
 
   const printOne = () => {
     if (!r) return;
