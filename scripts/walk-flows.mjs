@@ -2361,6 +2361,78 @@ export const FLOWS = [
     },
   },
 
+  {
+    page: '/history',
+    role: 'WAREHOUSE',
+    label: '出入库记录的「批量序列号」：粘一列只列命中的那几台，清空之后恢复原样',
+    async run(t) {
+      // 这一条是 0.2.1 加那个框时欠下的：接口那边 9 条断言都绿，界面上却没有任何自检往框里写过东西。
+      const d = await t.api('/stock/serials?status=IN_STOCK&pageSize=3');
+      const sns = (d?.items ?? []).map((r) => r.sn).filter(Boolean);
+      if (sns.length < 3) throw new Error(`临时实例里在库机器不足 3 台（拿到 ${sns.length}），这一条等于没测`);
+
+      const rowsNow = async () => (await t.page.locator('.ant-table-tbody tr.ant-table-row').count());
+      await t.goto('/history');
+      const allRows = await rowsNow();
+      if (allRows < 3) throw new Error(`出入库记录首屏只有 ${allRows} 行，证明不了"过滤真的生效"`);
+
+      // 填完必须点「查询」：这一格故意不参与"一改即查"（几百个号每按一次键就发一遍大查询）
+      await t.fill('/history', '粘贴一列序列号', sns.join('\n'));
+      await t.tap('/history', '查询');
+      const hinted = await until(async () => {
+        const txt = await t.page.locator('.ant-card').first().innerText();
+        return txt.includes(`按 ${sns.length} 个序列号查`);
+      });
+      if (!hinted) t.fail(`粘了 ${sns.length} 个号，界面那句"按 ${sns.length} 个序列号查"没出现`);
+
+      // 真值从接口拿：界面上的行数必须等于接口按同一批号查出来的条数
+      const truth = await t.api(`/history?page=1&pageSize=20&sns=${encodeURIComponent(sns.join(','))}`);
+      if (!truth?.total) t.fail(`接口按这 ${sns.length} 个号查不到任何流水（演示库的形状变了？）`);
+      const rowsTxt = await t.page.locator('.ant-table-tbody tr.ant-table-row').allInnerTexts();
+      if (rowsTxt.length !== Math.min(truth.total, 20)) {
+        t.fail(`界面 ${rowsTxt.length} 行，接口说 ${truth.total} 条（每页 20）—— 两边口径不一致`);
+      }
+      const stray = rowsTxt.filter((r) => !sns.some((s) => r.includes(s)));
+      if (stray.length) t.fail(`过滤后的表里冒出 ${stray.length} 行没粘贴过的机器：${stray[0].replace(/\s+/g, ' ').slice(0, 60)}`);
+
+      // 还原：不把这一格清掉，后面的流程就都跑在"只剩几行"的界面上
+      await t.fill('/history', '粘贴一列序列号', '');
+      await t.tap('/history', '查询');
+      const back = await until(async () => (await rowsNow()) === allRows);
+      if (!back) t.fail(`清掉序列号之后没恢复原样（现在 ${await rowsNow()} 行，原本 ${allRows} 行）`);
+      return `粘 ${sns.length} 个号 → 界面 ${rowsTxt.length} 行 = 接口 ${truth.total} 条 → 清空恢复 ${allRows} 行`;
+    },
+  },
+
+  {
+    page: '/outbound',
+    role: 'WAREHOUSE',
+    label: '出库客户下拉里直接打一个档案里没有的名字：候选冒出「＋ 新建客户」，选完框里显示的是这个名字，且档案此刻还没建',
+    async run(t) {
+      const name = `走查新建客户${Date.now() % 1_000_000}`;
+      const partners = async () => {
+        const d = await t.api('/partners?pageSize=500');
+        return d?.items ?? d ?? [];
+      };
+      await t.goto('/outbound');
+      if ((await partners()).some((p) => p.name === name)) {
+        throw new Error(`演示库里已经有「${name}」，这条流程"档案里没有"的前提不成立`);
+      }
+      await t.typeSelectOption('/outbound', '出库客户', name, '＋ 新建客户');
+      // 选中之后框里必须还看得见这单发给谁 —— 早先的实现把 partnerId 清成空，
+      // 于是框回落到「选择客户」，人以为没选中（2026-12-22 这条流程第一次跑就抓到了）
+      const shown = await t.selectValue('/outbound', '出库客户');
+      if (!shown.includes(name)) {
+        t.fail(`选了「＋ 新建客户」之后下拉里显示的是「${shown.slice(0, 40)}」，没带上新输入的名字`);
+      }
+      // 另一半：档案要等到确认出库那一刻、在同一个写事务里建（分两步会留下孤儿客户）
+      if ((await partners()).some((p) => p.name === name)) {
+        t.fail(`还没确认出库就把客户「${name}」建出来了 —— 建档案应当落在出库那笔事务里`);
+      }
+      return `打「${name}」→ 候选出现 → 选中后框里显示「${shown.slice(0, 24)}」→ 客户档案未创建`;
+    },
+  },
+
 ];
 
 async function pickInStock(t) {

@@ -20,6 +20,7 @@ export default function ReasonCard({
   needPartner,
   partnerOptions,
   partnerId,
+  newPartnerName,
   onNewPartnerName,
   onPartnerChange,
   optionsPending,
@@ -46,6 +47,8 @@ export default function ReasonCard({
   needPartner: boolean;
   partnerOptions: { value: string; label: string }[];
   partnerId: string | undefined;
+  /** 已提交的那个"新建客户"名字（下拉框靠它把选中值显示出来，见下面 value 那一段） */
+  newPartnerName: string | undefined;
   /** 输入了一个不存在的客户名 → 出库时由服务端顺手建档案（不必先去客户管理点一遍） */
   onNewPartnerName: (name: string | undefined) => void;
   onPartnerChange: (v?: string) => void;
@@ -116,7 +119,14 @@ export default function ReasonCard({
               showSearch
               optionFilterProp="label"
               placeholder={partnerOptions.length ? '选择客户' : '暂无客户档案，先去客户管理新建'}
-              value={partnerId}
+              /**
+               * `value` 不能只看 `partnerId`：选了「＋ 新建客户」那一条之后 partnerId 是空的
+               * （档案还没建），框里就会回落到「选择客户」—— 人看不出这单要发给谁，
+               * 而它其实已经记住了名字（2026-12-22 走查那条流程第一次跑就撞在这）。
+               * 已提交的新客户名同样当成选中值；下面的候选也要带上它，
+               * 否则 antd 找不到 value 对应的 label，会把原样的 `new:xxx` 显示出来。
+               */
+              value={partnerId ?? (newPartnerName ? NEW_PREFIX + newPartnerName : undefined)}
               onChange={(v) => {
                 const val = String(v ?? '');
                 if (val.startsWith(NEW_PREFIX)) {
@@ -129,11 +139,17 @@ export default function ReasonCard({
               }}
               loading={optionsPending}
               onSearch={(v) => setTyped(v.trim())}
-              options={
-                typed && !partnerOptions.some((o) => o.label === typed)
-                  ? [{ value: NEW_PREFIX + typed, label: `＋ 新建客户「${typed}」` }, ...partnerOptions]
-                  : partnerOptions
-              }
+              options={[
+                ...(newPartnerName
+                  ? [{ value: NEW_PREFIX + newPartnerName, label: `＋ 新建客户「${newPartnerName}」` }]
+                  : []),
+                // 打出来的名字已经是一个现存客户时不再冒「＋ 新建客户」——
+                // 两条一样的人名并列，选哪条都建不出区别，只会让人以为系统要建重名档案
+                ...(typed && typed !== newPartnerName && !partnerOptions.some((o) => o.label === typed)
+                  ? [{ value: NEW_PREFIX + typed, label: `＋ 新建客户「${typed}」` }]
+                  : []),
+                ...partnerOptions,
+              ]}
               notFoundContent={
                 optionsFetching ? (
                   '加载中…'

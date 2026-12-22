@@ -64,6 +64,15 @@ export async function inventory(page, within) {
       !!el.closest('[style*="display: none"]') ||
       el.getAttribute('type') === 'hidden' ||
       el.getAttribute('type') === 'file' ||
+      // **antd `autoSize` 的测量影子节点不进台账**。现场量的（`/history` 的「批量序列号」）：
+      // 真框是 `417×34 / visibility:visible / position:relative / id=sns / 有 placeholder`，
+      // 影子是 `417×12 / visibility:hidden / position:absolute / aria-hidden=true / 无 placeholder`。
+      // 它只是组件用来算高度的一块像素，用户既看不见也点不到，却会因为过不了
+      // "宽高 ≥4" 那一道而记成 `文本框|(无名)` —— 于是每加一个自适应文本框，
+      // 台账就多一条**永远补不完**的欠账（旧基线里 /inbound /outbound /stocktake 那三条就是这么来的，
+      // 加上本轮的新框会变成四条并把棘轮跑红）。
+      // 按"aria-hidden 且不可见"这一对排，不按标签名或类名猜（类名会随 antd 版本漂）。
+      (el.getAttribute('aria-hidden') === 'true' && getComputedStyle(el).visibility === 'hidden') ||
       // **组件自带的装饰性按钮不进台账**（清除 × / 密码眼睛 / 弹窗右上 X）。
       // 它们是 antd 自己的像素，走的是组件内部的 `onClear` / `onCancel`，不会因为我们的改动而坏；
       // 而它们的 `aria-label` 来自 antd 的 zh_CN locale（`global.clear = '清除'`），
@@ -1093,6 +1102,38 @@ export function makeToolkit({ page, role, ledger, apiCall, apiCallPost, baseUrl,
       await page.waitForTimeout(500);
       await assertChosen(ref, optionText);
       if (!ledger.touch(pageKey, hit.key, role)) throw new Error(`[${role}] 选了「${label}」却记不进台账`);
+    },
+    /**
+     * 在**可搜索**的下拉里打一段字，再选那条"打了字才出现"的候选。
+     *
+     * 为什么不复用 `selectOption`：它开头就 `ref.sel.click()`，而这类下拉在打字时**已经展开着**，
+     * 再点一次等于把它关掉 —— 症状是"候选里一个都没扫到"，看着像界面少了选项。
+     * 目前只有「出库客户」需要（档案里没有的名字要现打才冒出「＋ 新建客户」那条）。
+     */
+    async typeSelectOption(pageKey, label, typeText, optionPart) {
+      const ref = await resolveSelect(pageKey, label);
+      await ref.sel.click({ timeout: WAIT });
+      const box = ref.sel.locator('input').first();
+      if ((await box.count()) === 0) {
+        throw new Error(`[${role}] 下拉「${label}」里没有可输入的 input（showSearch 没开？）`);
+      }
+      await box.fill(typeText);
+      await page.waitForTimeout(700);
+      const opt = optionTexts().filter({ hasText: optionPart }).first();
+      if ((await opt.count()) === 0) {
+        const seen = (await optionTexts().allInnerTexts().catch(() => [])).map((s) => s.trim()).slice(0, 8);
+        throw new Error(
+          `[${role}] 在「${label}」里打了「${typeText}」之后，候选里没有「${optionPart}」｜`
+          + `看见：${seen.join(' / ') || '（一个都没扫到，下拉可能没展开）'}`,
+        );
+      }
+      await opt.click({ timeout: WAIT });
+      await page.waitForTimeout(500);
+      await assertChosen(ref, optionPart);
+      if (!ledger.touch(pageKey, ref.hit.key, role)) {
+        throw new Error(`[${role}] 选了「${label}」里的新建项却记不进台账（键 ${ref.hit.key}）`);
+      }
+      return (await chosenText(ref)).slice(0, 60);
     },
     async waitForOverlayGone() {
       await page
