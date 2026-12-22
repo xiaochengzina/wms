@@ -44,6 +44,10 @@ if (
 }
 const MODEL_A = `版式检查型号甲${stamp}`;
 const MODEL_B = `版式检查型号乙${stamp}`;
+const MODEL_D = `版式检查型号丁${stamp}`;
+// 换纸那一段必须用一个**没入库过**的号：复用 SHORT_SN 会被「序列号已存在」拦下，
+// 「确认入库」按钮一直是禁用态 —— 红得像是换纸把界面弄坏了
+const SIZE_SN = `S${stamp}ZKQ91`;
 const row = (model, sn) =>
   `2026-11-22\t${model}\ti7-1365U\tRTX 4050\t16+512\t3800\t${sn}\t张三\t\t\t\t客户预留`;
 
@@ -206,6 +210,47 @@ await page.evaluate(() => {
 await page.emulateMedia({ media: 'screen' });
 await page.setViewportSize({ width: 1600, height: 900 });
 await page.screenshot({ path: path.join(OUT, '12-label-preview.png') });
+
+// ---------------------------------------------------------------- ⑤ 换纸张尺寸（设置页那两个数）
+console.log('\n⑤ 标签纸尺寸可以在设置页改，改完版式要真的跟着走');
+const setSize = async (w, h) => page.evaluate(async (v) => {
+  const r = await fetch('/api/system/ui-settings', {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ labelWidthMm: v.w, labelHeightMm: v.h }),
+  });
+  return { status: r.status, body: await r.text() };
+}, { w, h });
+
+// 长边 ≤ 短边：版式里"一维码沿长边排"这个前提不成立，服务端必须拒
+const bad = await setSize(50, 60);
+check(bad.status === 400 && /长边/.test(bad.body), `长边小于短边应被拒（实际 ${bad.status}：${bad.body.slice(0, 70)}）`);
+// 越界（短边 8mm 装不下"条带 + 二维码"并排）
+const tiny = await setSize(100, 8);
+check(tiny.status === 400, `短边低于 15mm 应被拒（实际 ${tiny.status}）`);
+
+const okSet = await setSize(80, 40);
+check(okSet.status === 200, `改成 80×40 应成功（实际 ${okSet.status}：${okSet.body.slice(0, 70)}）`);
+// 已经登录着，不能再走 loginToInbound（它等的是登录表单）。
+// 刷新一次让应用重新 mount → `hydrateUiSettings` 会带着新尺寸回来，
+// 这一步验的正是"改了设置之后，正在打印的那台机器不需要重登也能生效"。
+await page.goto(BASE, { waitUntil: 'domcontentloaded' });
+await page.waitForTimeout(2000);
+await page.goto(`${BASE}/inbound`, { waitUntil: 'domcontentloaded' });
+await page.waitForTimeout(1500);
+const small = await inboundRow(page, row(MODEL_D, SIZE_SN));
+console.log(`  换纸后标签 ${small?.page.w}×${small?.page.h}mm，行：${small?.lines.map((l) => l.key).join('、')}`);
+// 量到的是 mm 的近似值（浏览器按 96dpi 换算），允许 ±0.5mm
+check(Math.abs((small?.page.w ?? 0) - 79.9) < 0.6 && Math.abs((small?.page.h ?? 0) - 39.9) < 0.6,
+  `纸张应跟着变成 80×40mm（量得 ${small?.page.w}×${small?.page.h}）`);
+check(!!small?.barcode || !!small?.barText, '换纸后一维码这一格不能凭空消失（画不出也要有提示行）');
+check(!!small?.qr, '换纸后二维码仍在（自适应只缩字号，不该把码挤掉）');
+check(['model', 'cpu', 'gpu', 'memory', 'sn', 'date'].every((k) => small?.lines.some((l) => l.key === k)),
+  '换纸后六行基本内容都还在');
+
+// 复原：后面的清理与别的自检都按默认纸跑
+await setSize(100, 30);
 
 check(errors.length === 0, `页面无脚本异常（实得 ${errors[0] ?? '无'}）`);
 await browser.close();

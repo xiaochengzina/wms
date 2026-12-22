@@ -6,6 +6,7 @@ import { currentUser, requireAdmin, requirePermission, resolveUser, verifyPasswo
 import { prisma } from '../db.ts';
 import { writeAudit } from '../lib/audit.ts';
 import { getUiSettings, saveUiSettings } from '../services/ui-settings.ts';
+import { LABEL_SIZE_RANGE } from '../../shared/label-size.ts';
 import { makeUploadGate, makeUploadHandler, makeUploadParser } from '../lib/upload.ts';
 import { MAX_UPLOAD_BYTES, applyRestoreAndRestart, prepareRestore, RESTORE_PHRASE } from '../services/restore.ts';
 import {
@@ -34,6 +35,10 @@ export const uiSettingsSchema = z.object({
   labelHandler: z.boolean().optional(),
   labelRemark: z.boolean().optional(),
   allowNoLocation: z.boolean().optional(),
+  // 标签纸尺寸（毫米，整数）。上下限与"长边>短边"这类配对规则在
+  // `shared/label-size.ts` 与服务层里判 —— 这里只挡明显越界的单个数。
+  labelWidthMm: z.number().int().min(LABEL_SIZE_RANGE.widthMm.min).max(LABEL_SIZE_RANGE.widthMm.max).optional(),
+  labelHeightMm: z.number().int().min(LABEL_SIZE_RANGE.heightMm.min).max(LABEL_SIZE_RANGE.heightMm.max).optional(),
   // 不 strict() 的话 `allowNoLocaton`（少一个 i）这种拼错会被静默丢掉，
   // 表现是"我明明发了，设置没变" —— 与隐藏列参数那条判据同一个道理
 }).strict();

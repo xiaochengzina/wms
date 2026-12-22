@@ -10,12 +10,21 @@
  */
 import { useSyncExternalStore } from 'react';
 import { api } from './api';
+import { LABEL } from './label';
+import { LABEL_SIZE_DEFAULT } from '@shared/label-size';
 
 export interface UiSettings {
   labelPrice: boolean;
   labelHandler: boolean;
   labelRemark: boolean;
   allowNoLocation: boolean;
+  /**
+   * 标签纸尺寸（毫米）。版式是自适应的，所以换纸只需要改这两个数 ——
+   * 它们会被写进 `LABEL.widthMm/heightMm`（见 `applyLabelSize`），
+   * 于是建标签、纸面文案、打印页 `@page`、预览缩放全部跟着走，不用改代码。
+   */
+  labelWidthMm: number;
+  labelHeightMm: number;
 }
 
 /** 与服务端 `UI_DEFAULTS` 同值；写两份会漂，所以这里注明出处 */
@@ -24,7 +33,23 @@ export const UI_DEFAULTS: UiSettings = {
   labelHandler: false,
   labelRemark: true,
   allowNoLocation: false,
+  labelWidthMm: LABEL_SIZE_DEFAULT.widthMm,
+  labelHeightMm: LABEL_SIZE_DEFAULT.heightMm,
 };
+
+/**
+ * 把服务端那份尺寸落到 `LABEL` 上。
+ *
+ * 为什么在读取层做而不是让建标签的代码去 await：建标签是同步的
+ * （`label-print/build.ts` 在打印/预览那一刻算几何），而尺寸来自一次 HTTP。
+ * 所以"取回来就写进模块级对象"，同步读的人永远拿到当前值。
+ */
+function applyLabelSize(s: UiSettings) {
+  if (s.labelWidthMm > 0 && s.labelHeightMm > 0) {
+    LABEL.widthMm = s.labelWidthMm;
+    LABEL.heightMm = s.labelHeightMm;
+  }
+}
 
 let cache: UiSettings = { ...UI_DEFAULTS };
 let loaded = false;
@@ -53,6 +78,7 @@ export async function hydrateUiSettings(): Promise<UiSettings> {
   try {
     const data = await api.get<UiSettings>('/system/ui-settings');
     cache = { ...UI_DEFAULTS, ...data };
+    applyLabelSize(cache);
     loaded = true;
   } catch {
     loaded = false;
@@ -69,15 +95,20 @@ export async function hydrateUiSettings(): Promise<UiSettings> {
 export async function patchUiSettings(patch: Partial<UiSettings>): Promise<UiSettings> {
   const prev = cache;
   cache = { ...cache, ...patch };
+  // 尺寸是"改了就要立刻能在预览里看到"的那类，乐观更新时也落一次；
+  // 失败时下面 catch 里连同 cache 一起退回旧值
+  applyLabelSize(cache);
   emit();
   try {
     const after = await api.post<UiSettings>('/system/ui-settings', patch);
     cache = { ...UI_DEFAULTS, ...after };
+    applyLabelSize(cache);
     loaded = true;
     emit();
     return cache;
   } catch (err) {
     cache = prev;
+    applyLabelSize(cache);
     emit();
     throw err;
   }

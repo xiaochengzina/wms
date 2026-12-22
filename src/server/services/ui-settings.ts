@@ -14,7 +14,9 @@
  * 代价是仓管自己改不了（他 2026-12-22 的取舍）。
  */
 import { prisma, writeTx } from '../db.ts';
+import { badRequest } from '../lib/http.ts';
 import { TX_OPTIONS } from './stock/shared.ts';
+import { LABEL_SIZE_DEFAULT, LABEL_SIZE_RANGE, labelSizeError } from '../../shared/label-size.ts';
 
 export interface UiSettings {
   /** 标签纸面印价格 */
@@ -25,6 +27,12 @@ export interface UiSettings {
   labelRemark: boolean;
   /** 入库允许不指定库位（先收货再上架的仓库要开着它） */
   allowNoLocation: boolean;
+  /**
+   * 标签纸尺寸（毫米）。版式是自适应的，所以换纸只需要改这两个数 ——
+   * 前提仍然是打印机驱动里把纸张设成同一个尺寸（README「打印标签」那节）。
+   */
+  labelWidthMm: number;
+  labelHeightMm: number;
 }
 
 /** 默认值。**唯一出处**：前端与 seed 都从这里取，别在第二处再写一遍 true/false */
@@ -33,6 +41,8 @@ export const UI_DEFAULTS: UiSettings = {
   labelHandler: false,
   labelRemark: true,
   allowNoLocation: false,
+  labelWidthMm: LABEL_SIZE_DEFAULT.widthMm,
+  labelHeightMm: LABEL_SIZE_DEFAULT.heightMm,
 };
 
 const KEY: Record<keyof UiSettings, string> = {
@@ -40,7 +50,12 @@ const KEY: Record<keyof UiSettings, string> = {
   labelHandler: 'ui.labelShow.handler',
   labelRemark: 'ui.labelShow.remark',
   allowNoLocation: 'ui.inbound.allowNoLocation',
+  labelWidthMm: 'ui.label.size.width',
+  labelHeightMm: 'ui.label.size.height',
 };
+
+/** 哪些键是数字（其余按布尔读）。写第二份类型判断就会漂，所以列在这里 */
+const NUMERIC: (keyof UiSettings)[] = ['labelWidthMm', 'labelHeightMm'];
 
 const KEYS = Object.values(KEY);
 
@@ -53,11 +68,19 @@ function toBool(v: string | undefined, def: boolean): boolean {
 export async function getUiSettings(): Promise<UiSettings> {
   const rows = await prisma.appSetting.findMany({ where: { key: { in: KEYS } } });
   const byKey = new Map(rows.map((r) => [r.key, r.value]));
-  const out = { ...UI_DEFAULTS };
+  const out: Record<string, boolean | number> = { ...UI_DEFAULTS };
   for (const name of Object.keys(KEY) as (keyof UiSettings)[]) {
-    out[name] = toBool(byKey.get(KEY[name]), UI_DEFAULTS[name]);
+    const raw = byKey.get(KEY[name]);
+    if (NUMERIC.includes(name)) {
+      const n = Number(raw);
+      // 存坏过（有人直接改库）就退回默认值而不是抛 500：这一份是"读设置"，
+      // 每个登录用户每次打标签都要读它，读不动等于整套打印停摆
+      out[name] = Number.isFinite(n) && n > 0 ? n : UI_DEFAULTS[name];
+      continue;
+    }
+    out[name] = toBool(raw, UI_DEFAULTS[name] as boolean);
   }
-  return out;
+  return out as unknown as UiSettings;
 }
 
 /**
@@ -68,13 +91,38 @@ export async function getUiSettings(): Promise<UiSettings> {
  */
 export async function saveUiSettings(patch: Partial<UiSettings>): Promise<UiSettings> {
   const entries = Object.entries(patch).filter(([, v]) => typeof v === 'boolean') as [keyof UiSettings, boolean][];
-  if (entries.length) {
+  const numbers = Object.entries(patch).filter(
+    ([k, v]) => NUMERIC.includes(k as keyof UiSettings) && typeof v === 'number',
+  ) as [keyof UiSettings, number][];
+  if (numbers.length) {
+    // 尺寸要**成对校验**：只改长边不填短边时，用当前生效的短边配上去一起判，
+    // 否则"长边 100 → 45"这种改法能绕过 `长边 > 短边` 这条规则
+    const now = await getUiSettings();
+    const size = {
+      widthMm: numbers.find(([k]) => k === 'labelWidthMm')?.[1] ?? now.labelWidthMm,
+      heightMm: numbers.find(([k]) => k === 'labelHeightMm')?.[1] ?? now.labelHeightMm,
+    };
+    for (const [, v] of numbers) {
+      if (!Number.isInteger(v)) throw badRequest('标签纸尺寸填整数毫米即可（热敏纸的刻度到不了小数）');
+    }
+    const bad = labelSizeError(size);
+    if (bad) throw badRequest(bad);
+    for (const [k, v] of numbers) {
+      const lo = k === 'labelWidthMm' ? LABEL_SIZE_RANGE.widthMm : LABEL_SIZE_RANGE.heightMm;
+      if (v < lo.min || v > lo.max) throw badRequest(`只能填 ${lo.min}–${lo.max}mm 之间的整数`);
+    }
+  }
+  const all: [keyof UiSettings, string][] = [
+    ...entries.map(([k, v]): [keyof UiSettings, string] => [k, v ? '1' : '0']),
+    ...numbers.map(([k, v]): [keyof UiSettings, string] => [k, String(v)]),
+  ];
+  if (all.length) {
     await writeTx(async (tx) => {
-      for (const [name, value] of entries) {
+      for (const [name, value] of all) {
         await tx.appSetting.upsert({
           where: { key: KEY[name] },
-          create: { key: KEY[name], value: value ? '1' : '0' },
-          update: { value: value ? '1' : '0' },
+          create: { key: KEY[name], value },
+          update: { value },
         });
       }
     }, TX_OPTIONS);

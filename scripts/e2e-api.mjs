@@ -3960,6 +3960,30 @@ async function main() {
       JSON.stringify(backAgain.data));
     const badKey = await call('/system/ui-settings', 'POST', { nope: true });
     check('未知键报 400（不静默收下）', badKey.status === 400, `${badKey.status} ${JSON.stringify(badKey.data).slice(0, 70)}`);
+    // ---------- 标签纸尺寸（换纸只改这两个数，版式自适应） ----------
+    const sizeDefault = await call('/system/ui-settings');
+    check('默认纸是 100×30mm 且随整份设置一起返回',
+      sizeDefault.data?.labelWidthMm === 100 && sizeDefault.data?.labelHeightMm === 30,
+      JSON.stringify([sizeDefault.data?.labelWidthMm, sizeDefault.data?.labelHeightMm]));
+    const sizeSet = await call('/system/ui-settings', 'POST', { labelWidthMm: 90, labelHeightMm: 50 });
+    const sizeRead = await call('/system/ui-settings');
+    check('改尺寸存得下、读得回（全局一份，别的账号也拿到）',
+      sizeSet.status === 200 && sizeRead.data?.labelWidthMm === 90 && sizeRead.data?.labelHeightMm === 50,
+      JSON.stringify(sizeRead.data ?? sizeSet.status));
+    // 只改一条时必须拿"当前生效的另一条"配起来判，否则 90→45 能绕过 长边>短边
+    const sizeHalf = await call('/system/ui-settings', 'POST', { labelWidthMm: 45 });
+    check('只把长边改到比现有短边还短 → 被拒并说清原因',
+      sizeHalf.status === 400 && /长边/.test(String(sizeHalf.data?.message ?? '')),
+      JSON.stringify(sizeHalf.data?.message ?? sizeHalf.status));
+    const sizeSmall = await call('/system/ui-settings', 'POST', { labelWidthMm: 100, labelHeightMm: 8 });
+    check('短边低于 15mm 被拒（条带与二维码并排放不下）', sizeSmall.status === 400,
+      JSON.stringify(sizeSmall.data?.message ?? sizeSmall.status));
+    const sizeBig = await call('/system/ui-settings', 'POST', { labelWidthMm: 900, labelHeightMm: 30 });
+    check('长边超出可填范围被拒', sizeBig.status === 400, String(sizeBig.status));
+    const sizeFrac = await call('/system/ui-settings', 'POST', { labelWidthMm: 91.5, labelHeightMm: 50 });
+    check('非整数毫米被拒（热敏纸刻度到不了小数）', sizeFrac.status === 400, String(sizeFrac.status));
+    await call('/system/ui-settings', 'POST', { labelWidthMm: 100, labelHeightMm: 30 });
+
     // 复原默认，免得这条断言把后面所有标签都改成"允许未归位"
     await call('/system/ui-settings', 'POST', { allowNoLocation: false });
 
