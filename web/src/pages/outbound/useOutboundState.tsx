@@ -157,6 +157,10 @@ export function useOutboundState() {
       setSnText('');
       resolveView.reset();
       setPartnerId(undefined);
+      setPartnerName(undefined);
+      // 这两个是一对：Select 的显示值是 `partnerId ?? (partnerName ? 'new:'+partnerName : undefined)`。
+      // 只清 partnerId 的话，提交完框里还挂着「＋ 新建客户「xxx」」——
+      // 客户档案已经建好了，那个"待新建"的提示留在原地就是在骗人（2026-12-22 他实机报的）
       refreshStockViews(queryClient);
       message.success(`${res.label}完成，共 ${res.count} 台`);
       setTimeout(() => snRef.current?.focus(), 100);

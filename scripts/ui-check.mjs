@@ -909,13 +909,22 @@ if (!READONLY) await step('outbound-submit', async () => {
 
   const custSel = page.locator('.ant-select', { has: page.getByText('选择客户') }).first();
   if (!(await custSel.count())) errors.push('[outbound] 找不到客户下拉，可能一个客户档案都没有');
+  // 走「输入一个档案里没有的名字 → ＋ 新建客户」这条路（而不是从下拉里挑现成的）：
+  // 这条路上有两个已知缺陷都出在提交之后 —— 客户档案该建、单价该带出来，
+  // 而**框里不该继续挂着那条「＋ 新建客户」**（挂着的下一步就是重复建一个同名客户）
+  const newCust = `界面自检客户${Date.now().toString(36).slice(-5)}`;
   await custSel.click();
-  const custOpt = page
-    .locator('.ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option')
+  await page.keyboard.type(newCust);
+  await page.waitForTimeout(800);
+  const optNew = page
+    .locator('.ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option', { hasText: '新建客户' })
     .first();
-  await custOpt.waitFor({ timeout: 8000 });
-  console.log(`     挂客户 ${await custOpt.innerText()}`);
-  await custOpt.click();
+  if (!(await optNew.count())) {
+    errors.push(`[outbound] 输入了档案里没有的名字「${newCust}」，下拉却没出现「＋ 新建客户」`);
+  } else {
+    console.log(`     挂新建客户 ${newCust}`);
+    await optNew.click();
+  }
   await page.waitForTimeout(500);
   if (!(await submit.isEnabled())) errors.push('[outbound] 选了客户之后「确认出库」仍不可点');
 
@@ -923,8 +932,30 @@ if (!READONLY) await step('outbound-submit', async () => {
   // 新版规范：提交前 modal.confirm 二次确认
   await page.locator('.ant-modal-confirm .ant-btn-primary').click();
   await page.getByText(/完成，共 \d+ 台/).first().waitFor({ timeout: WAIT });
-  await page.waitForTimeout(600);
+  await page.waitForTimeout(900);
   await shot('09-outbound-success');
+
+  /**
+   * 提交完客户框应回到占位符：档案已经建好了，还显示"待新建"就是在骗人。
+   *
+   * **必须按 `aria-label` 定位**（ReasonCard 给那只下拉标了「出库客户」）。
+   * 第一版按"含有『选择客户』文本"去找 —— 而框里挂着「＋ 新建客户」时那段占位符文本
+   * 并不存在，定位器为空、`innerText` 抛错被 catch 成空串，于是**带着真缺陷跑完全绿**。
+   * 变异验证过：撤掉 `setPartnerName(undefined)` 之后这一条必须红。
+   */
+  const custBox = page.locator('.ant-select:has([aria-label="出库客户"])').first();
+  if (!(await custBox.count())) {
+    errors.push('[outbound] 提交后找不到客户下拉（aria-label「出库客户」），这条断言等于没跑');
+  } else {
+    const custShown = (await custBox.innerText()).replace(/\s+/g, '');
+    if (custShown.includes('新建客户')) {
+      errors.push(`[outbound] 出库完成后客户框里还挂着「${custShown}」，应清空回「选择客户」`);
+    }
+  }
+  const custCreated = await apiGet(`/partners?q=${encodeURIComponent(newCust)}`);
+  if ((custCreated?.total ?? 0) !== 1) {
+    errors.push(`[outbound] 新建客户「${newCust}」没被建出来（接口查到 ${custCreated?.total} 条）`);
+  }
 
   const text = await page.locator('body').innerText();
   const m = text.match(/单据号\s*(CK[\w-]+)/);
