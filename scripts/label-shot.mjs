@@ -61,6 +61,18 @@ const MEASURE = () => {
     // 内容宽 = 画布宽 − 2×内边距（clientWidth 含内边距，不减就是把边距也算成可用）
     contentWmm: +(mm(portrait.clientWidth) - 2 * mm(pad)).toFixed(1),
     shortEdgeMm: barBandMm && qr ? +(barBandMm + qr).toFixed(2) : null,
+    /**
+     * 纸面方向：一维码必须在二维码**上方**。
+     * 这一条是 2026-12-22 他实机打出来才发现跑偏的（码跑到了二维码左边）：
+     * 画布整体转 90°，所以"叠放"要靠画布横排实现，光量尺寸量不出来。
+     * 这里必须用 getBoundingClientRect（要的就是变换之后的纸面位置），别改成 offsetTop。
+     */
+    barAboveQr: (() => {
+      const b = barBox?.getBoundingClientRect();
+      const q = qrSvg?.getBoundingClientRect();
+      if (!b || !q) return null;
+      return b.top + b.height / 2 < q.top + q.height / 2;
+    })(),
     // 长边方向量"内容自然长度"，不能量 scrollHeight：内容比画布短时 scrollHeight 恒等于
     // clientHeight，"超没超"永远量不出来（fit.ts 的 contentBox 用的是首尾子元素偏移）
     ...(() => {
@@ -174,6 +186,7 @@ if (info.overflowsLong) {
   problems.push(`长边内容 ${info.longUsedMm}mm 超出画布可用 ${info.longAvailMm}mm —— 会被 overflow:hidden 静默裁掉`);
 }
 if (info.qr && info.qr.w < 15) problems.push(`二维码只有 ${info.qr.w}mm（完整 SN 档应约 18mm，说明条带吃太多）`);
+if (info.barAboveQr !== true) problems.push(`纸面上「一维码在二维码上面」没成立（量到 ${String(info.barAboveQr)}）—— 画布转了 90°，码组必须横排才是叠放`);
 if (!info.rotated) problems.push('默认档没走转置容器（一维码又横回短边上了？）');
 if (info.barcode && info.barcode.h < 30) problems.push(`一维码长度只有 ${info.barcode.h}mm，10 位 Code 93 应约 36.75mm`);
 

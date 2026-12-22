@@ -132,7 +132,19 @@ function buildSymbols(data: LabelData, show: LabelShow, skipped: string[]): HTML
   g.className = 'syms';
   g.style.width = `${contentW.toFixed(2)}mm`;
   // 静区本身就是间隔，另留间距只是从二维码身上扣肉（见 label.ts 注意事项 3）
-  if (stacked) g.style.gap = `${cfg.gapToQrMm}mm`;
+  if (stacked) {
+    g.style.gap = `${cfg.gapToQrMm}mm`;
+    /**
+     * **叠放靠的是画布横排**：画布整体转了 90°，所以画布的 X 轴 = 纸的短边、画布的 Y 轴 = 纸的长边。
+     * `.syms` 默认是 column（沿画布 Y 排 = 纸面上左右并排），那正是第一版打错的样子
+     * —— 一维码跑到二维码的左边而不是上面。改成 row 让两者沿纸短边相加；
+     * 再用 `row-reverse` 是因为画布 +X 落在纸的**下方**，DOM 顺序 [一维码, 二维码] 直接排
+     * 会得到"码在下、条在上"的反效果。
+     * 交叉轴 `flex-start` = 画布顶 = 纸面靠左（贴着文字那一侧），不会把码甩到纸边外。
+     */
+    g.style.flexDirection = 'row-reverse';
+    g.style.alignItems = 'flex-start';
+  }
   const warn: string[] = [];
   let tooLong = false;
 
