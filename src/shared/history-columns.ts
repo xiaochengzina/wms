@@ -19,6 +19,12 @@ export interface HistoryScreenColumn {
   label: string;
   /** 不许隐藏：导出没有这两列就不是流水账了 */
   locked?: boolean;
+  /**
+   * 这一列**只在导出里有**（界面上没有它，所以隐藏它不影响表格）。
+   * 业务日期是这一页的筛选口径、往来单位是单据那边的信息 —— 它们同样该能藏，
+   * 否则"藏掉的列在导出里也不许出现"这句话就有两个漏口（2026-12-22 他实测提的）。
+   */
+  exportOnly?: boolean;
 }
 
 /** 界面上的列（左 → 右）。「操作」那一列是按钮，不进清单、也不可隐藏 */
@@ -39,12 +45,21 @@ export const HISTORY_SCREEN_COLUMNS: HistoryScreenColumn[] = [
   { key: 'remark', label: '备注' },
 ];
 
+/**
+ * 界面上没有、但导出里有的两列 —— 也给"隐藏"的入口。
+ * 它们不进 `HISTORY_SCREEN_COLUMNS`（那张表同时是界面渲染列的顺序，塞进去会凭空多出两列空表格）。
+ */
+export const HISTORY_EXPORT_ONLY_COLUMNS: HistoryScreenColumn[] = [
+  { key: 'bizDate', label: '业务日期', exportOnly: true },
+  { key: 'partner', label: '往来单位', exportOnly: true },
+];
+
 export interface HistoryExportColumn {
   /** Excel / CSV 里的表头 */
   header: string;
   /**
-   * 对应界面上的哪一列；**省略 = 这一列只在导出里有**（界面上没有它，
-   * 也就没有"隐藏它"的入口）：业务日期是筛选口径、往来单位是单据那边的信息。
+   * 对应可隐藏的那一列的键；**省略 = 这一列跟着界面上的哪一列走都不管，恒导出**。
+   * 「同单」在界面上是一列、在导出里是两列，所以两列共用 `key: 'sameOrder'`。
    */
   key?: string;
   /** 列宽（字符），沿用既有导出设置 */
@@ -52,7 +67,7 @@ export interface HistoryExportColumn {
 }
 
 export const HISTORY_EXPORT_COLUMNS: HistoryExportColumn[] = [
-  { header: '业务日期', width: 12 },
+  { header: '业务日期', key: 'bizDate', width: 12 },
   { header: '操作时间', key: 'time', width: 20 },
   { header: '方向', key: 'direction', width: 8 },
   { header: '单号', key: 'orderNo', width: 18 },
@@ -67,15 +82,17 @@ export const HISTORY_EXPORT_COLUMNS: HistoryExportColumn[] = [
   { header: '金额(元)', key: 'amount', width: 12 },
   { header: '仓库', key: 'warehouse', width: 10 },
   { header: '操作人', key: 'operator', width: 10 },
-  { header: '往来单位', width: 20 },
+  { header: '往来单位', key: 'partner', width: 20 },
   { header: '入库人', key: 'handler', width: 12 },
   { header: '备注', key: 'remark', width: 24 },
 ];
 
-export const HISTORY_COLUMN_KEYS = HISTORY_SCREEN_COLUMNS.map((c) => c.key);
-export const LOCKED_COLUMN_KEYS = HISTORY_SCREEN_COLUMNS.filter((c) => c.locked).map((c) => c.key);
+export const ALL_COLUMNS = [...HISTORY_SCREEN_COLUMNS, ...HISTORY_EXPORT_ONLY_COLUMNS];
+export const HISTORY_COLUMN_KEYS = ALL_COLUMNS.map((c) => c.key);
+export const LOCKED_COLUMN_KEYS = ALL_COLUMNS.filter((c) => c.locked).map((c) => c.key);
 /** 可以勾掉的那几列（勾选面板只列这些） */
-export const HIDABLE_COLUMNS = HISTORY_SCREEN_COLUMNS.filter((c) => !c.locked);
+/** 可以勾掉的那几列（勾选面板只列这些，含只在导出里有的两列） */
+export const HIDABLE_COLUMNS = ALL_COLUMNS.filter((c) => !c.locked);
 
 /**
  * 解析请求里的 `hidden=a,b,c`。
@@ -93,12 +110,12 @@ export function parseHiddenColumns(raw: unknown): { ok: true; keys: string[] } |
     .filter(Boolean);
   const unknown = asked.filter((k) => !HISTORY_COLUMN_KEYS.includes(k));
   if (unknown.length) {
-    const names = HISTORY_SCREEN_COLUMNS.map((c) => `${c.key}=${c.label}`).join('、');
+    const names = ALL_COLUMNS.map((c) => `${c.key}=${c.label}${c.exportOnly ? '(仅导出)' : ''}`).join('、');
     return { ok: false, message: `未知的列「${unknown.join('、')}」，可隐藏的列是：${names}` };
   }
   const locked = asked.filter((k) => LOCKED_COLUMN_KEYS.includes(k));
   if (locked.length) {
-    const labels = HISTORY_SCREEN_COLUMNS.filter((c) => locked.includes(c.key)).map((c) => c.label);
+    const labels = ALL_COLUMNS.filter((c) => locked.includes(c.key)).map((c) => c.label);
     return { ok: false, message: `「${labels.join('、')}」不能隐藏（导出没有这两列就不是流水账）` };
   }
   return { ok: true, keys: [...new Set(asked)] };

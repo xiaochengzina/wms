@@ -2187,6 +2187,20 @@ async function main() {
   check('Excel 同样接受 hidden（两个导出共用 buildHistorySheet）',
     h6.status === 200 && h6.buf.length > 1500 && h6.buf.length < xlsx.buf.length,
     `${h6.status} ${h6.buf.length} 字节 vs 全列 ${xlsx.buf.length}`);
+  // 「业务日期」「往来单位」以前**没有隐藏的入口**（它们只存在于导出，勾选面板派生自界面列），
+  // 于是"藏掉的列导出里也不许出现"这句话在这两列上是漏的 —— 2026-12-22 他实测提的。
+  const h7 = await fetchFile('/history/export?status=VALID&hidden=bizDate,partner');
+  const head7 = csvHead(h7.buf.toString('utf8'));
+  check('只在导出里有的两列也能藏：业务日期、往来单位从表头消失',
+    h7.status === 200 && !head7.includes('业务日期') && !head7.includes('往来单位'),
+    `${h7.status} ${head7.join('|').slice(0, 120)}`);
+  check('藏掉这两列后表头正好少两个（17 → 15）', head7.length === 15, `${head7.length} 列`);
+  check('藏掉导出专属列不许牵连界面列（操作时间/序列号仍在）',
+    head7.includes('操作时间') && head7.includes('序列号'), head7.join('|').slice(0, 120));
+  const h8 = await fetchFile('/history/export.xlsx?status=VALID&hidden=bizDate,partner');
+  check('Excel 同样藏得掉这两列（共用同一份列清单）',
+    h8.status === 200 && h8.buf.length < (await fetchFile('/history/export.xlsx?status=VALID')).buf.length,
+    `${h8.status} ${h8.buf.length} 字节`);
 
   // ------------------------------------------------ 隐藏列：界面藏掉的，导出里也不许出现
   // 2026-12-21 他加的功能。键名与列的对应只住在 `src/shared/history-columns.ts`，

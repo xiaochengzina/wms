@@ -677,12 +677,19 @@ test('历史导出的列清单：表头、列宽、每一行三者必须同长�
   assert.equal(noSame.header.length, full.header.length - 2);
   assert.equal(noSame.rows[0].length, noSame.header.length);
 
-  // 只在导出里有的列（业务日期 / 往来单位）没有界面键，藏不到它们
+  // 0.2.1 起「业务日期」「往来单位」**也有隐藏入口**了（以前这两列藏不到，
+  // 那句"藏掉的列导出里也不许出现"在它们身上是漏的 —— 他 2026-12-22 实测提的）。
+  // 所以判据反过来：藏别的键不许误删这两列，藏这两列必须真的删掉。
   for (const key of HISTORY_COLUMN_KEYS) {
     const one = buildHistorySheet([row], [key]);
     assert.equal(one.header.length, one.widths.length, key + '：列宽与表头错位');
     assert.equal(one.rows[0].length, one.header.length, key + '：数据与表头错位');
-    assert.ok(one.header.includes('业务日期') && one.header.includes('往来单位'), key + '：把导出独有的列误删了');
+    const 该保留 = !['bizDate', 'partner'].includes(key);
+    assert.equal(one.header.includes('业务日期'), 该保留 || key !== 'bizDate', key + '：业务日期该走没走');
+    assert.equal(one.header.includes('往来单位'), 该保留 || key !== 'partner', key + '：往来单位该走没走');
+    if (该保留) {
+      assert.ok(one.header.includes('业务日期') && one.header.includes('往来单位'), key + '：误删了导出专属列');
+    }
   }
   assert.equal(exportColumnsOf([]).length, HISTORY_EXPORT_COLUMNS.length);
 });
@@ -698,6 +705,23 @@ test('隐藏列参数：未知列名与被锁定的列都要明确拒绝', () =>
   const locked = parseHiddenColumns('time');
   assert.equal(locked.ok, false);
   assert.match(locked.message, /不能隐藏/);
+  // 只在导出里有的两列同样要能藏（2026-12-22 他实测提的漏口：勾选面板派生自界面列，
+  // 于是「业务日期」「往来单位」根本没有隐藏的入口）
+  assert.deepEqual(parseHiddenColumns('bizDate,partner').keys, ['bizDate', 'partner']);
+});
+
+test('导出列清单：每一列的 key 都必须有隐藏入口，不许再出现"藏不掉的列"', () => {
+  // 这条是上面那个漏口的**结构性**防线：以后再加"只在导出里有的列"，
+  // 忘了给它进 HISTORY_EXPORT_ONLY_COLUMNS 就会当场红，而不是等用户发现。
+  for (const c of HISTORY_EXPORT_COLUMNS) {
+    if (!c.key) continue;
+    assert.ok(HISTORY_COLUMN_KEYS.includes(c.key), `导出列「${c.header}」的键 ${c.key} 不在可隐藏清单里`);
+  }
+  const cols = exportColumnsOf(['bizDate', 'partner']);
+  assert.equal(cols.length, HISTORY_EXPORT_COLUMNS.length - 2, '藏两列应当正好少两列表头');
+  assert.ok(!cols.some((c) => c.header === '业务日期' || c.header === '往来单位'));
+  // 锚列不许跟着一起走
+  assert.ok(cols.some((c) => c.header === '操作时间') && cols.some((c) => c.header === '序列号'));
 });
 
 test('日期入参只给日时按本地日历天，两端口径必须一致', () => {

@@ -16,7 +16,11 @@ export default function ColumnPicker({
   hidden: string[];
   onChange: (keys: string[]) => void;
 }) {
-  const options = HIDABLE_COLUMNS.map((c) => ({ label: c.label, value: c.key }));
+  const options = HIDABLE_COLUMNS.map((c) => ({
+    value: c.key,
+    // 「业务日期」「往来单位」界面上本来就没有这两列（只在导出里），标出来免得人以为勾了表格会变
+    label: c.exportOnly ? `${c.label}（仅导出）` : c.label,
+  }));
   return (
     <Popover
       trigger="click"
@@ -42,6 +46,7 @@ export default function ColumnPicker({
           </Checkbox.Group>
           <Typography.Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 8 }}>
             导出的 Excel / CSV 与这里勾选的一致；「操作时间」「序列号」是认单的锚，不能藏。
+            标了「仅导出」的两列表格里本来就没有，只影响导出的表头。
           </Typography.Text>
           {hidden.length > 0 && (
             <Button size="small" type="link" style={{ paddingInline: 0 }} onClick={() => onChange([])}>
