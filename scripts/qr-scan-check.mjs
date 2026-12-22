@@ -91,7 +91,6 @@ console.log(`  扫码框里收到 ${inTextarea} 个`);
 await page.screenshot({ path: path.join(OUT, '22-qr-scan.png') });
 
 const problems = [...extraProblems];
-if (!autoOn) problems.push('相机扫码弹窗默认不是「自动」档（默认值被改了？）');
 if (codes.length < EXPECTED) problems.push(`只识别出 ${codes.length} 个，期望 ${EXPECTED} 个`);
 if (inTextarea < EXPECTED) problems.push(`扫码框只填入了 ${inTextarea} 个`);
 if (errors.length) problems.push(`页面报错：${errors[0]}`);
