@@ -8,6 +8,7 @@
 import qrcode from 'qrcode-generator';
 import {
   barcodeBandMm,
+  barcodeQuietMm,
   barcodeText,
   FONT_MONO,
   FONT_SANS,
@@ -182,8 +183,18 @@ function buildSymbols(data: LabelData, show: LabelShow, skipped: string[]): HTML
     if (slot <= 0) warn.push('一维码把短边占满了，二维码没生成');
     else {
       const r = qrSvg(qrText(data.sn, data.priceYuan), LABEL.qr.ec, slot);
-      if (r) g.insertAdjacentHTML('beforeend', r.svg);
-      else warn.push('二维码内容超出 v25 容量，已跳过二维码');
+      if (!r) warn.push('二维码内容超出 v25 容量，已跳过二维码');
+      else if (stacked) {
+        /**
+         * 让开一维码那一端的静区（2.5mm）：静区是空白，二维码贴着盒子边排的话，
+         * 视觉上会比第一条黑条"出头"一截 —— 他实机看图提的就是这个。
+         * 用 marginTop 是因为叠放时码组走画布横排，交叉轴（画布 Y）= 纸的长边方向。
+         */
+        const wrap = document.createElement('div');
+        wrap.style.marginTop = `${barcodeQuietMm(cfg).toFixed(2)}mm`;
+        wrap.innerHTML = r.svg;
+        g.appendChild(wrap);
+      } else g.insertAdjacentHTML('beforeend', r.svg);
     }
   }
 

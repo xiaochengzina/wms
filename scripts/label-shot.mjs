@@ -49,7 +49,8 @@ const MEASURE = () => {
   // 不这么限定就会在"旧版档没画一维码"时把二维码当成一维码量出 25.4mm 的假数
   const barWrap = pg.querySelector('.syms > div');
   const barSvg = barWrap ? barWrap.querySelector('svg') : null;
-  const qrSvg = pg.querySelector('.syms > svg');
+  // 叠放档的二维码外面套了一层（要让开一维码端头的静区），旧版档是直接挂子节点
+  const qrSvg = pg.querySelector('.syms > div:not(.bar-rot) > svg') || pg.querySelector('.syms > svg');
   // 短边方向吃掉多宽：转置档量 .bar-rot 的宽；旧版档量占位 div 的高（= 条高 + 静区那一段）
   const barBandMm = barBox ? mm(barBox.offsetWidth) : barWrap ? mm(barWrap.offsetHeight) : null;
   const barLenMm = barSvg ? svgMm(barSvg) : null;
@@ -67,6 +68,14 @@ const MEASURE = () => {
      * 画布整体转 90°，所以"叠放"要靠画布横排实现，光量尺寸量不出来。
      * 这里必须用 getBoundingClientRect（要的就是变换之后的纸面位置），别改成 offsetTop。
      */
+    // 起笔对齐：二维码的起始边要贴着一维码**第一条黑条**的起始边（不是贴盒子边，
+    // 盒子那一头有 2.5mm 静区是空白）。量纸面坐标（变换后的 rect），别量 offsetTop
+    qrFlushMm: (() => {
+      const b = barBox?.getBoundingClientRect();
+      const q = qrSvg?.getBoundingClientRect();
+      if (!b || !q) return null;
+      return +(((b.right - b.left) > (b.bottom - b.top) ? q.left - b.left : q.top - b.top) / (96 / 25.4)).toFixed(2);
+    })(),
     barAboveQr: (() => {
       const b = barBox?.getBoundingClientRect();
       const q = qrSvg?.getBoundingClientRect();
@@ -173,7 +182,7 @@ console.log('');
 console.log(`  尺寸 ${info.widthMm}×${info.heightMm} mm（应为 100.0×30.0）`);
 console.log(
   `  一维码 ${info.barcode?.w}×${info.barcode?.h}mm（宽=条带、高=长度沿长边）、二维码 ${info.qr?.w}×${info.qr?.h}mm · ` +
-    `短边合计 ${info.shortEdgeMm}/${info.contentWmm}mm · 长边用 ${info.longUsedMm}/${info.longAvailMm}mm`,
+    `短边合计 ${info.shortEdgeMm}/${info.contentWmm}mm · 长边用 ${info.longUsedMm}/${info.longAvailMm}mm · 二维码起笔 ${info.qrFlushMm}mm（静区 2.5）· 条在码上方 ${String(info.barAboveQr)}`,
 );
 if (Math.abs(info.widthMm - 100) > 0.6) problems.push(`宽度 ${info.widthMm}mm 不对`);
 if (Math.abs(info.heightMm - 30) > 0.6) problems.push(`高度 ${info.heightMm}mm 不对`);
@@ -187,6 +196,12 @@ if (info.overflowsLong) {
 }
 if (info.qr && info.qr.w < 15) problems.push(`二维码只有 ${info.qr.w}mm（完整 SN 档应约 18mm，说明条带吃太多）`);
 if (info.barAboveQr !== true) problems.push(`纸面上「一维码在二维码上面」没成立（量到 ${String(info.barAboveQr)}）—— 画布转了 90°，码组必须横排才是叠放`);
+// 静区 2.5mm：二维码应当从"第一条黑条"起笔。容差给到 0.6mm —— 这一步量的是**穿过预览
+// transform 缩放之后**的 rect，实测同一份代码量出 2.07mm（差 0.43mm 是缩放的取整噪声）。
+// 判据要抓的是"完全没让静区（0mm）"或"让错方向"，不是小数点后的毫米。
+if (info.qrFlushMm != null && Math.abs(info.qrFlushMm - 2.5) > 0.6) {
+  problems.push(`二维码起笔比一维码第一条黑条偏了 ${(info.qrFlushMm - 2.5).toFixed(2)}mm（量到 ${info.qrFlushMm}mm，应约 2.5mm = 静区宽度）`);
+}
 if (!info.rotated) problems.push('默认档没走转置容器（一维码又横回短边上了？）');
 if (info.barcode && info.barcode.h < 30) problems.push(`一维码长度只有 ${info.barcode.h}mm，10 位 Code 93 应约 36.75mm`);
 

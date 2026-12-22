@@ -250,9 +250,16 @@ export function barcodeText(sn: string): string {
  * `scripts/label-shot.mjs` 用它算"短边装不装得下"—— 同一件事不许有第二份算法。
  */
 export function barcodeBandMm(cfg: BarcodeCfg = labelTemplate().barcode): number {
-  const x = cfg.moduleDots * LABEL.dotMm;
-  const quiet = Math.max(10 * x, 0.25 * cfg.heightMm);
-  return +(cfg.heightMm + 2 * quiet).toFixed(3);
+  return +(cfg.heightMm + 2 * barcodeQuietMm(cfg)).toFixed(3);
+}
+
+/**
+ * 一维码两端的静区（毫米）= ANSI 的 max(10X, 25% 条高)。
+ * 叠放档里二维码要**让开这一段**才能和第一条黑条起笔齐平
+ * （他 2026-12-22 实机看图提的就是这个：两者各贴各的边，看着是歪的）。
+ */
+export function barcodeQuietMm(cfg: BarcodeCfg = labelTemplate().barcode): number {
+  return Math.max(10 * cfg.moduleDots * LABEL.dotMm, 0.25 * cfg.heightMm);
 }
 
 /**
