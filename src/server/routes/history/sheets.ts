@@ -1,5 +1,12 @@
 import { ORDER_STATUS } from '../../../shared/constants.ts';
-import { exportColumnsOf, HISTORY_DIRECTION_LABELS, HISTORY_STATUS_LABELS } from '../../../shared/history-columns.ts';
+import {
+  ALL_COLUMNS,
+  DAILY_REPORTS,
+  exportColumnsOf,
+  HISTORY_DIRECTION_LABELS,
+  HISTORY_STATUS_LABELS,
+  type DailyReportKind,
+} from '../../../shared/history-columns.ts';
 import { specLine } from '../../../shared/spec.ts';
 import type { Sheet } from '../../lib/sheet.ts';
 import type { HistoryRow } from './row.ts';
@@ -100,5 +107,35 @@ export function buildMoveSheet(items: MoveBatch[]): Sheet {
     header: ['时间', '操作人', '从', '到', '台数', '序列号', '仓库'],
     widths: [20, 12, 18, 18, 8, 40, 12],
     rows: items.map((m) => [timeText(m.at), m.operator, m.from, m.to, m.count, m.sns.join(' '), m.warehouse]),
+  };
+}
+
+/**
+ * 日报表（每日入库表 / 每日出货表）。
+ *
+ * **不另写一份列清单**：先按 `DAILY_REPORTS[kind].keep` 把不要的列交给
+ * `buildHistorySheet` 去藏（走的是与「隐藏列」完全同一条路径），再在结果前面加一列序号、
+ * 末尾加一行合计。这样"界面勾掉的列导出也没有"这句话对日报同样成立，
+ * 而两张表的列差异只剩 `shared/history-columns.ts` 里那一份 `keep`。
+ */
+export function buildDailySheet(rows: HistoryRow[], kind: DailyReportKind): Sheet {
+  const cfg = DAILY_REPORTS[kind];
+  const keep = cfg.keep as readonly string[];
+  const hide = ALL_COLUMNS.map((c) => c.key).filter((k) => !keep.includes(k));
+  const base = buildHistorySheet(rows, hide);
+  const header = ['序号', ...base.header];
+  const moneyIdx = header.indexOf('金额(元)');
+  const totalCents = rows.reduce((a, r) => a + (r.amountCents ?? 0), 0);
+  const totalRow: (string | number)[] = header.map((_h, i) => {
+    if (i === 0) return `共 ${rows.length} 台`;
+    // 金额合计：日报的最后一行通常就是要报给对方的那个总数
+    if (i === moneyIdx) return Number((totalCents / 100).toFixed(2));
+    return '';
+  });
+  return {
+    name: cfg.label,
+    header,
+    widths: [7, ...base.widths],
+    rows: [...base.rows.map((r, i) => [i + 1, ...r] as (string | number)[]), totalRow],
   };
 }

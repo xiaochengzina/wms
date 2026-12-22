@@ -36,7 +36,6 @@ import stockRoutes, { optionRoutes } from './routes/stock.ts';
 import historyRoutes from './routes/history.ts';
 import loanRoutes from './routes/loans.ts';
 import stocktakeRoutes from './routes/stocktakes.ts';
-import dataTableRoutes from './routes/data-table.ts';
 import systemRoutes from './routes/system.ts';
 import { startBackupScheduler } from './services/backup.ts';
 import { startMaintenance } from './services/maintenance.ts';
@@ -144,7 +143,6 @@ export function buildApp(opts: { https?: { key: string; cert: string } } = {}) {
   app.register(outboundRoutes, { prefix: '/api/outbound' });
   app.register(stockRoutes, { prefix: '/api/stock' });
   app.register(historyRoutes, { prefix: '/api/history' });
-  app.register(dataTableRoutes, { prefix: '/api/data-table' });
   app.register(loanRoutes, { prefix: '/api/loans' });
   app.register(stocktakeRoutes, { prefix: '/api/stocktakes' });
   app.register(systemRoutes, { prefix: '/api/system' });

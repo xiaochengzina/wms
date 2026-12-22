@@ -24,9 +24,14 @@ interface Props {
   onPick: (kind: ExportKind) => void;
   /** 悬停说明。默认讲清"导的是当前筛选的全部、不受分页影响"，这是最容易被误解的点 */
   tooltip?: React.ReactNode;
+  /**
+   * 主按钮的文字。默认「导出 Excel」；日报那两颗传自己的名字。
+   * 仍然只有这一份控件 —— 再加导出入口不可能漂成另一种长相（这个文件存在的理由）。
+   */
+  label?: string;
 }
 
-export default function ExportButton({ loadingKind, onPick, tooltip }: Props) {
+export default function ExportButton({ loadingKind, onPick, tooltip, label = '导出 Excel' }: Props) {
   const busy = loadingKind != null;
   return (
     <Tooltip
@@ -37,7 +42,7 @@ export default function ExportButton({ loadingKind, onPick, tooltip }: Props) {
     >
       <Space.Compact>
         <Button icon={<DownloadOutlined />} loading={busy} onClick={() => onPick('xlsx')}>
-          导出 Excel
+          {label}
         </Button>
         <Dropdown menu={{ items: EXPORT_MENU_ITEMS, onClick: ({ key }) => onPick(key as ExportKind) }}>
           <Button aria-label="选择导出格式" disabled={busy} loading={loadingKind === 'csv'} icon={<DownOutlined />} style={{ paddingInline: 8 }} />

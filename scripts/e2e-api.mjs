@@ -1569,178 +1569,6 @@ async function main() {
     if (sold.data?.id) await call(`/outbound/${sold.data.id}/cancel`, 'POST');
   }
 
-  // ------------------------------------------------ 数据表（只认当前库存，0.2.2 新增）
-  {
-    const t2 = Date.now().toString(36).toUpperCase().slice(-5);
-    const modelA = `E2E 数据表机${t2}`;
-    const snD = `E2EDT${t2}`;
-    const mkD = await call('/inbound/quick', 'POST', {
-      model: modelA, cpu: 'I5-1340P', gpu: '核显', ram: '16G', disk: '512G',
-      costYuan: 4200, sn: snD, warehouseId, allowNoLocation: true,
-    });
-    if (mkD.status !== 200) {
-      check('数据表的前提交代：这台建出来了', false, JSON.stringify(mkD.data?.message ?? mkD.status));
-    }
-    /** 按型号分组的那张表 */
-    /** 查询与导出同形状：GET ?def=<JSON>（界面、导出、判据走的是同一条路） */
-    const dt = (def) => call(`/data-table/query?def=${encodeURIComponent(JSON.stringify(def))}`);
-    const byModel = async () => (await dt({ dims: ['product.name'], measures: ['count'] })).data;
-    const sumOf = (d, key = 'count') => (d?.rows ?? []).reduce((s, r) => s + Number(r[key] ?? 0), 0);
-
-    const first = await byModel();
-    check('数据表：列 = 维度在前 + 台数在后',
-      first?.columns?.[0]?.key === 'product.name' && first?.columns?.[1]?.key === 'count',
-      JSON.stringify((first?.columns ?? []).map((c) => c.key)));
-    check('数据表：各组合计 = 这一屏盖到的台数（分组不许漏机器也不许重复计数）',
-      sumOf(first) === first?.serialTotal, JSON.stringify({ sum: sumOf(first), total: first?.serialTotal }));
-    /**
-     * `total` 是**组数**。主查询按别名 `GROUP BY "c0"` 能跑，计数那条子查询里别名不存在，
-     * SQLite 会把整集折成一组 → 曾经报 `total: 1` 而行数是对的。这条钉住那个形状。
-     */
-    check('数据表：total 是组数、与返回行数一致（不是被子查询折成 1 组）',
-      first?.total > 1 && first?.total === (first?.rows ?? []).length,
-      JSON.stringify({ total: first?.total, rows: (first?.rows ?? []).length }));
-
-    const inStock = await call('/stock/serials?status=IN_STOCK&pageSize=1');
-    check('数据表默认口径 = 只在库，且与库存查询的在库台数对得上',
-      first?.serialTotal === inStock.data?.total,
-      JSON.stringify({ table: first?.serialTotal, serials: inStock.data?.total }));
-
-    const split = (await dt({
-      dims: ['warehouse.name'],
-      measures: ['count'],
-      splitStatus: true,
-      filters: { statuses: ['IN_STOCK', 'LOANED', 'SOLD', 'REPAIR', 'SCRAP'] },
-    })).data;
-    const splitKeys = (split?.columns ?? []).filter((c) => c.key.startsWith('status:')).map((c) => c.key);
-    const splitSum = (split?.rows ?? []).reduce(
-      (s, r) => s + splitKeys.reduce((a, k) => a + Number(r[k] ?? 0), 0), 0,
-    );
-    check('按状态拆列：各状态列之和 = 覆盖台数，且不再单独出「台数」列（两列并排没人知道信哪个）',
-      splitKeys.length === 5 && splitSum === split?.serialTotal
-      && !(split?.columns ?? []).some((c) => c.key === 'count'),
-      JSON.stringify({ splitSum, serialTotal: split?.serialTotal, cols: (split?.columns ?? []).map((c) => c.key) }));
-
-    /**
-     * 换绑只改配置、**不改型号名**（`findOrCreateProduct` 按 specKey = 名+CPU+显卡+内存+硬盘 建档案，
-     * 名字沿用同一个），所以要看"这台从哪一组挪到哪一组"必须把变化的那一维也摆进分组里。
-     * 第一版只按 `product.name` 分组，断言等的是"旧组消失"，而旧组一直都在 —— 红的是断言。
-     */
-    const bySpec = async () => (await dt({
-      dims: ['product.name', 'product.ram'], measures: ['count'], filters: { q: modelA },
-    })).data;
-    const before = (await bySpec()).rows.find((r) => r['product.name'] === modelA && r['product.ram'] === '16G');
-    const e2 = await call(`/stock/serial/${snD}/edit`, 'POST', { ram: '32G', reason: '回归：换绑到另一个配置' });
-    const after = await bySpec();
-    const gone = !after.rows.some((r) => r['product.name'] === modelA && r['product.ram'] === '16G');
-    const moved = after.rows.find((r) => r['product.name'] === modelA && r['product.ram'] === '32G');
-    check('改档案（换绑）后：数据表里 16G 那组不再含这台、32G 那组含它（这一页只认当前归属）',
-      e2.status === 200 && before?.count === 1 && gone && moved?.count === 1,
-      JSON.stringify({ before: before?.count, gone, moved: moved?.count, rows: after.rows }));
-    const histIn = (await call(`/history?sns=${snD}&direction=IN`)).data?.items ?? [];
-    check('同一台在出入库记录里那一行**仍是 16G 那一版**（历史不被当前归属改写）',
-      histIn.length === 1 && histIn[0].product?.name === modelA && histIn[0].product?.ram === '16G',
-      JSON.stringify(histIn.map((x) => `${x.product?.name}/${x.product?.ram}`)));
-
-    const needLoc = await dt({ dims: ['product.name'], measures: ['capacity'] });
-    check('不按库位分组却要「库位容量」被拒并说清原因',
-      needLoc.status === 400 && String(needLoc.data?.message ?? '').includes('库位'),
-      JSON.stringify(needLoc.data?.message ?? needLoc.status));
-    const wild = await dt({ dims: ['sn'], measures: ['count'] });
-    check('目录外的维度被拒（键名只能从 shared 那张表里取）', wild.status === 400, JSON.stringify(wild.data?.message ?? wild.status));
-    const tooManyDims = await dt({
-      dims: ['product.name', 'product.cpu', 'product.ram', 'product.disk'], measures: ['count'],
-    });
-    check('维度超过 3 个被拒并说清上限',
-      tooManyDims.status === 400 && String(tooManyDims.data?.message ?? '').includes('3'),
-      JSON.stringify(tooManyDims.data?.message ?? tooManyDims.status));
-
-    const defJson = encodeURIComponent(JSON.stringify({ dims: ['product.name'], measures: ['count', 'costCents'] }));
-    const xl = await call(`/data-table/export.xlsx?def=${defJson}`);
-    check('导出 xlsx 走同一份定义解析（GET ?def=）', xl.status === 200, `${xl.status}`);
-    const csv = await call(`/data-table/export?def=${defJson}`);
-    // `call()` 在非 JSON 响应时把正文原样放进 `data`（CSV 就是这种）
-    check('导出 CSV 表头就是那张表的列名',
-      csv.status === 200 && String(csv.data).includes('型号') && String(csv.data).includes('台数'),
-      JSON.stringify(String(csv.data).split('\n')[0]?.slice(0, 40)));
-  }
-
-  // ------------------------------------------------ 数据表的视图存储（0.2.2）
-  {
-    const t3 = Date.now().toString(36).toUpperCase().slice(-5);
-    const dt = (def) => call(`/data-table/query?def=${encodeURIComponent(JSON.stringify(def))}`);
-    const list = async () => (await call('/data-table/views')).data;
-    const l0 = await list();
-    check('内置视图随代码给出（不落库也列得出来）',
-      Array.isArray(l0?.builtin) && l0.builtin.length >= 4 && l0.builtin.every((v) => v.id && v.name && v.def?.dims?.length),
-      JSON.stringify((l0?.builtin ?? []).map((v) => v.name)));
-    // 内置视图就是界面一进来点的那几张，坏一张就是白屏 / 空表
-    const badViews = [];
-    for (const v of l0?.builtin ?? []) {
-      const r = await dt(v.def);
-      if (r.status !== 200) badViews.push(`${v.name}→${r.status}`);
-    }
-    check('每张内置视图都查得动', badViews.length === 0, badViews.join(' '));
-
-    const name = `回归视图${t3}`;
-    const created = await call('/data-table/views', 'POST', { name, def: { dims: ['warehouse.name'], measures: ['count'] } });
-    check('存一张自己的表', created.status === 200 && !!created.data?.id,
-      JSON.stringify(created.data?.message ?? created.status));
-    const got = (await list()).mine?.find((v) => v.id === created.data?.id);
-    check('存进去的视图能重新打开（存前过的就是查询那个解析器，所以"存进去打不开"不成立）',
-      !!got && (await call(`/data-table/query?def=${encodeURIComponent(JSON.stringify(got.def))}`)).status === 200,
-      JSON.stringify(got?.def ?? null));
-    check('列表里说的是谁建的（共享视图要能看出不是自己的）', got?.ownerName?.length > 0,
-      JSON.stringify(got?.ownerName));
-
-    const junkName = `坏视图${t3}`;
-    const junk = await call('/data-table/views', 'POST', { name: junkName, def: { dims: ['sn'], measures: ['count'] } });
-    const afterJunk = await list();
-    check('目录外的定义存不进去，也不留一张打不开的半成品',
-      junk.status === 400 && !afterJunk.mine?.some((v) => v.name === junkName),
-      JSON.stringify({ status: junk.status, msg: junk.data?.message }));
-
-    const renamed = await call(`/data-table/views/${created.data?.id}`, 'PUT', { name: `${name}改` });
-    const list2 = await list();
-    check('改名只动那一格（局部更新，其余保持原样）',
-      renamed.status === 200 && list2.mine?.find((v) => v.id === created.data?.id)?.name === `${name}改`
-      && JSON.stringify(list2.mine?.find((v) => v.id === created.data?.id)?.def?.dims) === JSON.stringify(['warehouse.name']),
-      JSON.stringify(list2.mine?.find((v) => v.id === created.data?.id) ?? null));
-    const broke = await call(`/data-table/views/${created.data?.id}`, 'PUT', { def: { dims: [], measures: ['count'] } });
-    check('改成打不开的定义被拒，原视图还在',
-      broke.status === 400 && !!(await list()).mine?.some((v) => v.id === created.data?.id),
-      JSON.stringify(broke.data?.message ?? broke.status));
-
-    // 跨账号那道门：别人的视图不能改名/删（认的是 ownerId 而不是显示名，改名不会把表丢掉）
-    const other = await call('/users', 'POST', {
-      username: `e2edtv${t3}`, password: 'View#12345', displayName: 'E2E 视图号', role: 'WAREHOUSE',
-    });
-    if (other.status === 200 && other.data?.id) {
-      const lr = await fetch(`${BASE}/auth/login`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: `e2edtv${t3}`, password: 'View#12345' }),
-      });
-      const ck = (lr.headers.getSetCookie() ?? []).map((c) => c.split(';')[0]).join('; ');
-      const steal = await fetch(`${BASE}/data-table/views/${created.data.id}`, {
-        method: 'PUT', headers: { 'Content-Type': 'application/json', Cookie: ck },
-        body: JSON.stringify({ name: '抢过来的表' }),
-      });
-      const stealMsg = String((await steal.json().catch(() => ({})))?.message ?? steal.status);
-      check('别人存的视图不能改（只能另存成自己的）',
-        steal.status >= 400 && stealMsg.includes('自己'), stealMsg.slice(0, 80));
-      await call(`/users/${other.data.id}`, 'PUT', { active: false });
-    } else {
-      check('跨账号那条的前提交代：能建出第二个账号', false, JSON.stringify(other.data?.message ?? other.status));
-    }
-
-    const del = await call(`/data-table/views/${created.data?.id}`, 'DELETE');
-    const list3 = await list();
-    check('删掉之后列表里没有它（也不影响内置视图那几张）',
-      del.status === 200 && !list3.mine?.some((v) => v.id === created.data?.id) && list3.builtin?.length === l0.builtin.length,
-      JSON.stringify({ status: del.status, mine: list3.mine?.length }));
-  }
-
   // ------------------------------------------------ 连扫收回（批量退货入库）
   {
     const t4 = Date.now().toString(36).toUpperCase().slice(-5);
@@ -1879,6 +1707,91 @@ async function main() {
     check('被拒之后那台仍在库（撤销没半途改账）', (await pick(snB)) === 'IN_STOCK', await pick(snB));
     await call(`/outbound/${again.data?.id}/cancel`, 'POST');
     await call(`/outbound/${soldOut.data?.id}/cancel`, 'POST');
+  }
+
+  // ------------------------------------------------ 每日入库表 / 每日出货表
+  {
+    const t5 = Date.now().toString(36).toUpperCase().slice(-5);
+    const model = `E2E 日报表机${t5}`;
+    const snI = `E2EDAI${t5}`;
+    const snO = `E2EDAO${t5}`;
+    const mkR = (sn) => call('/inbound/quick', 'POST', {
+      model, cpu: 'I5-12500H', gpu: '核显', ram: '16G', disk: '512G',
+      costYuan: 4300, sn, warehouseId, allowNoLocation: true,
+    });
+    await mkR(snI);
+    // snO 只建这一次：它的 orderId 留给下面"作废后不该出现在日报"那条用。
+    // （上一版在这里建一次、下面又建一次，第二次被"SN 已存在"拒掉，
+    // 于是撤的是 undefined 的单号 → 404，红得完全不像自己的问题）
+    const mkO = await mkR(snO);
+    const pidR = mkO.data?.product?.id;
+
+    // 把 snI 卖掉再退回来：于是"今天"这台机器有两条入库记录（采购 + 退货）
+    const sellI = await call('/outbound', 'POST', {
+      confirm: true, type: 'SALE', warehouseId, partnerId: customerId,
+      lines: [{ productId: pidR, qty: 1, unitPriceCents: 430000, snList: [snI] }],
+    });
+    const retI = await call('/inbound/return', 'POST', { sn: snI, warehouseId });
+    if (sellI.status !== 200 || retI.status !== 200) {
+      check('日报表的前提交代：能卖掉也能退回', false,
+        JSON.stringify({ sell: sellI.status, ret: retI.status, m: retI.data?.message }));
+    }
+
+    const csv = async (qs) => {
+      const r = await fetch(`${BASE}/history/daily?${qs}`, { headers: { Cookie: cookie } });
+      return { s: r.status, t: await r.text() };
+    };
+    const countOf = (text, sn) => text.split('\n').filter((l) => l.includes(sn)).length;
+
+    const din = await csv('kind=IN');
+    const headerIn = (din.t.split('\n')[0] ?? '').replace(/^\uFEFF/, '');
+    check('每日入库表：200 且表头是那几列（有序号、没有仓库/状态/往来单位）',
+      din.s === 200 && headerIn.startsWith('序号,') && headerIn.includes('入库人')
+      && !headerIn.includes('仓库') && !headerIn.includes('状态') && !headerIn.includes('往来单位'),
+      JSON.stringify(headerIn.slice(0, 90)));
+    const histIn = await call(`/history?sns=${snI}&direction=IN&pageSize=50`);
+    check('每日入库表**不含退货入库**：同一台在 /history 里两条、在日报里只剩采购那一条',
+      (histIn.data?.items ?? []).length === 2 && countOf(din.t, snI) === 1,
+      JSON.stringify({ history: (histIn.data?.items ?? []).length, daily: countOf(din.t, snI) }));
+
+    const dout = await csv('kind=OUT');
+    const headerOut = (dout.t.split('\n')[0] ?? '').replace(/^\uFEFF/, '');
+    check('每日出货表：200、带往来单位、不带入库人',
+      dout.s === 200 && headerOut.includes('往来单位') && !headerOut.includes('入库人'),
+      JSON.stringify(headerOut.slice(0, 90)));
+    check('每日出货表里有今天卖掉的那台', countOf(dout.t, snI) === 1, String(countOf(dout.t, snI)));
+
+    // 合计行
+    const lastLine = (din.t.trim().split('\n').at(-1) ?? '').replace(/\s+/g, '');
+    check('日报末尾有一行合计（共 N 台 + 金额总数）',
+      /^共\d+台,\d*(\.\d+)?$/.test(lastLine) || lastLine.includes('共') && /共\d+台/.test(lastLine),
+      JSON.stringify(lastLine.slice(0, 40)));
+
+    // 作废的单不该出现在日报上
+    // `/inbound/quick` 回的是 `{ orderId, orderNo, product, ... }`（不是嵌套的 order 对象）
+    const cancelIn = await call(`/inbound/${mkO.data?.orderId}/cancel`, 'POST');
+    const din2 = await csv('kind=IN');
+    check('作废掉的入库不出现在每日入库表（今天没发生这笔）',
+      cancelIn.status === 200 && countOf(din2.t, snO) === 0,
+      JSON.stringify({ cancel: cancelIn.status, rows: countOf(din2.t, snO) }));
+
+    // 指定某一天 + 非法日期
+    const oneDay = await csv(`kind=IN&date=${new Date().toISOString().slice(0, 10)}`);
+    check('可以指定日期（导的是那一天）', oneDay.s === 200 && oneDay.t.includes(snI), String(oneDay.s));
+    const badDate = await csv('kind=IN&date=abc');
+    check('非法日期被拒并说清是哪一格', badDate.s === 400, JSON.stringify(badDate.t.slice(0, 60)));
+    const badKind = await csv('kind=WHATEVER&date=2026-01-01');
+    check('未知 kind 退回默认（入库表）而不是报错', badKind.s === 200, String(badKind.s));
+
+    const x = await fetch(`${BASE}/history/daily.xlsx?kind=IN`, { headers: { Cookie: cookie } });
+    const buf = Buffer.from(await x.arrayBuffer());
+    check('每日入库表 xlsx 是真 Excel（200 / PK 头 / 非空）',
+      x.status === 200 && buf.subarray(0, 2).toString('latin1') === 'PK' && buf.length > 1000,
+      JSON.stringify({ s: x.status, bytes: buf.length }));
+
+    // 收尾：把今天造的收回单与出库单撤掉，别把演示库的账留在错误状态
+    if (retI.data?.id) await call(`/inbound/${retI.data.id}/cancel`, 'POST');
+    if (sellI.data?.id) await call(`/outbound/${sellI.data.id}/cancel`, 'POST');
   }
 
   // 出库侧的占位：同一台机器不能同时出现在两张出库草稿里

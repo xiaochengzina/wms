@@ -3,9 +3,10 @@ import { badRequest, listQuery, paged, pageParams, parse } from '../lib/http.ts'
 import { requirePermission } from '../lib/auth.ts';
 import { sheetToCsv, sheetToXlsx, sendSheet } from '../lib/sheet.ts';
 import { INBOUND_TYPES, OUTBOUND_TYPES, ORDER_STATUS, SERIAL_STATUS } from '../../shared/constants.ts';
-import { parseHiddenColumns } from '../../shared/history-columns.ts';
+import { DAILY_REPORTS, parseHiddenColumns, type DailyReportKind } from '../../shared/history-columns.ts';
 import { EXPORT_LIMIT, fetchHistory, historySchema } from './history/query.ts';
-import { buildMoveSheet, buildHistorySheet } from './history/sheets.ts';
+import type { Sheet } from '../lib/sheet.ts';
+import { buildMoveSheet, buildHistorySheet, buildDailySheet } from './history/sheets.ts';
 import { queryMoveBatches } from './history/moves.ts';
 
 /**
@@ -75,6 +76,30 @@ export default async function historyRoutes(app: FastifyInstance) {
     return reply.send(sheetToCsv(sheet));
   });
 
+  /**
+   * 每日入库表 / 每日出货表（一键导出一天的明细，出入库记录页顶部那两个按钮）。
+   *
+   * 三条口径写在这里而不是靠界面解释：
+   * - **按业务日期**（`bizDate`）算"哪一天"，与这一页的日期筛选同一个口径；
+   * - **排除作废单**（`status=VALID`）—— 作废的那笔今天不算发生过；
+   * - **排除库内操作**（`direction=IN|OUT` 天然把它挡在外面）—— 改档案不是一进一出；
+   * - 每日入库表再去掉**退货入库**（那是"收回"，混进当天新入的货会让数对不上）。
+   *
+   * 端点必须留在本文件的字面量里 —— `scripts/docs-drift-check.mjs` 按静态扫描核对文档。
+   */
+  app.get('/daily.xlsx', { preHandler: requirePermission('stock:read') }, async (req, reply) => {
+    const { sheet, truncated } = await dailySheet(listQuery(req));
+    const buffer = await sheetToXlsx(sheet);
+    sendSheet(reply, sheet, 'xlsx', truncated);
+    return reply.send(buffer);
+  });
+
+  app.get('/daily', { preHandler: requirePermission('stock:read') }, async (req, reply) => {
+    const { sheet, truncated } = await dailySheet(listQuery(req));
+    sendSheet(reply, sheet, 'csv', truncated);
+    return reply.send(sheetToCsv(sheet));
+  });
+
   /** 库位移动记录（来自 `LocationMove`，不是审计日志） */
   app.get('/moves', { preHandler: requirePermission('stock:read') }, async (req) => {
     const q = listQuery(req);
@@ -123,4 +148,29 @@ export default async function historyRoutes(app: FastifyInstance) {
       requiresReturn: !!v.requiresReturn,
     })),
   }));
+}
+
+/**
+ * 组一张日报表：`?kind=IN|OUT`（默认 IN）+ `?date=YYYY-MM-DD`（默认今天，按本地日历日）。
+ *
+ * 退货入库是在取回之后按类型剔掉的（`buildWhere` 只支持"等于某个类型"，
+ * 不支持"不等于"，而这里要的正是排除一项）。一天的量级远小于 `EXPORT_LIMIT`，
+ * 先取后筛不会漏；真到某天超过上限时，`truncated` 会照实带出去。
+ */
+async function dailySheet(q: Record<string, string>) {
+  const kind: DailyReportKind = q.kind === 'OUT' ? 'OUT' : 'IN';
+  const cfg = DAILY_REPORTS[kind];
+  const d = q.date?.trim();
+  const today = new Date();
+  const date = d || `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+  const f = parse(historySchema, { direction: cfg.direction, status: 'VALID', from: date, to: date });
+  const { rows, total } = await fetchHistory(f, { take: EXPORT_LIMIT });
+  const exclude = cfg.excludeTypes as readonly string[];
+  const kept = exclude.length ? rows.filter((r) => !exclude.includes(r.type)) : rows;
+  if (!kept.length && total) {
+    // 一天里全是被排除的类型（例如只有退货）→ 给一张只有表头的空表，而不是报错：
+    // 空表本身就是答案（"今天没有正常入库"）
+  }
+  const sheet: Sheet = buildDailySheet(kept.slice(0, EXPORT_LIMIT), kind);
+  return { sheet, truncated: total > EXPORT_LIMIT, date };
 }

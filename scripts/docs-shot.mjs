@@ -44,7 +44,6 @@ const PAGES = [
   ['locations', '/locations'],
   ['stocktake', '/stocktake', prepStocktake],
   ['history', '/history'],
-  ['data-table', '/table'],
   ['model-stats', '/models'],
   ['customers', '/customers'],
   ['users', '/users'],

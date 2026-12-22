@@ -117,6 +117,31 @@ export function FlowTab() {
     }
   };
 
+  /** 日报表正在导出的那张（`IN-xlsx` / `OUT-csv` …），用来让对应那颗按钮自己转圈 */
+  const [daily, setDaily] = useState<string | null>(null);
+  const dailyDate = filters.range?.[0]?.format('YYYY-MM-DD');
+  const dailyDateLabel = dailyDate ? `${dailyDate} 那天` : '今天';
+
+  const exportDaily = async (kind: 'IN' | 'OUT', fmt: 'xlsx' | 'csv') => {
+    if (daily) return; // 连点会同时发几份大查询（同 exportNow 那道闸）
+    setDaily(`${kind}-${fmt}`);
+    try {
+      await downloadSheet(
+        {
+          base: '/api/history/daily',
+          kind: fmt,
+          query: { kind, ...(dailyDate ? { date: dailyDate } : {}) },
+          filename: kind === 'IN' ? '每日入库表' : '每日出货表',
+        },
+        message,
+      );
+    } catch (err) {
+      message.error((err as Error).message || '导出失败');
+    } finally {
+      setDaily(null);
+    }
+  };
+
   const askCancel = (row: FlowRow) => {
     // 一行是一台机器，但**作废的对象始终是整张单**（单据才是记账单位，逐台撤销会造成
     // "半张单已作废、半张单还在"这种流水与余额对不上的状态）。所以这里必须说清楚范围。
@@ -241,6 +266,24 @@ export function FlowTab() {
               loadingKind={exporting ? 'xlsx' : null}
               onPick={(k) => void exportNow(k)}
               tooltip="把当前筛选条件下的全部记录导出（不受分页影响，最多 2 万条）"
+            />
+            {/*
+              两张日报表：一键导出"某一天"的明细，给对账的客户/仓库自己用。
+              取哪一天跟上面的「业务日期」联动 —— 没填就是今天。
+              按钮上刻意不写"不含退货入库"这类限定语（他明确要求的），
+              口径写在 README 与接口清单里，界面上只说它是什么表。
+            */}
+            <ExportButton
+              label="每日入库表"
+              loadingKind={daily?.startsWith('IN') ? (daily.slice(3) as 'xlsx') : null}
+              onPick={(k) => void exportDaily('IN', k)}
+              tooltip={`导出${dailyDateLabel}的入库明细（不受分页影响）`}
+            />
+            <ExportButton
+              label="每日出货表"
+              loadingKind={daily?.startsWith('OUT') ? (daily.slice(4) as 'xlsx') : null}
+              onPick={(k) => void exportDaily('OUT', k)}
+              tooltip={`导出${dailyDateLabel}的出货明细（不受分页影响）`}
             />
             <ColumnPicker hidden={hidden} onChange={setHidden} />
             {parseSns(filters.sns).length > 0 && (

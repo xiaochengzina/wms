@@ -146,3 +146,39 @@ export const HISTORY_DIRECTION_LABELS: Record<string, string> = {
 export const HISTORY_STATUS_LABELS: Record<string, string> = {
   [SERIAL_EDIT_HISTORY.status]: SERIAL_EDIT_HISTORY.statusLabel,
 };
+
+/**
+ * 两张**日报表**（出入库记录页上那两个一键导出）。
+ *
+ * 为什么写在这里而不是各端点里抄一份：`keep` 是"这张表有哪几列"的唯一出处，
+ * 界面按钮的悬停说明、服务端建表、以及自检里"表头对不对"的断言都读它。
+ * 抄两份的后果就是"界面上说导的是入库明细、文件里多出仓库列"这类没人报错的错位。
+ *
+ * 两张表都**不含作废单**（作废的那笔今天没发生）、也**不含库内操作**
+ * （改档案不是一进一出，`direction=IN|OUT` 天然把它排除在外）。
+ */
+export const DAILY_REPORTS = {
+  IN: {
+    label: '每日入库表',
+    /** 方向：入库 */
+    direction: 'IN',
+    /** 要排除的入库类型：退货入库是"收回"，不该混进当天新入的货里 */
+    excludeTypes: ['RETURN'],
+    /** 保留的列（顺序 = Excel 里的顺序），取值必须是上面那些 key */
+    keep: ['sn', 'model', 'spec', 'amount', 'handler', 'remark', 'orderNo', 'time'],
+  },
+  OUT: {
+    label: '每日出货表',
+    direction: 'OUT',
+    excludeTypes: [],
+    keep: ['sn', 'model', 'spec', 'amount', 'partner', 'operator', 'remark', 'orderNo', 'time'],
+  },
+} as const;
+
+export type DailyReportKind = keyof typeof DAILY_REPORTS;
+
+/** 表头（Excel 第一列固定是序号，所以这里从 `HISTORY_EXPORT_COLUMNS` 里挑） */
+export function dailyHeaders(kind: DailyReportKind): string[] {
+  const keep = DAILY_REPORTS[kind].keep as readonly string[];
+  return HISTORY_EXPORT_COLUMNS.filter((c) => c.key && keep.includes(c.key)).map((c) => c.header);
+}

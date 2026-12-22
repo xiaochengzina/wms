@@ -58,8 +58,6 @@ export const STOCK_VIEWS = [
   'options',
   'sn-check',
   // 「数据表」：算的是此刻的库存，所以跟着 stock 前缀一起刷（0.2.2）
-  'data-table',
-  'data-table-views',
   // 连扫收回弹窗里逐台核对的那一批号
   'return-batch',
 ] as const;

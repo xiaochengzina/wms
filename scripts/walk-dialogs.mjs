@@ -85,12 +85,6 @@ export const WALK_ASK = ['恢复数据', '删除'];
  * 只有确实没人守的才写 `gap`，写的是"为什么暂时不守"，不是"以后再说"。
  */
 export const POPUP_COVER = [
-  {
-    src: 'web/src/pages/dataTable/ViewBar.tsx',
-    n: 2,
-    what: ['另存为视图（给这张表起个名字）', '删除视图的确认框'],
-    by: ['FLOW:数据表：换内置视图'],
-  },
   // ---------------------------------------------------------------- 组件
   {
     src: 'web/src/components/CameraScanner.tsx',
