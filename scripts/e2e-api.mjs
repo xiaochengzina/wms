@@ -1841,6 +1841,20 @@ async function main() {
       x.status === 200 && buf.subarray(0, 2).toString('latin1') === 'PK' && buf.length > 1000,
       JSON.stringify({ s: x.status, bytes: buf.length }));
 
+    // 隐藏列同样作用于两张日报表（他补的这条要求）
+    const hid = await csv('kind=IN&hidden=model,remark');
+    const hidHead = (hid.t.split('\n')[0] ?? '').replace(/^\uFEFF/, '');
+    check('界面上勾掉的列，日报表里也不出现',
+      hid.s === 200 && !hidHead.includes('型号') && !hidHead.includes('备注')
+      && hidHead.includes('序列号') && hidHead.includes('金额(元)'),
+      JSON.stringify(hidHead.slice(0, 90)));
+    const hidOther = await csv('kind=IN&hidden=partner');
+    check('藏掉一列"本来就不在日报里"的列不会出错（同一份校验、不额外报错）',
+      hidOther.s === 200 && hidOther.t.includes('序列号'), String(hidOther.s));
+    const hidLocked = await csv('kind=IN&hidden=time');
+    check('日报也拒绝藏掉锁定列（与整表导出同一条规则，不另开一套）',
+      hidLocked.s === 400, JSON.stringify({ s: hidLocked.s, t: hidLocked.t.slice(0, 60) }));
+
     // 收尾：把今天造的收回单与出库单撤掉，别把演示库的账留在错误状态
     if (retI.data?.id) await call(`/inbound/${retI.data.id}/cancel`, 'POST');
     if (sellI.data?.id) await call(`/outbound/${sellI.data.id}/cancel`, 'POST');

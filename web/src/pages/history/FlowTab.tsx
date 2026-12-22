@@ -130,7 +130,8 @@ export function FlowTab() {
         {
           base: '/api/history/daily',
           kind: fmt,
-          query: { kind, ...(dailyDate ? { date: dailyDate } : {}) },
+          // 与整表导出同一份隐藏列状态：界面上勾掉的列，日报里也不该出现
+          query: { kind, ...(dailyDate ? { date: dailyDate } : {}), ...(hidden.length ? { hidden: hidden.join(',') } : {}) },
           filename: kind === 'IN' ? '每日入库表' : '每日出货表',
         },
         message,

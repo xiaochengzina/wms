@@ -118,10 +118,13 @@ export function buildMoveSheet(items: MoveBatch[]): Sheet {
  * 末尾加一行合计。这样"界面勾掉的列导出也没有"这句话对日报同样成立，
  * 而两张表的列差异只剩 `shared/history-columns.ts` 里那一份 `keep`。
  */
-export function buildDailySheet(rows: HistoryRow[], kind: DailyReportKind): Sheet {
+export function buildDailySheet(rows: HistoryRow[], kind: DailyReportKind, hidden: string[] = []): Sheet {
   const cfg = DAILY_REPORTS[kind];
   const keep = cfg.keep as readonly string[];
-  const hide = ALL_COLUMNS.map((c) => c.key).filter((k) => !keep.includes(k));
+  // 日报自己的固定列集先"藏掉"其余全部，再叠上界面上勾掉的那些 ——
+  // 走的是与「导出 Excel」完全同一条 `hidden` 通道，所以"勾掉的列文件里也没有"这句话
+  // 对两张日报表同样成立（他 2026-12-22 补的这条要求）。
+  const hide = [...ALL_COLUMNS.map((c) => c.key).filter((k) => !keep.includes(k)), ...hidden];
   const base = buildHistorySheet(rows, hide);
   const header = ['序号', ...base.header];
   const moneyIdx = header.indexOf('金额(元)');

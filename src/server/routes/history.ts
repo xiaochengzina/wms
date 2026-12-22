@@ -88,14 +88,16 @@ export default async function historyRoutes(app: FastifyInstance) {
    * 端点必须留在本文件的字面量里 —— `scripts/docs-drift-check.mjs` 按静态扫描核对文档。
    */
   app.get('/daily.xlsx', { preHandler: requirePermission('stock:read') }, async (req, reply) => {
-    const { sheet, truncated } = await dailySheet(listQuery(req));
+    const q = listQuery(req);
+    const { sheet, truncated } = await dailySheet(q, hiddenOr400(q));
     const buffer = await sheetToXlsx(sheet);
     sendSheet(reply, sheet, 'xlsx', truncated);
     return reply.send(buffer);
   });
 
   app.get('/daily', { preHandler: requirePermission('stock:read') }, async (req, reply) => {
-    const { sheet, truncated } = await dailySheet(listQuery(req));
+    const q = listQuery(req);
+    const { sheet, truncated } = await dailySheet(q, hiddenOr400(q));
     sendSheet(reply, sheet, 'csv', truncated);
     return reply.send(sheetToCsv(sheet));
   });
@@ -157,7 +159,7 @@ export default async function historyRoutes(app: FastifyInstance) {
  * 不支持"不等于"，而这里要的正是排除一项）。一天的量级远小于 `EXPORT_LIMIT`，
  * 先取后筛不会漏；真到某天超过上限时，`truncated` 会照实带出去。
  */
-async function dailySheet(q: Record<string, string>) {
+async function dailySheet(q: Record<string, string>, hidden: string[] = []) {
   const kind: DailyReportKind = q.kind === 'OUT' ? 'OUT' : 'IN';
   const cfg = DAILY_REPORTS[kind];
   const d = q.date?.trim();
@@ -171,6 +173,7 @@ async function dailySheet(q: Record<string, string>) {
     // 一天里全是被排除的类型（例如只有退货）→ 给一张只有表头的空表，而不是报错：
     // 空表本身就是答案（"今天没有正常入库"）
   }
-  const sheet: Sheet = buildDailySheet(kept.slice(0, EXPORT_LIMIT), kind);
+  // 界面上勾掉的列同样不进日报（与「导出 Excel」同一条 `hidden` 通道）
+  const sheet: Sheet = buildDailySheet(kept.slice(0, EXPORT_LIMIT), kind, hidden);
   return { sheet, truncated: total > EXPORT_LIMIT, date };
 }

@@ -2597,6 +2597,56 @@ export const FLOWS = [
     },
   },
 
+  {
+    page: '/history',
+    role: 'WAREHOUSE',
+    label: '日报表跟随隐藏列：勾掉「型号」之后那颗按钮发出去的请求带着 hidden，文件里也没有这一列',
+    async run(t) {
+      await t.goto('/history');
+      await until(async () => (await t.page.locator('.ant-table-tbody tr.ant-table-row').count()) > 0);
+
+      // 在界面上真勾掉一列（不是自己拼参数）—— 要验的就是"按钮有没有把这份状态带上"
+      await t.tap('/history', '列');
+      const pop = t.page.locator('.ant-popover:not(.ant-popover-hidden)').first();
+      await pop.waitFor({ timeout: 20_000 });
+      await pop.locator('.ant-checkbox-wrapper', { hasText: '型号' }).first().click({ timeout: 10_000 });
+      await t.page.waitForTimeout(600);
+      await t.page.keyboard.press('Escape');
+      await t.waitForOverlayGone();
+
+      // 下载走的是前端 Blob（`dl.url()` 是 blob:…，看不到参数），所以这里监听**真实请求**
+      const reqP = t.page.waitForRequest((r) => r.url().includes('/api/history/daily'), { timeout: 30_000 });
+      const dlP = t.page.waitForEvent('download', { timeout: 30_000 });
+      await t.tap('/history', '每日入库表');
+      const req = await reqP;
+      await dlP;
+      const url = decodeURIComponent(req.url());
+      if (!url.includes('hidden=')) {
+        t.fail(`「每日入库表」的请求没带 hidden：${url.slice(0, 140)}`);
+      } else if (!url.includes('model')) {
+        t.fail(`勾掉了「型号」，请求里的 hidden 却没有它：${url.slice(0, 160)}`);
+      }
+      // 文件内容里也不该有那一列（读接口那份 CSV 的同一参数，避免解析 xlsx）
+      const origin = new URL(t.page.url()).origin;
+      const hiddenKeys = (url.match(/hidden=([^&]*)/) ?? [])[1] ?? 'model';
+      const r = await t.page.request.get(`${origin}/api/history/daily?kind=IN&hidden=${hiddenKeys}`);
+      const head = ((await r.text()) ?? '').split('\n')[0] ?? '';
+      if (head.replace(/^\uFEFF/, '').includes('型号')) {
+        t.fail(`藏掉之后日报表头里还有「型号」：${head.slice(0, 90)}`);
+      }
+
+      // 还原：不还原会让后面的流程跑在少一列的界面上
+      await t.tap('/history', '列');
+      const pop2 = t.page.locator('.ant-popover:not(.ant-popover-hidden)').first();
+      await pop2.waitFor({ timeout: 20_000 });
+      await pop2.getByRole('button', { name: /全部显示/ }).click({ timeout: 10_000 });
+      await t.page.waitForTimeout(700);
+      await t.page.keyboard.press('Escape');
+      await t.waitForOverlayGone();
+      return `勾掉「型号」→ 日报请求带 hidden=${hiddenKeys} → 表头确实没有那一列 → 已还原`;
+    },
+  },
+
 ];
 
 async function pickInStock(t) {
