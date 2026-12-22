@@ -548,6 +548,34 @@ model Sequence {
   value Int    @default(0)
 }
 
+/// 「数据表」里用户存下来的视图（0.2.2）。一行 = 一张表，`def` 就是查询端点吃的那份定义。
+///
+/// 为什么值得单独一张表而不是塞进 `AppSetting` 的某个键：视图是**多个具名条目**，
+/// 要能改名、删除、标记"仅自己/全员"，还要能和用户关联；把这些压进一个 JSON 值里
+/// 就等于自己重写一遍表（而且没有并发保护：两个人同时存会互相覆盖整份）。
+///
+/// 内置视图**不落这张表** —— 它们随代码走（`shared/data-table.ts`），升级时能一起修；
+/// 所以界面上内置视图是只读的，要改就"另存为"成一条用户视图。
+model DataView {
+  id     String @id @default(cuid())
+  name   String
+  /// 表定义（JSON 文本）。存之前一定过 `parseTableDef`，所以"存进去的视图打不开"不成立
+  def    String
+  /// 建它的人。刻意**不建外键关系**（同 `SerialEdit.operatorId` 的做法）：
+  /// 账号可以被停用/删除，而"谁建的这张表"是要留下的事实，不该随账号一起消失
+  ownerId   String?
+  ownerName String
+  /// 全员可见：别人能打开但不能改（改要 `setting:write`）
+  shared    Boolean  @default(false)
+  /// 界面里的显示顺序（内置视图排前面，用户视图按这个次排）
+  sort      Int      @default(0)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([ownerId])
+  @@index([shared])
+}
+
 // ---------------------------------------------------------------- 库位移动
 //
 // 一条 = 一台机器的一次移动（原子事实），不是一条"批量操作"。

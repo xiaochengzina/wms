@@ -162,6 +162,33 @@ function docEndpoints() {
 }
 
 // ---------------------------------------------------------------- 3. 同步性检查
+/**
+ * 对比基线。**默认是 `github/main`，不再是 `origin/main`**：2026-12-02 起主仓库换到 github，
+ * 而 `origin` 是那个"不要求同步"的 Gitee 私备仓（AGENTS 第五节）。基线留在 origin/main 的实测后果
+ * 是 diff 拉到几百个提交之前 —— 于是这条"改了接口层必须同一次提交改文档"的机械防线开始报
+ * **上一轮已经修好并推过的代码**（本轮就是它指着 `maintenance.ts` 的 `MAX_DELETE_BATCHES`，
+ * 而那笔是 eec2e4a，早就进了主仓库），读起来像一条新缺陷。
+ * 两个远端都拿不到时退回 `HEAD~1`：至少"这一笔动没动文档"还查得到，不会静默跳过（假绿更糟）。
+ */
+function resolveBase() {
+  const arg = process.argv[2];
+  if (arg && !arg.startsWith('--')) return arg;
+  const has = (ref) => {
+    try {
+      execFileSync('git', ['rev-parse', '--verify', ref], { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  for (const ref of ['refs/remotes/github/main', 'refs/remotes/origin/main']) {
+    if (has(ref)) return ref.replace('refs/remotes/', '');
+  }
+  return 'HEAD~1';
+}
+
+const BASE = resolveBase();
+
 function changedFiles(base) {
   // core.quotepath=off 必须加：这个仓库有中文文件名（docs/接口清单.md），
   // 默认会被转义成 "docs/\346\216\245\345\217\243..."，于是 startsWith('docs/') 永远不成立，
@@ -182,7 +209,7 @@ function changedFiles(base) {
     // 那条检查是 `AGENTS.md` 核心硬规定唯一的机械防线，
     // 于是会得到"文档检查通过"的绿，实际什么都没验——这是最大号的假绿。
     // 现在：默认失败，除非显式指定基线确实存在或明确声明跳过。
-    console.error(`\n✗ 拿不到对比基线（${process.argv[2] ?? 'origin/main'}）：${String(err.message).split('\n')[0]}`);
+    console.error(`\n✗ 拿不到对比基线（${BASE}）：${String(err.message).split('\n')[0]}`);
     console.error('  同步性检查没法执行，因此**不能算通过**。三种处理方式：');
     console.error('  1) 拉一下远端：git fetch origin main');
     console.error('  2) 明确指定一个存在的基线：node scripts/docs-drift-check.mjs HEAD~1');
@@ -334,7 +361,7 @@ if (ghosts.length) {
   for (const e of ghosts) console.log(`    - ${e}`);
 }
 
-const changed = changedFiles(process.argv[2] ?? 'origin/main');
+const changed = changedFiles(BASE);
 if (changed) {
   const touchedApi = [...changed].some((f) => f.startsWith('src/server/') || f.startsWith('src/shared/'));
   const touchedDocs = [...changed].some((f) => f.startsWith('docs/') || f === 'README.md');

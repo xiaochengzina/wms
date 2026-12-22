@@ -1663,6 +1663,81 @@ async function main() {
       JSON.stringify(String(csv.data).split('\n')[0]?.slice(0, 40)));
   }
 
+  // ------------------------------------------------ 数据表的视图存储（0.2.2）
+  {
+    const t3 = Date.now().toString(36).toUpperCase().slice(-5);
+    const list = async () => (await call('/data-table/views')).data;
+    const l0 = await list();
+    check('内置视图随代码给出（不落库也列得出来）',
+      Array.isArray(l0?.builtin) && l0.builtin.length >= 4 && l0.builtin.every((v) => v.id && v.name && v.def?.dims?.length),
+      JSON.stringify((l0?.builtin ?? []).map((v) => v.name)));
+    // 内置视图就是界面一进来点的那几张，坏一张就是白屏 / 空表
+    const badViews = [];
+    for (const v of l0?.builtin ?? []) {
+      const r = await call('/data-table/query', 'POST', v.def);
+      if (r.status !== 200) badViews.push(`${v.name}→${r.status}`);
+    }
+    check('每张内置视图都查得动', badViews.length === 0, badViews.join(' '));
+
+    const name = `回归视图${t3}`;
+    const created = await call('/data-table/views', 'POST', { name, def: { dims: ['warehouse.name'], measures: ['count'] } });
+    check('存一张自己的表', created.status === 200 && !!created.data?.id,
+      JSON.stringify(created.data?.message ?? created.status));
+    const got = (await list()).mine?.find((v) => v.id === created.data?.id);
+    check('存进去的视图能重新打开（存前过的就是查询那个解析器，所以"存进去打不开"不成立）',
+      !!got && (await call('/data-table/query', 'POST', got.def)).status === 200,
+      JSON.stringify(got?.def ?? null));
+    check('列表里说的是谁建的（共享视图要能看出不是自己的）', got?.ownerName?.length > 0,
+      JSON.stringify(got?.ownerName));
+
+    const junkName = `坏视图${t3}`;
+    const junk = await call('/data-table/views', 'POST', { name: junkName, def: { dims: ['sn'], measures: ['count'] } });
+    const afterJunk = await list();
+    check('目录外的定义存不进去，也不留一张打不开的半成品',
+      junk.status === 400 && !afterJunk.mine?.some((v) => v.name === junkName),
+      JSON.stringify({ status: junk.status, msg: junk.data?.message }));
+
+    const renamed = await call(`/data-table/views/${created.data?.id}`, 'PUT', { name: `${name}改` });
+    const list2 = await list();
+    check('改名只动那一格（局部更新，其余保持原样）',
+      renamed.status === 200 && list2.mine?.find((v) => v.id === created.data?.id)?.name === `${name}改`
+      && JSON.stringify(list2.mine?.find((v) => v.id === created.data?.id)?.def?.dims) === JSON.stringify(['warehouse.name']),
+      JSON.stringify(list2.mine?.find((v) => v.id === created.data?.id) ?? null));
+    const broke = await call(`/data-table/views/${created.data?.id}`, 'PUT', { def: { dims: [], measures: ['count'] } });
+    check('改成打不开的定义被拒，原视图还在',
+      broke.status === 400 && !!(await list()).mine?.some((v) => v.id === created.data?.id),
+      JSON.stringify(broke.data?.message ?? broke.status));
+
+    // 跨账号那道门：别人的视图不能改名/删（认的是 ownerId 而不是显示名，改名不会把表丢掉）
+    const other = await call('/users', 'POST', {
+      username: `e2edtv${t3}`, password: 'View#12345', displayName: 'E2E 视图号', role: 'WAREHOUSE',
+    });
+    if (other.status === 200 && other.data?.id) {
+      const lr = await fetch(`${BASE}/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: `e2edtv${t3}`, password: 'View#12345' }),
+      });
+      const ck = (lr.headers.getSetCookie() ?? []).map((c) => c.split(';')[0]).join('; ');
+      const steal = await fetch(`${BASE}/data-table/views/${created.data.id}`, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json', Cookie: ck },
+        body: JSON.stringify({ name: '抢过来的表' }),
+      });
+      const stealMsg = String((await steal.json().catch(() => ({})))?.message ?? steal.status);
+      check('别人存的视图不能改（只能另存成自己的）',
+        steal.status >= 400 && stealMsg.includes('自己'), stealMsg.slice(0, 80));
+      await call(`/users/${other.data.id}`, 'PUT', { active: false });
+    } else {
+      check('跨账号那条的前提交代：能建出第二个账号', false, JSON.stringify(other.data?.message ?? other.status));
+    }
+
+    const del = await call(`/data-table/views/${created.data?.id}`, 'DELETE');
+    const list3 = await list();
+    check('删掉之后列表里没有它（也不影响内置视图那几张）',
+      del.status === 200 && !list3.mine?.some((v) => v.id === created.data?.id) && list3.builtin?.length === l0.builtin.length,
+      JSON.stringify({ status: del.status, mine: list3.mine?.length }));
+  }
+
   // 出库侧的占位：同一台机器不能同时出现在两张出库草稿里
   const freeStock = await call('/stock/serials?status=IN_STOCK&pageSize=50');
   const holdOutSn = (freeStock.data?.items ?? []).map((x) => x.sn).find((sn) => sn && !sn.startsWith('E2EBK'));

@@ -90,3 +90,53 @@ export interface TableDef {
 export function dataStatusLabel(status: string): string {
   return SERIAL_STATUS[status as keyof typeof SERIAL_STATUS]?.label ?? status;
 }
+
+export interface BuiltinDataView {
+  id: string;
+  name: string;
+  /** 界面上那句"这张表回答什么问题"，也用于导出文件名之外的说明 */
+  desc: string;
+  def: TableDef;
+}
+
+/**
+ * 内置视图（随代码走，**不落数据库**）：升级时能一起改能一起修，
+ * 而用户存的那份永远读得到。要改动内置视图，界面上走"另存为"。
+ *
+ * 这四张是按他给的场景挑的（型号在各仓的分布 / 哪个架子快满 / 各仓状态分布 / 什么货压着不动）。
+ */
+export const BUILTIN_DATA_VIEWS: BuiltinDataView[] = [
+  {
+    id: 'builtin:model-by-warehouse',
+    name: '各型号在各仓的台数与金额',
+    desc: '这批货压在哪个仓、值多少钱',
+    def: { dims: ['product.name', 'warehouse.name'], measures: ['count', 'costCents'] },
+  },
+  {
+    id: 'builtin:location-load',
+    name: '库位占用（哪一格快满了）',
+    desc: '按"还能放几台"升序，快放不下的架子在最上面；容量没设的显示「不限」',
+    def: {
+      dims: ['warehouse.name', 'location.code'],
+      measures: ['count', 'capacity', 'freeSeats'],
+      sort: { key: 'freeSeats' },
+    },
+  },
+  {
+    id: 'builtin:status-by-warehouse',
+    name: '各仓的机器状态分布',
+    desc: '在库 / 借出 / 已售 / 维修 / 报废 各多少台（含不在库的，所以看的是全部状态）',
+    def: {
+      dims: ['warehouse.name'],
+      measures: ['count'],
+      splitStatus: true,
+      filters: { statuses: [...DATA_SPLIT_STATUSES] },
+    },
+  },
+  {
+    id: 'builtin:stale',
+    name: '呆滞榜（最久没动的型号）',
+    desc: '按"最久未变动"降序，多少台、最安静的那台已经躺了多少天',
+    def: { dims: ['product.name'], measures: ['count', 'stillDays'], sort: { key: 'stillDays', desc: true } },
+  },
+];
