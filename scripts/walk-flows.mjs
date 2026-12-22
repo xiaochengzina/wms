@@ -375,7 +375,7 @@ export const FLOWS = [
   {
     page: '/settings',
     role: 'ADMIN',
-    label: '标签打印：纸面三项开关点得动、状态真的翻转（开→关各一次）',
+    label: '标签打印：纸面三项开关点得动、状态真的翻转（开→关各一次），版式两档也都点得到',
     async run(t) {
       // 这三只开关是"存这台浏览器的偏好 → 标签建 DOM 时读它"，中间没有接口，
       // 所以接口回归一条都碰不到；不点它，"勾了没反应"这种缺陷界面上也看不出来。
@@ -395,7 +395,15 @@ export const FLOWS = [
       for (const n of names) {
         if ((await sw(n).getAttribute('aria-checked')) !== 'false') t.fail(`关回「${n}」之后 aria-checked 还是 true`);
       }
-      return '三项开关 开→关 各一次，状态都真的翻转';
+      // 版式档（完整 SN / 旧版横放）：点一遍两档，断言选择真的落进这台浏览器的偏好。
+      // 这里只验"存下来了"——"两档纸上印得不一样"由 `label-shot` 各跑一遍入库守着
+      // （设置页没有预览卡，那张卡按他的要求撤了）。
+      const readTpl = () => t.page.evaluate(() => localStorage.getItem('wms.label.template'));
+      await t.tap('/settings', '旧版（横放）', '分段');
+      if ((await readTpl()) !== 'classic') t.fail(`点「旧版（横放）」之后偏好里是 ${await readTpl()}，应为 classic`);
+      await t.tap('/settings', '完整 SN（转 90°）', '分段');
+      if ((await readTpl()) !== 'full') t.fail(`点回「完整 SN（转 90°）」之后偏好里是 ${await readTpl()}，应为 full`);
+      return '三项开关 开→关 各一次 + 版式两档各点一次，状态与偏好都真的落下去了';
     },
   },
   {
@@ -1645,6 +1653,105 @@ export const FLOWS = [
         t.fail(`收尾没把 ${row.sn} 移回 ${homeLoc.code}（现在在 ${home?.location?.code ?? '未归位'}）`);
       }
       return `${row.sn}：${homeLoc.code} → ${target.code} → 移回（原格 ${fromQty} → ${fAfter} → 回位）`;
+    },
+  },
+  {
+    page: '/inbound',
+    role: 'WAREHOUSE',
+    label: '作废过的机器在入库页必须能重新入库：不许被「已经在系统里」拦死',
+    async run(t) {
+      // 2026-12-22 他实测报的。后端一直允许：撤销采购入库按底线 4 把档案转 VOIDED（不删），
+      // 而 `services/stock/inbound.ts` 只在 `existing.status !== 'VOIDED'` 时报重复。
+      // 拦人的是入库页那句 `disabled={!!dupHit?.found}` —— 它把"档案存在"当成"重复入库"。
+      // 这条流程当时不存在、接口也没有 VOIDED 重新入库的断言，所以整条链是死的却没人红。
+      // 前置状态自己造，不靠演示库里"恰好有可撤销的机器"：
+      // 建一张采购入库 → 确认 → 撤销 ⇒ 一台 VOIDED 档案（临时实例跑完随实例消失）。
+      // 上一版是去在库清单里找现成的撤销，实测临时实例那 9 台全被后续单据挡住，
+      // 于是这条流程红在工装自己的前置上，而不是红在产品上。
+      const stamp = Date.now().toString(36).toUpperCase().slice(-5);
+      const sn = `WKV${stamp}`;
+      const prod = (await t.api('/products?pageSize=1'))?.items?.[0];
+      const sc = await t.api('/stock/screen');
+      const wh = (sc?.warehouses ?? [])[0];
+      const room = (l) => (l.capacity == null ? Infinity : (l.capacity ?? 0) - (l.qty ?? 0));
+      const loc = (sc?.locations ?? []).filter((l) => l.warehouseId === wh?.id).sort((a, b) => room(b) - room(a))[0];
+      if (!prod || !wh || !loc) throw new Error('造不出前置：演示库里没有「型号 / 仓库 / 有余位的库位」');
+      const made = await t.apiPost('/inbound', {
+        type: 'PURCHASE',
+        warehouseId: wh.id,
+        locationId: loc.id,
+        lines: [{ productId: prod.id, qty: 1, unitCostCents: 530000, snList: [sn] }],
+      });
+      if (!made?.id) throw new Error(`造前置建单失败：${JSON.stringify(made).slice(0, 160)}`);
+      await t.apiPost(`/inbound/${made.id}/confirm`, {});
+      await t.apiPost(`/inbound/${made.id}/cancel`, {});
+      const isVoid = await until(async () => ((await t.api(`/stock/serials?sn=${sn}&status=VOIDED`))?.items?.[0]?.status === 'VOIDED'));
+      if (!isVoid) throw new Error(`${sn} 建 → 确认 → 撤销之后不是 VOIDED 档案（前置造不出来，底线 4 出问题了？）`);
+      const row = { sn, product: prod };
+
+      const p = row.product ?? {};
+      const dg = (v) => (String(v ?? '').match(/\d+/g) ?? []).join('+');
+      const line = [
+        '2026-11-24', p.name ?? '', p.cpu ?? '', p.gpu ?? '', dg(p.ram) && dg(p.disk) ? `${dg(p.ram)}+${dg(p.disk)}` : '',
+        '5300', row.sn, '走查自检', '', '', '', '重新入库检查',
+      ].join('\t');
+      await t.goto('/inbound');
+      await t.fill('/inbound', '在这里按 Ctrl+V 粘贴', line);
+      // 必须选库位：单机入库不选格子时提交是走不下去的（label-shot 也是这么走的）。
+      // 上一版漏了这一步，症状长得像"点了确认入库没反应"，其实是表单没填完。
+      await t.tapCell('/inbound', `库位 ${loc.code}`);
+      const body = () => t.page.locator('body').innerText();
+
+      // 先等"这是一份作废档案"出现 —— 它同时是"查重确实跑完了"的证据。
+      // 顺序不能反：反过来先查"没有报错框"会在请求还没回来时就通过，等于没测。
+      if (!(await until(async () => (await body()).includes('是一份作废档案')))) {
+        t.fail(`粘了作废档案的序列号，界面却没说"这是一份作废档案、确认入库会把它重新启用"（查重没跑或口径没分）`);
+      }
+      // ① 不能再报"已经在系统里"——那是把复活当成重复
+      const dupText = await body();
+      if (dupText.includes('已经在系统里')) {
+        t.fail(`作废档案仍被报成「已经在系统里」，机器入不进来（界面比后端严 = 这台实物从此没法再入库）`);
+      }
+      // ③ 那颗按钮必须可点（缺陷就长在这：disabled 条件里带着 dupHit.found）
+      const submit = t.page.getByRole('button', { name: '确认入库' }).first();
+      if (await submit.isDisabled()) {
+        t.fail(`「确认入库」是禁用状态 —— 作废过的机器在界面上被锁死了（后端其实允许）`);
+        return null;
+      }
+      // 点之前先把表单里那几格的值抄下来：真出问题时"哪一格是空的"比"没生效"有用得多
+      const fieldDump = async () => {
+        const dump = await t.page.evaluate(() =>
+          [...document.querySelectorAll('.ant-form-item')]
+            .map((it) => {
+              const lab = it.querySelector('label')?.textContent?.trim() ?? '?';
+              const inp = it.querySelector('input, textarea');
+              const err = it.querySelector('.ant-form-item-explain-error')?.textContent?.trim() ?? '';
+              return `${lab}=${inp?.value ?? ''}${err ? `（${err}）` : ''}`;
+            })
+            .join(' | '),
+        );
+        return String(dump ?? '').slice(0, 420);
+      };
+      const before = await fieldDump();
+      await t.tap('/inbound', '确认入库');
+      const back = await until(async () => ((await t.api(`/stock/serials?sn=${row.sn}`))?.items?.[0]?.status === 'IN_STOCK'));
+      if (!back) {
+        const now = (await t.api(`/stock/serials?sn=${row.sn}&status=VOIDED`))?.items?.[0]?.status;
+        const toast = await t.toastText?.().catch(() => '');
+        const after = await fieldDump();
+        t.fail(
+          `界面上点了确认入库，接口里 ${row.sn} 却还是 ${now}｜提示「${toast || '无'}」｜点之前表单「${before}」｜点之后表单「${after}」`,
+        );
+        return null;
+      }
+      const verify = await t.api('/stock/verify');
+      if (!verify?.ok) t.fail(`重新入库之后对账不平：${JSON.stringify(verify?.issues ?? []).slice(0, 160)}`);
+
+      // 清场：撤掉这张新单，让那台机器回到 VOIDED（别把自检造的态留在演示库里）
+      const newNo = (await t.api(`/stock/serials?sn=${row.sn}`))?.items?.[0]?.inboundOrderNo;
+      const newOid = newNo ? (await t.api(`/inbound?q=${encodeURIComponent(newNo)}`))?.items?.[0]?.id : null;
+      if (newOid) await t.apiPost(`/inbound/${newOid}/cancel`, {});
+      return `${row.sn}：撤销成 VOIDED → 入库页不再拦（说得出"是一份作废档案"）→ 确认入库可点 → 真回到在库 → 对账平${newOid ? ' → 已清场' : ''}`;
     },
   },
   {

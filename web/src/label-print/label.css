@@ -3,7 +3,7 @@
    纸张长/短边只在下面 :root 里定义一次：fit.ts 与 @page 都从这里读，别处不再写死。 */
 
 :root {
-  --labelPad: 2mm; /* 竖版画布内边距 */
+  --labelPad: 1.5mm; /* 竖版画布内边距（兜底值；真值由 build.ts 按当前版式档写进 :root） */
   --labelGap: 0.9mm; /* 行间距，整体缩小时会跟着缩 */
 
   /* 换纸只改这两行。页面盒子比纸小 0.1mm，免得边缘压线被挤到下下页 */
@@ -81,6 +81,20 @@
 }
 .syms svg {
   display: block;
+}
+
+/* 「完整 SN」档：一维码自身转 90°，长度沿画布高（= 纸的 100mm 长边）走。
+   外层 .bar-rot 由 build.ts 按"转置后的外形"占位（宽 = 条高 + 上下静区，高 = 条码长度），
+   里面的 SVG 只做旋转 —— 不这么拆的话，flex 会按未旋转的宽去排它，短边直接被撑爆。 */
+.bar-rot {
+  position: relative;
+  flex: none;
+}
+.bar-rot svg {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%) rotate(90deg);
 }
 
 /* 屏幕上的预览：按真实尺寸画，外面套一层 transform 缩放到容器宽度。

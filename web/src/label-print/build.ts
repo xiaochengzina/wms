@@ -7,12 +7,14 @@
  */
 import qrcode from 'qrcode-generator';
 import {
+  barcodeBandMm,
   barcodeText,
   FONT_MONO,
   FONT_SANS,
   formatLabelTime,
   formatMoney,
   LABEL,
+  labelTemplate,
   LINES,
   qrText,
   type LabelData,
@@ -20,27 +22,31 @@ import {
 } from '../label';
 import { barcodeSvg } from './code93';
 
-let paperApplied = false;
+let paperApplied: string | null = null;
 
-/** 把 LABEL 的 mm 数落到 :root 与 @page（幂等，建第一张标签前调用） */
+/** 把 LABEL 的 mm 数落到 :root 与 @page（换版式要重写，所以守卫按档名而不是"跑过没有"） */
 export function applyPaper(): void {
-  if (paperApplied) return;
+  const t = labelTemplate();
+  if (paperApplied === t.id) return;
   const root = document.documentElement.style;
   root.setProperty('--sheetW', `${LABEL.widthMm}mm`);
   root.setProperty('--sheetH', `${LABEL.heightMm}mm`);
-  root.setProperty('--labelPad', `${LABEL.paddingMm}mm`);
+  root.setProperty('--labelPad', `${t.paddingMm}mm`);
   root.setProperty('--labelGap', `${LABEL.gapMm}mm`);
 
-  const style = document.createElement('style');
-  style.id = 'wms-label-page';
+  let style = document.getElementById('wms-label-page');
+  if (!style) {
+    style = document.createElement('style');
+    style.id = 'wms-label-page';
+    document.head.appendChild(style);
+  }
   style.textContent = `@page { size: ${LABEL.widthMm}mm ${LABEL.heightMm}mm; margin: ${LABEL.pageMarginMm}mm; }`;
-  document.head.appendChild(style);
-  paperApplied = true;
+  paperApplied = t.id;
 }
 
 /** 内容区宽（毫米）= 纸短边 − 2×内边距。码组与行的可用宽度都受它限制 */
 function contentWidthMm(): number {
-  return LABEL.heightMm - 2 * LABEL.paddingMm;
+  return LABEL.heightMm - 2 * labelTemplate().paddingMm;
 }
 
 /** 一维码放不下的兜底文字（它自己会走 fit 逐级缩字号，绝不会印到纸外） */
@@ -111,12 +117,22 @@ export function qrSvg(text: string, ec: 'L' | 'M' | 'Q' | 'H', slotMm: number) {
 
 function buildSymbols(data: LabelData, show: LabelShow, skipped: string[]): HTMLElement | DocumentFragment | null {
   if (!show.qr && !show.barcode) return null;
-  const slot = contentWidthMm();
-  if (slot <= 0) return null;
+  const contentW = contentWidthMm();
+  if (contentW <= 0) return null;
+  const cfg = labelTemplate().barcode;
+  /**
+   * 一维码转 90° 时，短边方向先被它吃掉一条带（条高 + 上下静区），
+   * 二维码只能用剩下的那段 —— 这就是"完整 SN 与 18mm 二维码能同张共存"的全部代价分配。
+   */
+  const stacked = show.barcode && cfg.alongLongEdge;
+  const band = stacked ? barcodeBandMm(cfg) + cfg.gapToQrMm : 0;
+  const slot = contentW - band;
 
   const g = document.createElement('div');
   g.className = 'syms';
-  g.style.width = `${slot.toFixed(2)}mm`;
+  g.style.width = `${contentW.toFixed(2)}mm`;
+  // 静区本身就是间隔，另留间距只是从二维码身上扣肉（见 label.ts 注意事项 3）
+  if (stacked) g.style.gap = `${cfg.gapToQrMm}mm`;
   const warn: string[] = [];
   let tooLong = false;
 
@@ -124,17 +140,25 @@ function buildSymbols(data: LabelData, show: LabelShow, skipped: string[]): HTML
     const text = barcodeText(data.sn);
     if (!text) {
       skipped.push('条码');
-    } else if (text.length > LABEL.barcode.maxLen) {
-      // 超过上限就放弃条码：内容区里 6 位已是静区合规上限，再长必然出废码。
+    } else if (text.length > cfg.maxLen) {
+      // 超过上限就放弃条码：再长必然顶出纸外或挤掉二维码。
       // 不静默跳过——在原位置放一行提示，它会走 fit 自动缩字号，绝不会印到纸外
       tooLong = true;
-      warn.push(`SN「${text}」${text.length} 位 > ${LABEL.barcode.maxLen}，未生成条码`);
+      warn.push(`SN「${text}」${text.length} 位 > ${cfg.maxLen}，未生成条码`);
     } else {
-      const r = barcodeSvg(text, LABEL.barcode.moduleDots * LABEL.dotMm, LABEL.barcode.heightMm);
+      const r = barcodeSvg(text, cfg.moduleDots * LABEL.dotMm, cfg.heightMm);
       if (r) {
         const box = document.createElement('div');
+        if (cfg.alongLongEdge) {
+          // 容器按"转置后"的外形占位：宽 = 条高 + 静区，长 = 条码长度（沿画布高 = 纸长边）
+          box.className = 'bar-rot';
+          box.style.width = `${barcodeBandMm(cfg)}mm`;
+          box.style.height = `${r.totalMm.toFixed(2)}mm`;
+        } else {
+          box.style.height = `${cfg.heightMm}mm`;
+          box.style.width = `${r.totalMm.toFixed(2)}mm`;
+        }
         box.innerHTML = r.svg;
-        box.style.height = `${LABEL.barcode.heightMm}mm`;
         g.appendChild(box);
       } else {
         warn.push('条码生成失败（内容含不支持字符？）');
@@ -143,9 +167,12 @@ function buildSymbols(data: LabelData, show: LabelShow, skipped: string[]): HTML
   }
 
   if (show.qr) {
-    const r = qrSvg(qrText(data.sn, data.priceYuan), LABEL.qr.ec, slot);
-    if (r) g.insertAdjacentHTML('beforeend', r.svg);
-    else warn.push('二维码内容超出 v25 容量，已跳过二维码');
+    if (slot <= 0) warn.push('一维码把短边占满了，二维码没生成');
+    else {
+      const r = qrSvg(qrText(data.sn, data.priceYuan), LABEL.qr.ec, slot);
+      if (r) g.insertAdjacentHTML('beforeend', r.svg);
+      else warn.push('二维码内容超出 v25 容量，已跳过二维码');
+    }
   }
 
   if (!g.childNodes.length && !tooLong) return null;

@@ -2772,6 +2772,25 @@ async function main() {
     // `/stock/serials` 不传 status 时**排除 VOIDED**（接口清单第 152 行），所以要显式点名
     const bVoid = await call(`/stock/serials?sn=${b3}&status=VOIDED`);
     check('撤销不删档案：那台机器转成 VOIDED 而不是消失', bVoid.data?.items?.[0]?.status === 'VOIDED', String(bVoid.data?.items?.[0]?.status));
+
+    // 底线 4 的另一半：**留着档案就是为了能重新入库**。后端一直允许（`existing.status !== 'VOIDED'`
+    // 才报重复），但 2026-12-22 他实测"作废之后入不进来" —— 拦人的是入库页那句
+    // `disabled={!!dupHit?.found}`。这条断言当时不存在，所以界面拦死也没有任何判据红过。
+    const reIn = await call('/inbound/quick', 'POST', {
+      sn: b3, model: bModelB, cpu: 'i7-13650', gpu: '4060', ram: '16G', disk: '512G',
+      costYuan: 5200, warehouseId, locationId,
+    });
+    check('作废过的机器可以重新采购入库（VOIDED 复活）', reIn.status === 200, JSON.stringify(reIn.data ?? reIn.status).slice(0, 160));
+    const reState = await call(`/stock/serials?sn=${b3}`);
+    check(
+      '复活之后回到在库、库位也落上了',
+      reState.data?.items?.[0]?.status === 'IN_STOCK' && reState.data?.items?.[0]?.location?.id === locationId,
+      JSON.stringify({ st: reState.data?.items?.[0]?.status, loc: reState.data?.items?.[0]?.location?.code }),
+    );
+    const reVerify = await call('/stock/verify');
+    check('复活这一台之后对账仍然干净', reVerify.data?.ok === true, JSON.stringify(reVerify.data?.issues ?? []).slice(0, 160));
+    // 清场：撤掉这张新单，档案回到 VOIDED（前面的断言已经验过 VOIDED 的存在性）
+    if (reIn.data?.orderId) await call(`/inbound/${reIn.data.orderId}/cancel`, 'POST');
   }
 
   // ---------------------------------------------------------------- 大屏的出入库台数不能把作废单算进去

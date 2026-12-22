@@ -11,10 +11,17 @@
  *    所以所有内容都是纯黑 #000，靠字号和粗细区分层次。
  * 2. 普通热敏打印机是 203dpi（约 8 点/毫米），1pt 的字大约 3 个点高。字号小于 5pt
  *    笔画会断；`LINES[].floor` 就是这条下限，fit 缩到 floor 仍放不下才截断。
- * 3. 条码密度受**纸短边**限制：旋转之后，一维码的模块方向落在 30mm 那条边上
- *    （内容宽 = 30 − 2×2 = 26mm）。Code 93 每字符 9 模块 + 起停校验 37 模块，
- *    26mm 里按 2 点（0.25mm）模块宽最多放 6 个字符。超过就退化成一行提示文字，
- *    见 `barcode.maxLen`。换更窄的纸要跟着调这个数。
+ * 3. 一维码能放多少位，取决于**它的模块方向落在纸的哪条边**（2026-12-22 改过一次，别再改回去）：
+ *    - 横着排（模块方向 = 短边，内容宽 30 − 2×1.5 = 27mm）：Code 93 每字符 9 模块、起停+双校验符
+ *      再占 46 模块，2 点（0.25mm）模块宽下 **27mm 只装得下 6 个字符**（含静区已是 27.75mm，
+ *      靠安全边距吸收）。这就是旧版 `maxLen: 6` 的由来 —— 它是几何上限，不是保守策略。
+ *    - 现在：一维码**自身转 90°**，模块方向改走长边（内容长 100 − 2×1.5 = 97mm），
+ *      短边方向只吃「条高 + 上下静区」= 3.5 + 2×2.5 = 8.5mm，与二维码相加仍在 27mm 内。
+ *      于是 12 位（含静区 41.25mm）轻松放得下，`maxLen` 提到 12。
+ *      再长就退化成一行提示文字（见 `barcode.maxLen`）——那条路径仍然必须有，别删。
+ *    二维码大小由短边剩余决定：27 − 8.5 = 18.5mm 的槽，按 0.125mm 栅格取整后 **18.125mm**
+ *    （真 payload 是 v3 = 29 模块 → 模块宽 0.625mm = 5 点，手机与扫码枪都够）。
+ *    下一档要 21.75mm 的槽，等于把条高压到 0.25mm —— 所以 18.125mm 是这条布局的上限。
  *
  * 【mm 数只有一处事实源】
  * 这里的数字会在建标签时写进 `:root` 的 CSS 变量（见 `label-print/build.ts` 的
@@ -30,8 +37,13 @@ export const LABEL = {
   widthMm: 100,
   /** 标签纸短边（毫米） */
   heightMm: 30,
-  /** 画布四边安全边距（毫米）——热敏纸边缘容易卷、也容易打不到 */
-  paddingMm: 2,
+  /**
+   * 一维码与二维码的版式档。**纸的长/短边不变、文字方向不变**，变的是一维码怎么摆、
+   * 由此腾出多少短边给二维码。设置页「标签打印」里可切，选择存在这台浏览器
+   * （`label-print/prefs.ts`）—— 它属于"我这台打印机/这把枪"的偏好，不是业务事实。
+   * 两档的数字见下面 `LABEL_TEMPLATES`。
+   */
+  template: 'full' as LabelTemplateId,
   /** 行间距基准（毫米）；fit 会随整体缩放系数一起缩 */
   gapMm: 0.9,
   /** 打印时的页边距，标签纸一般设 0 */
@@ -73,15 +85,6 @@ export const LABEL = {
     ec: 'Q' as const,
   },
 
-  barcode: {
-    /** 超过这个长度就不再生成一维码（见上面注意事项 3），改纸宽要一起改 */
-    maxLen: 6,
-    /** 模块宽 = 2 点 = 0.25mm，203dpi 下能稳定识读的最低值 */
-    moduleDots: 2,
-    /** 条高（毫米） */
-    heightMm: 6.5,
-  },
-
   /** 确认入库后自动调起打印。调试阶段想手动点，改成 false */
   autoPrint: true,
 
@@ -97,6 +100,82 @@ export const LABEL = {
    */
   printChunkMax: 50,
 };
+
+/** 一维码的几何参数（每档一份，见 `LABEL_TEMPLATES`） */
+export interface BarcodeCfg {
+  /** 超过这个位数就不生成一维码，只印一行提示 */
+  maxLen: number;
+  /** 模块宽 = 几个点（2 点 = 0.25mm，203dpi 下能稳定识读的最低值；1 点低于 ANSI 建议） */
+  moduleDots: number;
+  /** 条高（毫米） */
+  heightMm: number;
+  /** true = 一维码自身转 90°，长度沿纸长边；false = 旧版横放（模块方向落在短边上） */
+  alongLongEdge: boolean;
+  /** 与二维码之间的额外间距（毫米）。0 是有意的：静区本身就是间隔 */
+  gapToQrMm: number;
+}
+
+export interface LabelTemplate {
+  id: LabelTemplateId;
+  /** 设置页与自检都直接显示这两句，别再抄第二份 */
+  name: string;
+  desc: string;
+  /** 画布四边安全边距（毫米）——热敏纸边缘容易卷、也容易打不到 */
+  paddingMm: number;
+  barcode: BarcodeCfg;
+}
+
+/** 档名是死的（设置页与 localStorage 里存的就是它），别用 keyof 反推——那会和下面的 satisfies 成环 */
+export type LabelTemplateId = 'full' | 'classic';
+
+/**
+ * 两档版式。**纸 100×30 与文字方向都不变**，差别只在一维码怎么摆，
+ * 以及由此腾出多少短边给二维码（几何账见文件头注意事项 3）。
+ */
+export const LABEL_TEMPLATES = {
+  /**
+   * 完整 SN 档（2026-12-22 起为默认）：一维码转 90° 走长边，短边只吃「条高 + 上下静区」，
+   * 于是 12 位 SN 与 18.125mm 的二维码能同张共存。
+   * 条高 3.5mm 是按"激光条形码扫描枪"的实测口径定的：激光是一条线扫过去，条短也读得出；
+   * 但打印头边缘磨损、纸卷曲时它的容错比 6.5mm 小。
+   */
+  full: {
+    id: 'full',
+    name: '完整 SN（转 90°）',
+    desc: '一维码横躺在长边方向，最多 12 位；二维码约 18mm。激光枪与手机都扫得动',
+    paddingMm: 1.5,
+    barcode: { maxLen: 12, moduleDots: 2, heightMm: 3.5, alongLongEdge: true, gapToQrMm: 0 },
+  },
+  /**
+   * 旧版档：一维码横放（模块方向落在 30mm 短边上），2 点模块宽最多 6 位，超了只剩一行提示。
+   * 保留它有两个真实用途：拿旧纸/旧模板对版，以及**不勾一维码时二维码能占满短边（26mm）**。
+   */
+  classic: {
+    id: 'classic',
+    name: '旧版（横放）',
+    desc: '一维码沿短边横放，SN 超过 6 位只印提示；关掉一维码时二维码最大',
+    paddingMm: 2,
+    barcode: { maxLen: 6, moduleDots: 2, heightMm: 6.5, alongLongEdge: false, gapToQrMm: 2.5 },
+  },
+} as const satisfies Record<LabelTemplateId, LabelTemplate>;
+
+/**
+ * 当前生效的版式档。
+ *
+ * 状态放在这里而不是 prefs.ts：`build.ts` 与自检都只读它，而 prefs 要负责持久化，
+ * 让 label.ts 反过来 import prefs 会成环。所以 prefs 在启动与改动时调 `setLabelTemplate`
+ * 把选择灌进来（`label-print/prefs.ts`）。
+ */
+let activeTemplate: LabelTemplateId = LABEL.template;
+
+export function labelTemplate(): LabelTemplate {
+  return LABEL_TEMPLATES[activeTemplate];
+}
+
+export function setLabelTemplate(id: LabelTemplateId): void {
+  if (!LABEL_TEMPLATES[id]) return;
+  activeTemplate = id;
+}
 
 export type LabelShow = typeof LABEL.show;
 
@@ -162,6 +241,18 @@ export function barcodeText(sn: string): string {
   return String(sn || '')
     .toUpperCase()
     .replace(/[^0-9A-Z]/g, '');
+}
+
+/**
+ * 一维码在**短边方向**吃掉多宽 = 条高 + 上下静区。
+ * 静区按 ANSI 的 max(10X, 25% 条高)：2 点模块宽下 10X = 2.5mm，比 25% 条高（0.875mm）大，
+ * 所以 `full` 档是 3.5 + 2×2.5 = 8.5mm。`label-print/build.ts` 用它算二维码槽宽，
+ * `scripts/label-shot.mjs` 用它算"短边装不装得下"—— 同一件事不许有第二份算法。
+ */
+export function barcodeBandMm(cfg: BarcodeCfg = labelTemplate().barcode): number {
+  const x = cfg.moduleDots * LABEL.dotMm;
+  const quiet = Math.max(10 * x, 0.25 * cfg.heightMm);
+  return +(cfg.heightMm + 2 * quiet).toFixed(3);
 }
 
 /**

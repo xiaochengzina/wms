@@ -84,6 +84,15 @@ export function useInboundState() {
     staleTime: 5_000,
   });
   const dupHit = dupCheck.data?.items?.[0];
+  /**
+   * 「已经在系统里」要分两种，只有非作废档案才算重复：撤销采购入库按底线 4 把档案转 `VOIDED`
+   * 而不是删掉，后端明确允许重新采购建档（`services/stock/inbound.ts` 的
+   * `existing.status !== 'VOIDED'`）。界面以前不看状态一律拦下，症状是**作废过的机器再也入不进来**
+   * （2026-12-22 他实测报的；红框里那个「档案作废」只是状态标签，不是能点的下一步）。
+   */
+  const dupBlocked = !!dupHit?.found && dupHit.status !== 'VOIDED';
+  /** 作废档案是"复活"，不是错误：说清会发生什么，按钮照常可点 */
+  const voidedHit = !!dupHit?.found && dupHit.status === 'VOIDED';
 
   // 草稿入库单（借出归还等流程留下），可确认 / 作废
   // 草稿以前固定取第 1 页 20 条，而卡片标题写的是服务端 total（"共 52 张草稿"），
@@ -322,6 +331,8 @@ export function useInboundState() {
     parsed,
     onPaste: handleRaw,
     dupHit,
+    dupBlocked,
+    voidedHit,
     submitting: quick.isPending,
     onSubmit: submit,
     /* 批量入库（粘到两行以上才启用；一行仍走上面的单机流程） */

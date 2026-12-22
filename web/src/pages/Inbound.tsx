@@ -121,17 +121,33 @@ export default function Inbound() {
             {s.parsed && s.parsed.issues.length > 0 && s.rawText.trim() && (
               <Alert type="warning" showIcon style={{ marginTop: 10 }} title="这行数据有问题" description={s.parsed.issues.join('；')} />
             )}
-            {s.dupHit?.found && (
+            {s.dupBlocked && (
               <Alert
                 type="error"
                 showIcon
                 style={{ marginTop: 10 }}
-                title={`序列号 ${s.dupHit.sn} 已经在系统里了`}
+                title={`序列号 ${s.dupHit?.sn} 已经在系统里了`}
                 description={
                   <Flex align="center" gap={6} wrap>
-                    <span>这台机器之前已经入过库，不能重复入库。</span>
-                    <SerialStatusTag status={s.dupHit.status} />
-                    {s.dupHit.location?.code && <Tag variant="filled">库位 {s.dupHit.location.code}</Tag>}
+                    <span>这台机器当前是有效档案，不能重复入库。</span>
+                    <SerialStatusTag status={s.dupHit?.status} />
+                    {s.dupHit?.location?.code && <Tag variant="filled">库位 {s.dupHit.location.code}</Tag>}
+                  </Flex>
+                }
+              />
+            )}
+            {/* 作废档案不是错误：撤销采购入库按底线 4 保留档案，重新采购入库就是把它启用回来。
+                以前这里和上面共用一个"重复"判据，结果作废过的机器被拦死在界面上 */}
+            {s.voidedHit && (
+              <Alert
+                type="info"
+                showIcon
+                style={{ marginTop: 10 }}
+                title={`序列号 ${s.dupHit?.sn} 是一份作废档案`}
+                description={
+                  <Flex align="center" gap={6} wrap>
+                    <span>它之前入库后被撤销过。确认入库会把这台机器重新启用，历史流水仍然查得到。</span>
+                    <SerialStatusTag status={s.dupHit?.status} />
                   </Flex>
                 }
               />
@@ -275,7 +291,7 @@ export default function Inbound() {
               block
               icon={<ScanOutlined />}
               loading={s.submitting}
-              disabled={!canWrite || !!s.dupHit?.found}
+              disabled={!canWrite || s.dupBlocked}
               onClick={s.onSubmit}
               style={{ height: 48, fontSize: 16 }}
             >

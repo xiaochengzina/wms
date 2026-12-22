@@ -4,7 +4,9 @@
  * 守住的几件事：
  *   - 一张标签只占一页（多页 = 同一张纸重复打印）
  *   - 纸面行集与设置页三项开关一致（默认只印 6 行，勾了才多）
- *   - 短 SN 出一维码；超过 6 位的 SN 走"提示行"而不是硬画一条扫不出来的码
+ *   - 完整 SN（10 位，真实形状）出一维码；超过 12 位的 SN 走"提示行"而不是硬画一条扫不出来的码
+ *     （2026-12-22 之前这条写的是"短 SN 出码、超 6 位退化"—— 那是横放档的几何上限，
+ *     改成转置档后如果还用 6 位 SN 测，maxLen 被改回 6 也照样全绿）
  *   - 二维码恒在，且模块宽锁在 203dpi 栅格上
  *
  * 运行：node scripts/label-check.mjs
@@ -23,8 +25,8 @@ const OUT = path.resolve('.artifacts');
 fs.mkdirSync(OUT, { recursive: true });
 
 const stamp = Date.now().toString(36).toUpperCase().slice(-4);
-const SHORT_SN = `L${stamp}`; // 5~6 位：一维码该画出来
-const LONG_SN = `L${stamp}XYZW`; // 超出 6 位：该退化成提示行
+const SHORT_SN = `L${stamp}7KQ2Z`; // 10 位 = 万台库里真实 SN 的形状：默认档必须画得出一维码
+const LONG_SN = `L${stamp}7KQ2ZABCD`; // 13 位 > maxLen 12：该退化成提示行
 const MODEL_A = `版式检查型号甲${stamp}`;
 const MODEL_B = `版式检查型号乙${stamp}`;
 const row = (model, sn) =>
@@ -55,7 +57,7 @@ check(
   '型号 / CPU / 显卡 / 配置 / SN / 入库时间 六行都要在',
 );
 check(['price', 'handler', 'remark'].every((k) => (a?.skipped || '').includes(k)), '三项开关关着 → 三行都不进版式');
-check(!!a?.barcode, `短 SN（${SHORT_SN}）应画出一维码`);
+check(!!a?.barcode, `${SHORT_SN.length} 位 SN（${SHORT_SN}）应画出一维码`);
 check(!!a?.qr, '二维码恒在');
 check(!a?.lines.some((l) => l.cut), '内容不该被截断（fit 会先缩字号）');
 check(!a?.warn, `无告警（实得「${a?.warn}」）`);
@@ -92,7 +94,7 @@ await page.locator('.ant-menu-item', { hasText: '收货入库' }).first().click(
 await page.getByText('粘贴 Excel 里的一整行').first().waitFor({ timeout: 45_000 });
 const c = await inboundRow(page, row(MODEL_B, LONG_SN));
 console.log(`  行：${c?.lines.map((l) => l.key).join('、')}；warn：${c?.warn || '(无)'}`);
-check(!c?.barcode, `长 SN（${LONG_SN}）不该硬画一条扫不出来的码`);
+check(!c?.barcode, `长 SN（${LONG_SN}，${LONG_SN.length} 位）不该硬画一条扫不出来的码`);
 check(!!c?.qr, '二维码仍然在');
 check(
   !!c?.lines.some((l) => l.key === '条码' && l.text === 'SN长度超出无法生成'),
