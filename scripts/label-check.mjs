@@ -26,11 +26,11 @@ fs.mkdirSync(OUT, { recursive: true });
 
 const stamp = Date.now().toString(36).toUpperCase().slice(-4);
 const SHORT_SN = `L${stamp}7KQ2Z`; // 10 位 = 万台库里真实 SN 的形状：默认档必须画得出一维码
-const MID_SN = `L${stamp}7KQ2ZABCDEFGHIJ`; // 20 位 = 叠放档的几何上限：仍然必须画得出一维码
-const LONG_SN = `L${stamp}7KQ2ZABCDEFGHIJK`; // 21 位 > maxLen 20：该退化成提示行
+const MID_SN = `L${stamp}7KQ2ZABCDEFG`; // 17 位 = 叠放档 Code 128 的几何上限：必须画得出一维码
+const LONG_SN = `L${stamp}7KQ2ZABCDEFGH`; // 18 位 > maxLen 17：该退化成提示行
 // 长度是这两条断言的全部意义：改 stamp 位数或抄错字符串，测试会静默变成"两个都没越界"
-if (MID_SN.length !== 20 || LONG_SN.length !== 21) {
-  console.error(`✗ 自检自己的靶子错了：MID_SN ${MID_SN.length} 位（应 20）、LONG_SN ${LONG_SN.length} 位（应 21）`);
+if (MID_SN.length !== 17 || LONG_SN.length !== 18) {
+  console.error(`✗ 自检自己的靶子错了：MID_SN ${MID_SN.length} 位（应 17）、LONG_SN ${LONG_SN.length} 位（应 18）`);
   process.exit(1);
 }
 const MODEL_A = `版式检查型号甲${stamp}`;
@@ -94,7 +94,7 @@ check(b?.lines.some((l) => l.key === 'price' && l.text.includes('¥3,800')), '�
 check(!b?.lines.some((l) => l.cut), '九行仍然放得下（100×30 纸）');
 
 // ---------------------------------------------------------------- ③ 长 SN：20 位仍画得出、21 位才退化
-console.log('\n③ 20 位仍然画得出、21 位才退化（叠放档不限制常见长度）');
+console.log('\n③ 17 位仍然画得出、18 位才退化（Code 128 的几何上限）');
 // 上一步跳去了设置页与单据中心，回到入库页再走一次粘贴入库
 await page.locator('.ant-menu-item', { hasText: '收货入库' }).first().click();
 await page.getByText('粘贴 Excel 里的一整行').first().waitFor({ timeout: 45_000 });
@@ -102,8 +102,21 @@ const mid = await inboundRow(page, row(MODEL_B, MID_SN));
 console.log(`  ${MID_SN.length} 位：行 ${mid?.lines?.map((l) => l.key).join('、')}；一维码 ${mid?.barcode ? '画了' : '没画'}；warn ${mid?.warn || '(无)'}`);
 check(!!mid?.barcode, `${MID_SN.length} 位 SN（几何上限内）应画得出一维码，实际没画`);
 check(!mid?.lines?.some((l) => l.key === '条码'), '画出了一维码就不该再有"未生成条码"那一行');
-check(!!mid?.qr, '20 位时二维码仍然在');
-check(!(mid?.overflows ?? false), '20 位的内容不许顶出纸外（长边溢出说明预算算错）');
+check(!!mid?.qr, '17 位时二维码仍然在');
+check(!(mid?.overflows ?? false), '17 位的内容不许顶出纸外（长边溢出说明预算算错）');
+/**
+ * 码制确实在用 Code 128 —— 用占宽验，不去读 SVG 结构：
+ * 128B 是 11×位数 + 35 模块，93 是 9×位数 + 46；2 点模块宽 + 两端静区 2.5mm 下
+ * 17 位分别是 60.5mm 与 54.75mm，差 5.75mm，足够区分。
+ */
+const want128 = +(((11 * MID_SN.length + 35) * 0.25) + 5).toFixed(2);
+// 打印容器整体转了 90°，getBoundingClientRect 给的是轴对齐外接框 → 长度落在 w 还是 h
+// 取决于旋转方向，所以取两者里大的那个
+const barLen = Math.max(mid?.barBand?.w ?? 0, mid?.barBand?.h ?? 0);
+check(
+  barLen > 0 && Math.abs(barLen - want128) <= 0.6,
+  `一维码长度 ${barLen}mm，Code 128 的 17 位应为 ${want128}mm（Code 93 会是 54.75mm）`,
+);
 
 const c = await inboundRow(page, row(MODEL_A, LONG_SN));
 console.log(`  ${LONG_SN.length} 位：一维码 ${c?.barcode ? '画了' : '没画'}；warn ${c?.warn || '(无)'}`);

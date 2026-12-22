@@ -21,7 +21,16 @@ import {
   type LabelData,
   type LabelShow,
 } from '../label';
-import { barcodeSvg } from './code93';
+import { barcodeSvg as barcodeSvg93 } from './code93';
+import { barcodeSvg as barcodeSvg128 } from './code128';
+
+/** 按当前档的码制取编码器（渲染规则两边共用 `barcode-svg.ts`，不会走样） */
+function barcodeSvgOf(cfg: { symbology: 'code93' | 'code128'; moduleDots: number; heightMm: number }, text: string) {
+  const xMm = cfg.moduleDots * LABEL.dotMm;
+  return cfg.symbology === 'code128'
+    ? barcodeSvg128(text, xMm, cfg.heightMm)
+    : barcodeSvg93(text, xMm, cfg.heightMm);
+}
 
 let paperApplied: string | null = null;
 
@@ -159,7 +168,7 @@ function buildSymbols(data: LabelData, show: LabelShow, skipped: string[]): HTML
       tooLong = true;
       warn.push(`SN「${text}」${text.length} 位 > ${cfg.maxLen}，未生成条码`);
     } else {
-      const r = barcodeSvg(text, cfg.moduleDots * LABEL.dotMm, cfg.heightMm);
+      const r = barcodeSvgOf(cfg, text);
       if (r) {
         const box = document.createElement('div');
         if (cfg.alongLongEdge) {

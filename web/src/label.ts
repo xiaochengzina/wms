@@ -18,9 +18,10 @@
  *    - 现在：一维码**自身转 90°**，模块方向改走长边（内容长 100 − 2×1.5 = 97mm），
  *      短边方向只吃「条高 + 上下静区」= 3.5 + 2×2.5 = 8.5mm，与二维码相加仍在 27mm 内。
  *      长边能放多少位由 `barcodeMaxLen(cfg, 预算)` 反解：给一维码留 62mm（97 减掉文字栈约 35）
- *      → **20 位**，覆盖实际能见到的整机序列号（联想/惠普 10、苹果 11~12、宏碁 14、厂内前缀 16~18）。
+ *      → **Code 128 = 17 位**（每字符 11 模块）、Code 93 = 20 位（每字符 9 模块）。
+ *      默认档选 Code 128 是因为**很多廉价激光枪默认不开 Code 93**，而 128 默认就开。
  *      再长就退化成一行提示文字（见 `barcode.maxLen`）——那条路径仍然必须有，别删。
- *      `label-check` 用 20 位与 21 位各跑一遍钉住这个数：20 必须画得出、21 必须退化。
+ *      `label-check` 用 17 位与 18 位各跑一遍钉住这个数：17 必须画得出、18 必须退化。
  *    二维码大小由短边剩余决定：27 − 8.5 = 18.5mm 的槽，按 0.125mm 栅格取整后 **18.125mm**
  *    （真 payload 是 v3 = 29 模块 → 模块宽 0.625mm = 5 点，手机与扫码枪都够）。
  *    下一档要 21.75mm 的槽，等于把条高压到 0.25mm —— 所以 18.125mm 是这条布局的上限。
@@ -105,6 +106,12 @@ export const LABEL = {
 
 /** 一维码的几何参数（每档一份，见 `LABEL_TEMPLATES`） */
 export interface BarcodeCfg {
+  /**
+   * 码制。`code128` 是默认：**很多廉价激光枪默认不开 Code 93**（要在说明书里扫设置码才启用），
+   * 而 Code 128 几乎总是默认开启 —— 客户反馈"扫不出来"最常见的原因就是这个，与打印质量无关。
+   * 代价：Code 128 每字符 11 模块（Code 93 是 9），同宽度下少放约 3 个字符。
+   */
+  symbology: 'code93' | 'code128';
   /** 超过这个位数就不生成一维码，只印一行提示 */
   maxLen: number;
   /** 模块宽 = 几个点（2 点 = 0.25mm，203dpi 下能稳定识读的最低值；1 点低于 ANSI 建议） */
@@ -137,32 +144,34 @@ export type LabelTemplateId = 'full' | 'classic';
 export const LABEL_TEMPLATES = {
   /**
    * 完整 SN 档（2026-12-22 起为默认）：一维码转 90° 走长边，短边只吃「条高 + 上下静区」，
-   * 于是 12 位 SN 与 18.125mm 的二维码能同张共存。
-   * 条高 3.5mm 是按"激光条形码扫描枪"的实测口径定的：激光是一条线扫过去，条短也读得出；
-   * 但打印头边缘磨损、纸卷曲时它的容错比 6.5mm 小。
+   * 于是 17 位 SN 与 18.125mm 的二维码能同张共存。
+   * 条高 3.5mm 是按"激光是一条线扫过去，条短也读得出"定的；
+   * 但客户反馈不好扫之后要记住：ANSI 对手持枪的建议最低条高是 6.35mm，3.5mm 偏矮。
    */
   full: {
     id: 'full',
     name: '完整 SN（转 90°）',
-    desc: '一维码横躺在长边方向，最多 20 位；二维码约 18mm。激光条码枪与手机都扫得动',
+    desc: '一维码横躺在长边方向，Code 128 最多 17 位；二维码约 18mm。枪默认就能读',
     paddingMm: 1.5,
     /**
-     * 20 = `barcodeMaxLen(这份 cfg, 62mm)`，即"长边 97mm 减掉文字栈约 35mm"的几何上限
-     * （`label-check` 用 20 位 / 21 位各跑一遍钉住它：20 必须画得出、21 必须退化）。
-     * 覆盖实际能见到的整机序列号（联想/惠普 10、苹果 11~12、宏碁 14、带厂内前缀 16~18）。
+     * `symbology: 'code128'` 是客户反馈"扫不出来"的直接结论：**很多廉价激光枪默认不开 Code 93**
+     * （要扫说明书上的设置码才启用），而 Code 128 几乎总是默认开启。
+     * `maxLen: 17` = `barcodeMaxLen(这份 cfg, 62mm)`（长边 97 − 文字栈约 35），
+     * `label-check` 用 17 位 / 18 位各跑一遍钉住它：17 必须画得出、18 必须退化。
      */
-    barcode: { maxLen: 20, moduleDots: 2, heightMm: 3.5, alongLongEdge: true, gapToQrMm: 0 },
+    barcode: { symbology: 'code128', maxLen: 17, moduleDots: 2, heightMm: 3.5, alongLongEdge: true, gapToQrMm: 0 },
   },
   /**
    * 旧版档：一维码横放（模块方向落在 30mm 短边上），2 点模块宽最多 6 位，超了只剩一行提示。
    * 保留它有两个真实用途：拿旧纸/旧模板对版，以及**不勾一维码时二维码能占满短边（26mm）**。
+   * 码制仍是 Code 93 —— 这一档存在的意义就是"和已经贴出去的旧标签一致"，换码制就没意义了。
    */
   classic: {
     id: 'classic',
     name: '旧版（横放）',
-    desc: '一维码沿短边横放，SN 超过 6 位只印提示；关掉一维码时二维码最大',
+    desc: '一维码沿短边横放（Code 93），SN 超过 6 位只印提示；关掉一维码时二维码最大',
     paddingMm: 2,
-    barcode: { maxLen: 6, moduleDots: 2, heightMm: 6.5, alongLongEdge: false, gapToQrMm: 2.5 },
+    barcode: { symbology: 'code93', maxLen: 6, moduleDots: 2, heightMm: 6.5, alongLongEdge: false, gapToQrMm: 2.5 },
   },
 } as const satisfies Record<LabelTemplateId, LabelTemplate>;
 
@@ -271,18 +280,20 @@ export function barcodeQuietMm(cfg: BarcodeCfg = labelTemplate().barcode): numbe
 
 /**
  * 一维码最多能编几个字符 —— 由几何反解，不是拍脑袋：
- * Code 93 总模块数 = 46（起停 + 双校验符）+ 9 × 位数，占宽 = 模块数 × 模块宽 + 两端静区。
- * 于是 `n = (⌊(预算 − 2×静区) / 模块宽⌋ − 46) / 9` 向下取整。
+ * - Code 93：总模块 = 46（起停 + 双校验符）+ 9 × 位数
+ * - Code 128：总模块 = 35（起始 + 校验 + 终止 13）+ 11 × 位数
+ * 占宽 = 总模块 × 模块宽 + 两端静区，反解 `n = (⌊(预算 − 2×静区)/模块宽⌋ − 常数) / 每字符模块`。
  *
- * 叠放档的预算 = 纸长边内容 − 文字栈（97 − 约 35 ≈ 62mm）→ **20 位**，
- * 覆盖任何实际见过的整机序列号（联想/惠普 10、苹果 11~12、宏碁 14、带厂内前缀的也就 16~18）。
- * 旧版横放档按公式只有 4 位，但实测 6 位（27.75mm）能被两侧安全边距吸收，
+ * 叠放档给一维码的预算是 **62mm**（长边 97 减掉文字栈约 35）→ Code 128 得 **17 位**、
+ * Code 93 得 20 位。旧版横放档按公式只有 4 位，但实测 6 位（27.75mm）能被两侧安全边距吸收，
  * 所以那一档保留经验值 6 —— 它本来就不是给人装长 SN 用的。
  */
 export function barcodeMaxLen(cfg: BarcodeCfg, budgetMm: number): number {
   const x = cfg.moduleDots * LABEL.dotMm;
   const quiet = barcodeQuietMm(cfg);
-  return Math.max(1, Math.floor((Math.floor((budgetMm - 2 * quiet) / x) - 46) / 9));
+  const usable = Math.floor((budgetMm - 2 * quiet) / x);
+  const [fixed, perChar] = cfg.symbology === 'code128' ? [35, 11] : [46, 9];
+  return Math.max(1, Math.floor((usable - fixed) / perChar));
 }
 
 /**

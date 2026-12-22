@@ -10,6 +10,8 @@
  * 这里从源头就把模块宽锁到栅格上。
  */
 
+import { renderBarcodeSvg, type BarcodeSvg } from './barcode-svg';
+
 const CHARS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
 
 /** 值 0..46 的 6 元素宽度串（条-空-条-空-条-空，单位=模块）。
@@ -27,7 +29,7 @@ const PATTERNS = [
 ];
 const START = '111141'; // 二进制 101011110
 const STOP = '1111411'; // 起始图案 + 终止条
-/** 203dpi 的物理栅格：模块宽必须是它的整数倍 */
+/** 203dpi 的物理栅格：模块宽必须是它的整数倍（渲染侧用同一份，见 barcode-svg.ts） */
 export const DOT_MM = 0.125;
 
 /** 只接受 [0-9A-Z]（自动转大写并剔除其余字符）；无有效字符返回空串 */
@@ -57,45 +59,11 @@ export function modules(text: string): number[] | null {
   return (START + vals.map(sym).join('') + sym(c1) + sym(k1) + STOP).split('').map(Number);
 }
 
-export interface BarcodeSvg {
-  svg: string;
-  text: string;
-  totalMm: number;
-  barsMm: number;
-  quietMm: number;
-  x: number;
-  modules: number;
-}
-
 /**
- * 生成内联 SVG。xMm 模块宽会自动锁到 0.125mm（203dpi 栅格）的整数倍；
- * heightMm 为条高；静区取 ANSI 的 max(10X, 25% 条高)，两侧都留。
+ * 生成内联 SVG。渲染规则（模块宽锁栅格、静区、尺寸单位）在 `barcode-svg.ts`，
+ * 与 Code 128 共用同一份 —— 两个码制各写一遍渲染的话，"忽宽忽窄"那种错只会修好一边。
  */
 export function barcodeSvg(text: string, xMm: number, heightMm: number): BarcodeSvg | null {
-  const els = modules(text);
-  if (!els) return null;
-  const x = Math.max(1, Math.round(xMm / DOT_MM)) * DOT_MM;
-  const barsMm = els.reduce((a, b) => a + b, 0) * x;
-  const quiet = Math.max(10 * x, 0.25 * heightMm);
-  const total = barsMm + quiet * 2;
-  let p = quiet;
-  let rects = '';
-  for (let i = 0; i < els.length; i++) {
-    const w = (els[i] ?? 0) * x;
-    if (i % 2 === 0) {
-      rects += `<rect x="${p.toFixed(3)}" y="0" width="${w.toFixed(3)}" height="${heightMm}"/>`;
-    }
-    p += w;
-  }
-  return {
-    svg:
-      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${total.toFixed(3)} ${heightMm}" ` +
-      `width="${total.toFixed(3)}mm" height="${heightMm}mm" shape-rendering="crispEdges">${rects}</svg>`,
-    text: sanitize(text),
-    totalMm: +total.toFixed(2),
-    barsMm: +barsMm.toFixed(2),
-    quietMm: +quiet.toFixed(2),
-    x,
-    modules: Math.round(barsMm / x),
-  };
+  const data = sanitize(text);
+  return renderBarcodeSvg(modules(text), data, xMm, heightMm);
 }
