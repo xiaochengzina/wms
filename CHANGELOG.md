@@ -154,32 +154,30 @@
 
 | 文件 | 大小 | sha256 |
 |---|---|---|
-| `release/wms-0.2.1-linux.tar.gz` | 49,260,474 字节（47.0MB，解压后 154.2MB / 6,835 个文件） | `c9ed4ece3643201769e694d026fea245dcb287f5a1142da9c1ebbc93affe7991` |
-| `release/wms-0.2.1-setup.exe` | 76,618,478 字节（73.1MB） | `ac9ad89ebcc56d1f44a899883bfab6323a9a288cca02fc63c3ef02aef494bc5d` |
+| `release/wms-0.2.1-linux.tar.gz` | 49,261,267 字节（47.0MB，解压后 154.2MB / 6,836 个文件） | `4c57af56f5de5d68c4ad334d87c734022acdd7c33b9f30ff5df2e4248aa580cf` |
+| `release/wms-0.2.1-setup.exe` | 76,618,541 字节（73.1MB） | `caf268b6298c09eecc07b992ac4daa09ac2ca7fa3808d059e934aca645e9ff08` |
 
-> 这一对是**含批量序列号查找 + 出库直接写客户名**之后的最终产物（14:21 出）。
-> 同一天早先的 `2c15727d…` / `1c8de73f…` 不含这两项，`ad23b3a8…` / `5fb4d3ee…`、
-> `6fdc7428…` / `a3331d84…` 更早，都别拿那些上线。
+> 这一对是**含批量序列号查找 + 出库写客户名 + 切分正则修复 + 新建客户选中值显示**之后的最终产物（15:17 出）。
+> 同日早先的 `c9ed4ece…` / `ac9ad89e…`（14:21，少最后两项修复）、`2c15727d…` / `1c8de73f…`（少两项新功能）、
+> `ad23b3a8…` / `5fb4d3ee…`、`6fdc7428…` / `a3331d84…` 都别拿上线。
 
 自证（都真跑过，不是脚本报绿）：
 
-- **GNU tar 解压回逐文件比哈希**：staging 6,835 个文件 ↔ 解压 6,835 个，
+- **GNU tar 解压回逐文件比哈希**：staging 6,836 个文件 ↔ 解压 6,836 个，
   **缺 0 / 多 0 / 内容不同 0**（历史上 bsdtar 会段错误并静默少文件，所以这一步必须用 Git Bash 的 GNU tar）。
 - **包内依赖解析**：`package-check` 两个目标都过（win / linux），源码里 7 个裸 `import` 说明符
   全部在**包内** `node_modules` 解析成功（这条判据 0.2.1 之前是坏的 —— 它 `resolve` 会爬出包外，见第十五笔）。
 - **不该有的都不在**：`docs/`、`web/` 源码、`README/AGENTS/CHANGELOG/DESIGN`、《审查发现》、
   `package-lock.json`、`tsconfig.json`、`vite.config.ts`、`.env`、**`data/wms.db`**；
-  `data/` 只有 `wms-template.db`（499,712 字节）；Linux 包 `scripts/` 留 10 个（按运行时引用算闭包）。
-- **bundle 里验到本轮改动**：`dist/web/assets/index-WOd-7GWo.js` 同时含「批量序列号」「新建客户」「code128」；
-  包内 `src/server/routes/outbound.ts` 有 `partnerName`、`history/query.ts` 有 `parseSnsFilter`。
+  `data/` 只有 `wms-template.db`（499,712 字节）。
+- **bundle 里验到本轮改动**：包内就是 `index-D8EXcqSM.js`，其中**含修好的那条
+  `[,，;；\s]`、不含坏的那条 `[,，;；s]`**（字符串原文逐串比，不是正则匹配 —— 后者会被前者误命中）；
+  「批量序列号」「新建客户」两处文案也在这一个 bundle 里。
 - **真跑这份 Windows 包**：整份拷到 `.artifacts/boot-win` 后 `runtime\node.exe src/server/boot.mjs`
-  （`PORT=18099`、`WMS_DB_FILE` 指到拷贝目录，绝不碰正式实例的万台库）→ 首启从包内模板建库 →
-  `/api/health` 报 `version: 0.2.1`、`webStale:false`、`db.ok:true` 1ms →
-  登录 200 拿到会话 Cookie（这个系统是 cookie 会话，响应体里没有 token）→
-  `GET /history?sns=AAA111,BBB222` **200**（空库所以 total 0，说明参数被接受）→
-  600 个号 **400**「一次最多查 500 个序列号，当前 600 个，请分批」→
-  `GET /system/ui-settings` 200 `{"labelPrice":false,"labelHandler":false,"labelRemark":true,"allowNoLocation":false}` →
-  `POST /system/shutdown` 200，端口释放、无残留进程。
+  （`PORT=18099`、`WMS_DB_FILE` 指到拷贝目录，绝不碰正式实例的库）→ 首启从包内模板建库 →
+  `/api/health` 报 `version: 0.2.1` → 登录 200 拿到会话 Cookie（这个系统是 cookie 会话，响应体里没有 token）→
+  `GET /history?sns=AAA%0ABBB%0ACCC` **200** → `GET /system/ui-settings` 200 `labelRemark:true` →
+  `POST /system/shutdown` 200，端口释放、无残留进程（正式实例全程没被打扰）。
 
 **没做**：`test:installer`（真装/真覆盖/真卸载，要弹一次 UAC，只能人点）、打 tag、发 GitHub Release。
 按既有决定不测 Linux。
