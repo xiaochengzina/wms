@@ -120,9 +120,17 @@ await loginToInbound(page, BASE);
 // 先勾开关再入库：预览卡上那张要带满 9 行
 await page.locator('.ant-menu-item', { hasText: '系统设置' }).first().click();
 await page.getByRole('tab', { name: /标签打印/ }).click();
-for (const label of ['纸面印价格', '纸面印入库人', '纸面印备注']) {
+const early = [];
+// 0.2.1 起「纸面印备注」默认就是开的 —— 再点一次等于关掉它，
+// 症状是"截图里没有备注行"，看着像版式坏了。所以只点还关着的那两项，并断言第三项本来就开着。
+for (const label of ['纸面印价格', '纸面印入库人']) {
   await page.getByRole('switch', { name: label }).click();
 }
+for (const label of ['纸面印价格', '纸面印入库人', '纸面印备注']) {
+  const on = await page.getByRole('switch', { name: label }).getAttribute('aria-checked');
+  if (on !== 'true') early.push(`设置页「${label}」没开着（实得 ${String(on)}）`);
+}
+await page.waitForTimeout(900);
 await page.locator('.ant-menu-item', { hasText: '收货入库' }).first().click();
 await page.getByText('粘贴 Excel 里的一整行').first().waitFor({ timeout: WAIT });
 
@@ -171,7 +179,7 @@ const expect = {
 };
 
 console.log(`\n标签内容：${text}\n`);
-const problems = [];
+const problems = [...early];
 for (const [k, v] of Object.entries(expect)) {
   console.log(`  ${v ? '✓' : '✗'} ${k}`);
   if (!v) problems.push(`缺少${k}`);

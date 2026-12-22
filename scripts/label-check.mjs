@@ -62,8 +62,8 @@ const check = (ok, msg) => {
   if (!ok) problems.push(msg);
 };
 
-// ---------------------------------------------------------------- ① 默认纸面（三项关）
-console.log('\n① 默认纸面（价格 / 入库人 / 备注 都关着）');
+// ---------------------------------------------------------------- ① 默认纸面
+console.log('\n① 默认纸面（价格 / 入库人 关着，备注 0.2.1 起默认开）');
 const a = await inboundRow(page, row(MODEL_A, SHORT_SN));
 console.log(`  标签 ${a?.page.w}×${a?.page.h}mm，行：${a?.lines.map((l) => l.key).join('、')}`);
 check(a?.page.w === 99.9 && a?.page.h === 29.9, `纸张应为 100×30mm（量得 ${a?.page.w}×${a?.page.h}）`);
@@ -71,21 +71,30 @@ check(
   ['model', 'cpu', 'gpu', 'memory', 'sn', 'date'].every((k) => a?.lines.some((l) => l.key === k)),
   '型号 / CPU / 显卡 / 配置 / SN / 入库时间 六行都要在',
 );
-check(['price', 'handler', 'remark'].every((k) => (a?.skipped || '').includes(k)), '三项开关关着 → 三行都不进版式');
+check(['price', 'handler'].every((k) => (a?.skipped || '').includes(k)), '价格 / 入库人 默认关 → 不进版式');
+check(!(a?.skipped || '').includes('remark'), '备注默认开（0.2.1 改的：掉漆/磕碰这类信息收货时必须看见）');
+check(a?.lines.some((l) => l.key === 'remark'), '默认那张标签上就该带着备注行');
 check(!!a?.barcode, `${SHORT_SN.length} 位 SN（${SHORT_SN}）应画出一维码`);
 check(!!a?.qr, '二维码恒在');
 check(!a?.lines.some((l) => l.cut), '内容不该被截断（fit 会先缩字号）');
 check(!a?.warn, `无告警（实得「${a?.warn}」）`);
 
-// ---------------------------------------------------------------- ② 勾上三项再补打
-// 走真实界面（系统设置 → 标签打印），而不是直接写 localStorage：
-// 偏好存在这台浏览器里，换页之后还得生效，这条也要一起验。
-console.log('\n② 在设置页打开三项开关 → 单据中心补打');
+// ---------------------------------------------------------------- ② 勾上开关再补打
+// 走真实界面（系统设置 → 纸面内容与入库习惯）。0.2.1 起这些开关**写服务器**且是异步的，
+// 所以点完要等状态真的翻过去（`aria-checked`），否则补打时读到的还是旧值——
+// 那会红成"设置没生效"，而实际是测试抢跑。
+console.log('\n② 在设置页打开价格 / 入库人（备注默认已开）→ 单据中心补打');
 await page.locator('.ant-menu-item', { hasText: '系统设置' }).first().click();
 await page.getByRole('tab', { name: /标签打印/ }).click();
-for (const label of ['纸面印价格', '纸面印入库人', '纸面印备注']) {
+for (const label of ['纸面印价格', '纸面印入库人']) {
   await page.getByRole('switch', { name: label }).click();
 }
+for (const label of ['纸面印价格', '纸面印入库人', '纸面印备注']) {
+  const sw = page.getByRole('switch', { name: label });
+  const on = await sw.getAttribute('aria-checked');
+  check(on === 'true', `设置页里「${label}」应当是开着的（实得 ${String(on)}）`);
+}
+await page.waitForTimeout(900);
 await page.locator('.ant-menu-item', { hasText: '单据中心' }).first().click();
 await page.getByPlaceholder('扫码枪扫一下，或输入 / 粘贴序列号').fill(SHORT_SN);
 await page.getByRole('button', { name: '查履历' }).click();
@@ -103,7 +112,7 @@ check(b?.lines.some((l) => l.key === 'price' && l.text.includes('¥3,800')), '�
 check(!b?.lines.some((l) => l.cut), '九行仍然放得下（100×30 纸）');
 
 // ---------------------------------------------------------------- ③ 长 SN：20 位仍画得出、21 位才退化
-console.log('\n③ 17 位仍然画得出、18 位才退化（Code 128 的几何上限）');
+console.log('\n③ 18 位（他实际最长）与 20 位用 2 点、25/30 位降到 1 点、31 位才退化');
 // 上一步跳去了设置页与单据中心，回到入库页再走一次粘贴入库
 await page.locator('.ant-menu-item', { hasText: '收货入库' }).first().click();
 await page.getByText('粘贴 Excel 里的一整行').first().waitFor({ timeout: 45_000 });
