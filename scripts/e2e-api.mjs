@@ -1828,7 +1828,10 @@ async function main() {
       JSON.stringify({ cancel: cancelIn.status, rows: countOf(din2.t, snO) }));
 
     // 指定某一天 + 非法日期
-    const oneDay = await csv(`kind=IN&date=${new Date().toISOString().slice(0, 10)}`);
+    // 用本地日历日，不用 `toISOString()`：UTC 日期在本地 00:00–08:00 之间还是昨天，
+    // 于是这条断言会去查一个根本没有单据的日子（2026-12-23 早上就是这么红的，
+    // 与 P0-4 那条 `toDate('YYYY-MM-DD')` 当 UTC 用是同一个病根）
+    const oneDay = await csv(`kind=IN&date=${localToday()}`);
     check('可以指定日期（导的是那一天）', oneDay.s === 200 && oneDay.t.includes(snI), String(oneDay.s));
     const badDate = await csv('kind=IN&date=abc');
     check('非法日期被拒并说清是哪一格', badDate.s === 400, JSON.stringify(badDate.t.slice(0, 60)));
