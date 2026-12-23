@@ -1189,6 +1189,34 @@ export function makeToolkit({ page, role, ledger, apiCall, apiCallPost, baseUrl,
       }
       return hit;
     },
+    /**
+     * 往一个**靠 aria-label 认**的输入框里写值并记账（`InputNumber` 这类没有占位符的格子）。
+     *
+     * 为什么需要：`fill()` 靠 `getByPlaceholder` 找元素，而 `InputNumber` 没有 placeholder；
+     * 用 `getByRole('spinbutton')` 裸填虽然能填上，但**台账不知道这件事发生过** ——
+     * 于是那两格会被棘轮算成"界面看得见却没人操作过"（本轮实测就是这么红的）。
+     */
+    async fillAria(pageKey, aria, value) {
+      const items = await inventory(page);
+      ledger.observe(pageKey, role, items);
+      const hit = items.find((i) => norm(i.label).includes(norm(aria)));
+      if (!hit) {
+        throw new Error(
+          `[${role}] ${pageKey} 上找不到名为「${aria}」的输入框｜现有：`
+          + items.filter((i) => i.kind === '输入框' || i.kind === '文本框').map((i) => i.label).join(' / ') || '（这一页没有输入框）',
+        );
+      }
+      const box = page.locator(`input[aria-label="${aria}"]`).first();
+      if ((await box.count()) === 0) {
+        throw new Error(`[${role}] 台账里有「${aria}」，但按 aria-label 找不到那个 input`);
+      }
+      await box.fill(String(value));
+      await page.waitForTimeout(400);
+      if (!ledger.touch(pageKey, hit.key, role)) {
+        throw new Error(`[${role}] 填了「${aria}」却记不进台账（键 ${hit.key}）`);
+      }
+      return box;
+    },
     async waitForOverlayGone() {
       await page
         .waitForSelector('.ant-modal-wrap:visible, .ant-drawer-open', { state: 'hidden', timeout: 12_000 })

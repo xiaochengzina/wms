@@ -410,32 +410,30 @@ export const FLOWS = [
       // 纸的尺寸（0.2.2 起可以在这里改）：填一个新值 → 点「应用」→ 读接口确认写进去了 →
       // 再点「恢复 100×30」回到出厂值。这四格（两个输入框 + 应用 + 恢复）都是这一轮新增的，
       // 不点就会变成"界面看得见却没人操作过"的欠账，而它们恰恰是换纸这件事的唯一入口。
-      const widthBox = t.page.getByRole('spinbutton', { name: '标签纸长边（毫米）' });
-      const heightBox = t.page.getByRole('spinbutton', { name: '标签纸短边（毫米）' });
+      // 走 `fillAria` 而不是 `getByRole('spinbutton')` 裸填：后者填得上但台账不知道，
+      // 这两格就会被棘轮算成"没人操作过"（本轮实测红在这里）
       const readSize = async () => {
         const s = await t.api('/system/ui-settings');
         return [s?.labelWidthMm, s?.labelHeightMm];
       };
       const [w0, h0] = await readSize();
-      // 顺序有讲究：`fill` 会让上一个输入框失焦，而失焦本身就触发保存。
-      // 先填两个再点「应用」的话，点的时候它已经因为"与服务器一致"变成禁用态 → 点击超时
-      // （第一版就是这么红的）。所以这里**填一个就点一次**，两颗按钮各点一次。
-      await widthBox.fill('80');
+      // **填一格就提交一格**：两格都填完再点「应用」是点不到的 —— 填第二格时第一格失焦，
+      // 失焦本身就触发保存，于是「应用」因为"与服务器一致"变成禁用态（第一版就是这么超时 45 秒）。
+      await t.fillAria('/settings', '标签纸长边（毫米）', 80);
       await t.tap('/settings', '应用');
       const appliedW = await until(async () => {
         const [w] = await readSize();
         return w === 80;
       });
       if (!appliedW) t.fail(`填了长边 80 点应用，接口里还是 ${(await readSize()).join('×')}`);
-      await heightBox.fill('40');
-      // 回车提交（`onPressEnter` 就是为这个数字框准备的）。
-      // 只 fill 不提交是不行的：`fill()` 不会让输入框失焦，"失焦才保存"那条路走不到
+      // 短边这一格靠回车提交（`onPressEnter` 就是为此准备的）；只 fill 不提交不会保存
+      const heightBox = await t.fillAria('/settings', '标签纸短边（毫米）', 40);
       await heightBox.press('Enter');
       const appliedH = await until(async () => {
         const [, h] = await readSize();
         return h === 40;
       });
-      if (!appliedH) t.fail(`填了短边 40（失焦自动保存）之后接口里还是 ${(await readSize()).join('×')}`);
+      if (!appliedH) t.fail(`填了短边 40 按回车之后接口里还是 ${(await readSize()).join('×')}`);
       await t.tap('/settings', '恢复 100×30');
       const restored = await until(async () => {
         const [w, h] = await readSize();
