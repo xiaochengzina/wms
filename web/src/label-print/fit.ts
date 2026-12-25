@@ -176,10 +176,11 @@ function cutLine(el: HTMLElement, avail: number): void {
  */
 /**
  * 缩到这儿仍放不下就停止缩字号、改为截断加省略号。
- * （2026-12-25 之前 `build.ts` 还拿它算"条码最多能腾出多长"；那一版改成条码钉在纸远端
- * 那条带里之后就不需要了，别把它再引回去当几何预算用。）
+ *
+ * `build.ts` 也算它：条码能伸多长，取决于"文字最多能缩到多小"——不问这个数就会把
+ * 上限算小（80×30 纸上因此 21 位就白降 1 点，他 2026-12-25 问"直接缩小字号不就行了"）。
  */
-const MIN_FIT_FACTOR = 0.55;
+export const MIN_FIT_FACTOR = 0.55;
 
 export function fitLabel(page: HTMLElement, fill = true): FitResult {
   const lane = page.querySelector<HTMLElement>('.portrait')!;

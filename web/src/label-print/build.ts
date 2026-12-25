@@ -28,7 +28,7 @@ import {
 } from '../label';
 import { barcodeSvg as barcodeSvg93 } from './code93';
 import { barcodeSvg as barcodeSvg128 } from './code128';
-import { fitLabel } from './fit';
+import { fitLabel, MIN_FIT_FACTOR } from './fit';
 
 /**
  * 按当前档的码制取编码器（渲染规则两边共用 `barcode-svg.ts`，不会走样）。
@@ -291,12 +291,17 @@ export function layoutCodes(page: HTMLElement): void {
    * 条码的长度上限可以给到**整条长边**：文字不是必须通宽 —— 与带子相交的行会让宽到
    * 二维码那一栏、跟条码并排站着（他 2026-12-25 指出："此时 100 的长度空间还没有用完，
    * 还可以继续挤占"；上一版这里写死"至少留 25mm 通宽文字"，于是 22 位就白降到 1 点）。
-   * 只有一种情况要往回扣：全部让宽之后「文字 + 二维码」仍塞不进长边，那超出的一段留给文字
-   * —— 否则 fit 只能截断行，**标签缺型号比条码降密度更糟**。
-   * 让宽后的行高按"栏宽与行高成反比"估（折行粒度是粗的，但这里只用来定一个上限）。
+   * 只有一种情况要往回扣：文字**让宽并缩到 fit 的下限之后**，「文字 + 二维码」仍塞不进长边，
+   * 那超出的一段留给通宽文字 —— 否则 fit 只能截断行，**标签缺型号比条码降密度更糟**。
+   * 让宽后的行高按"栏宽与行高成反比"估（折行粒度是粗的，这里只用来定一个上限）。
    */
   const slot = cw - (barcodeBandMm(cfg) + cfg.gapToQrMm);
-  const overflow = Math.max(0, usedByLines * (cw / slot) + slot + gap - cl);
+  /**
+   * 要留给文字的到底是多少：**它能缩到多小**，不是它现在是多高。
+   * 让宽后的行高 ≈ 原高 × (内容宽 ÷ 槽)，再乘 fit 的下限 `MIN_FIT_FACTOR` 才是"文字最少要占多长"
+   * —— 用未缩的高算会把上限算小（80×30 纸上因此 21 位就降 1 点，实际能保到 23 位）。
+   */
+  const overflow = Math.max(0, usedByLines * (cw / slot) * MIN_FIT_FACTOR + slot + gap - cl);
   const cap = cl - gap - overflow;
   syms.dataset.text = usedByLines.toFixed(1);
   syms.dataset.budget = cap.toFixed(1);
