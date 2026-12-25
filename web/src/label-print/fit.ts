@@ -46,6 +46,16 @@ function gapBaseMm(): number {
   return gapCache;
 }
 
+/** 文字块与码组之间的固定间距 = --symGap（由 applyPaper 从 `barcode.gapToQrMm` 写进来） */
+let symGapCache = 0;
+function symGapMm(): number {
+  if (!symGapCache) {
+    symGapCache =
+      parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--symGap')) || gapBaseMm();
+  }
+  return symGapCache;
+}
+
 /** 用探针量一段文字在当前字号下的单行宽度 */
 export function textPx(text: string, family: string, weight: string, sizePt: number): number {
   probe.style.width = '';
@@ -193,6 +203,9 @@ export function fitLabel(page: HTMLElement, fill = true): FitResult {
     report = applyWidthFit(lines, avail, f);
     lane.style.gap = `${(gapBaseMm() * Math.min(f, 1.35)).toFixed(3)}mm`;
     lane.style.justifyContent = 'flex-start';
+    // 每次重排都要清掉上一轮的补偿（fitLabel 会被调多次：建 → 量 → 配码 → 再撑满）
+    const s = lane.querySelector<HTMLElement>('.syms');
+    if (s) s.style.marginTop = '';
   };
 
   apply(1);
@@ -240,10 +253,30 @@ export function fitLabel(page: HTMLElement, fill = true): FitResult {
 
   const box = contentBox(lane);
   const slack = box.avail - box.natural;
-  // 空白摊进行间距；码组是画布的最后一个子元素，space-between 会把整组顶到纸的那一头
-  // （条码因此贴着纸边伸，文字留在起笔那头）
-  const spread = fill && slack > 2 && !overflows(lane);
-  if (spread) lane.style.justifyContent = 'space-between';
+  /**
+   * 撑满：空白**只摊在行与行之间**，文字块与码组之间固定 `--symGap`。
+   *
+   * 原来这里就一句 `space-between`，于是最后一个间隔跟着一起摊 —— 两档模板的码大小不同、
+   * 剩余空白不同，"文字→二维码"的距离就跟着变（实测带条码 3.97mm、仅二维码 3.17mm，
+   * 他 2026-12-25 指出这个不一致）。改成显式解行距：
+   *   可用长 = 各行自然高 + 行距 × 行间隔数 + symGap
+   * 解出行距，再用码组的 `margin-top` 把最后一个间隔补（或扣）到正好 symGap。
+   */
+  const syms = lane.querySelector<HTMLElement>('.syms');
+  const canSpread = fill && slack > 2 && !overflows(lane);
+  const mmOf = (px: number) => +((px * 25.4) / 96).toFixed(3);
+  const rowGaps = syms ? lane.children.length - 2 : 0;
+  const wantPx = (symGapMm() * 96) / 25.4;
+  const intrinsic = syms ? [...lane.children].reduce((a, e) => a + (e as HTMLElement).offsetHeight, 0) : 0;
+  const gapPx = syms && rowGaps > 0 ? (box.avail - intrinsic - wantPx) / rowGaps : 0;
+  const spread = canSpread && !!syms && gapPx > (gapBaseMm() * 96) / 25.4;
+  if (spread && syms) {
+    lane.style.gap = `${mmOf(gapPx)}mm`;
+    syms.style.marginTop = `${mmOf(wantPx - gapPx)}mm`;
+    lane.style.justifyContent = 'flex-start';
+  } else if (canSpread) {
+    lane.style.justifyContent = 'space-between';
+  }
 
   return { lines: report, factor, spread, overflow: box.natural > box.avail + 0.6 };
 }

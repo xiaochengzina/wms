@@ -53,6 +53,8 @@ export function applyPaper(): void {
   root.setProperty('--sheetH', `${LABEL.heightMm}mm`);
   root.setProperty('--labelPad', `${t.paddingMm}mm`);
   root.setProperty('--labelGap', `${LABEL.gapMm}mm`);
+  // 文字块与码组之间的固定间距 = 黑条与二维码那个数（同一件事，别在 CSS 里再写一份真值）
+  root.setProperty('--symGap', `${labelTemplate().barcode.gapToQrMm}mm`);
   root.setProperty('--pageShrink', `${LABEL.pageShrinkMm}mm`);
 
   let style = document.getElementById('wms-label-page');
