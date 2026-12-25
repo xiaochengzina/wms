@@ -201,11 +201,17 @@ export function fitLabel(page: HTMLElement, fill = true): FitResult {
 
   const apply = (f: number) => {
     report = applyWidthFit(lines, avail, f);
-    lane.style.gap = `${(gapBaseMm() * Math.min(f, 1.35)).toFixed(3)}mm`;
+    const g = gapBaseMm() * Math.min(f, 1.35);
+    lane.style.gap = `${g.toFixed(3)}mm`;
     lane.style.justifyContent = 'flex-start';
-    // 每次重排都要清掉上一轮的补偿（fitLabel 会被调多次：建 → 量 → 配码 → 再撑满）
+    /**
+     * **每一次重排都要写**：文字块与码组之间恒为 `--symGap`。
+     * 放在 `apply` 里而不是只放在"撑满"那一步，是因为不撑满的标签同样要有这个间距 ——
+     * 80×30 纸 + 仅二维码档时文字几乎占满长边，撑满分支不触发，上一版就把间距漏回了行距
+     * （他 2026-12-25 说"好像间距修复没有生效"）。
+     */
     const s = lane.querySelector<HTMLElement>('.syms');
-    if (s) s.style.marginTop = '';
+    if (s) s.style.marginTop = `${(symGapMm() - g).toFixed(3)}mm`;
   };
 
   apply(1);
@@ -252,30 +258,28 @@ export function fitLabel(page: HTMLElement, fill = true): FitResult {
   }
 
   const box = contentBox(lane);
-  const slack = box.avail - box.natural;
+  const mmOf = (px: number) => +((px * 25.4) / 96).toFixed(3);
   /**
-   * 撑满：空白**只摊在行与行之间**，文字块与码组之间固定 `--symGap`。
+   * 撑满：剩余空白**只摊在行与行之间**。最后一个间隔已经由 `apply` 钉成 `--symGap`，
+   * 这里只是把行距放大到"最后一行正好贴在那段固定间距外面"。
    *
-   * 原来这里就一句 `space-between`，于是最后一个间隔跟着一起摊 —— 两档模板的码大小不同、
+   * 原来这里是一句 `space-between`，最后一个间隔跟着一起摊 —— 两档模板的码大小不同、
    * 剩余空白不同，"文字→二维码"的距离就跟着变（实测带条码 3.97mm、仅二维码 3.17mm，
-   * 他 2026-12-25 指出这个不一致）。改成显式解行距：
-   *   可用长 = 各行自然高 + 行距 × 行间隔数 + symGap
-   * 解出行距，再用码组的 `margin-top` 把最后一个间隔补（或扣）到正好 symGap。
+   * 他 2026-12-25 指出这个不一致）。
    */
   const syms = lane.querySelector<HTMLElement>('.syms');
-  const canSpread = fill && slack > 2 && !overflows(lane);
-  const mmOf = (px: number) => +((px * 25.4) / 96).toFixed(3);
   const rowGaps = syms ? lane.children.length - 2 : 0;
-  const wantPx = (symGapMm() * 96) / 25.4;
-  const intrinsic = syms ? [...lane.children].reduce((a, e) => a + (e as HTMLElement).offsetHeight, 0) : 0;
-  const gapPx = syms && rowGaps > 0 ? (box.avail - intrinsic - wantPx) / rowGaps : 0;
-  const spread = canSpread && !!syms && gapPx > (gapBaseMm() * 96) / 25.4;
+  const intrinsicMm = syms
+    ? mmOf([...lane.children].reduce((a, e) => a + (e as HTMLElement).offsetHeight, 0))
+    : 0;
+  const wantMm = symGapMm();
+  const baseGapMm = gapBaseMm() * Math.min(factor, 1.35);
+  const fillMm = rowGaps > 0 ? (mmOf(box.avail) - intrinsicMm - wantMm) / rowGaps : 0;
+  const spread = fill && !!syms && rowGaps > 0 && fillMm > baseGapMm;
   if (spread && syms) {
-    lane.style.gap = `${mmOf(gapPx)}mm`;
-    syms.style.marginTop = `${mmOf(wantPx - gapPx)}mm`;
-    lane.style.justifyContent = 'flex-start';
-  } else if (canSpread) {
-    lane.style.justifyContent = 'space-between';
+    const g = +fillMm.toFixed(3);
+    lane.style.gap = `${g}mm`;
+    syms.style.marginTop = `${(wantMm - g).toFixed(3)}mm`;
   }
 
   return { lines: report, factor, spread, overflow: box.natural > box.avail + 0.6 };
