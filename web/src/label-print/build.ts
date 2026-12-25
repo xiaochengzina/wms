@@ -60,16 +60,6 @@ export function applyPaper(): void {
   paperApplied = true;
 }
 
-/** 内容区长（毫米）= 纸短边 − 2×内边距。文字行宽与码组的短边预算都受它限制 */
-function contentWidthMm(): number {
-  return LABEL.heightMm - 2 * labelTemplate().paddingMm;
-}
-
-/** 内容区长（毫米）= 纸长边 − 2×内边距。文字 + 码组的总长度预算 */
-function contentLengthMm(): number {
-  return LABEL.widthMm - 2 * labelTemplate().paddingMm;
-}
-
 /** 一维码放不下的兜底文字（它自己会走 fit 逐级缩字号，绝不会印到纸外） */
 export const BARCODE_TOO_LONG_MSG = 'SN长度超出无法生成';
 
@@ -241,8 +231,9 @@ export function buildLabel(data: LabelData, show: LabelShow): HTMLElement {
  * 量过文字之后把码组装上。必须在 `buildLabel` 的节点已挂进文档、且 `fitLabel` 跑过之后调用。
  *
  * 版式（他 2026-12-25 定的三步，画面不留空角）：
- * 1. **先当没有条码**：文字通宽排、二维码跟在文字后面（短边槽 = 27 − 条码带 = 18.5mm，
- *    条码降到 1 点时槽放宽到 21mm —— 二维码只从短边取格，**永远不缩**，那是他的硬约束）；
+ * 1. **先当没有条码**：文字通宽排、二维码跟在文字后面。短边槽 = 内容宽 26 − 条码带 7.5
+ *    = 18.5mm → 二维码 18.125mm；两侧空白与点宽无关，所以**不管几位都是这个数**，
+ *    这就是他"二维码不能被挤"那条硬约束的落点；
  * 2. 条码**插进纸远端那一条带**（绝对定位，贴着纸边往回伸），长度只受"至少给通宽文字留
  *    `FULL_TEXT_KEEP_MM`"这一条限制，因此 20 位以内都能拿到推荐的 2 点；
  * 3. 只有**与这条带相交的那几行文字**让宽到 18.5mm，其余行照旧通宽 —— 空出来的角落由
@@ -256,12 +247,17 @@ export function layoutCodes(page: HTMLElement): void {
   const { data, show, skipped } = pending;
   const warn: string[] = [];
   const cfg = labelTemplate().barcode;
-  const cw = contentWidthMm();
-  const cl = contentLengthMm();
-  const gap = LABEL.gapMm;
   const pxToMm = (v: number) => (v / 96) * 25.4;
   const mmToPx = (v: number) => (v * 96) / 25.4;
   const padPx = parseFloat(getComputedStyle(portrait).paddingTop) || 0;
+  /**
+   * 内容框从**画布本身**量，不用 `LABEL.widthMm/heightMm` 减边距：
+   * 页面盒子故意比纸小 0.1mm（防 Chrome 分页），画布现在按盒子排，
+   * 拿整纸尺寸算会每边多算 0.05mm，条码就会顶到安全边距外面。
+   */
+  const cw = pxToMm(portrait.clientWidth - 2 * padPx);
+  const cl = pxToMm(portrait.clientHeight - 2 * padPx);
+  const gap = LABEL.gapMm;
 
   // ① 文字排到哪儿了（`.syms` 的 offsetTop 减去画布内边距）
   const usedByLines = pxToMm(syms.offsetTop - padPx);

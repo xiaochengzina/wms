@@ -56,7 +56,7 @@ export function textPx(text: string, family: string, weight: string, sizePt: num
 }
 
 /**
- * 内容自然高度与可用长度（= 画布高 − 上下内边距 = 纸长边减边距，100×30 纸上约 97mm）。
+ * 内容自然高度与可用长度（= 画布高 − 上下内边距 = 纸长边减边距，100×30 纸上约 96mm）。
  * 不能用 scrollHeight：内容比盒子短时 scrollHeight 恒等于 clientHeight，
  * 量不出「还剩多少空白」，撑满就永远不会触发。这里用首尾子元素的偏移来算。
  */
@@ -96,7 +96,7 @@ function applyWidthFit(lines: HTMLElement[], avail: number, factor: number): Fit
     // 让宽行：条码带压在纸远端那一条，只有与它相交的行才改用一个更窄的可用宽
     // （`label-print/build.ts` 的 `narrowCrossedLines` 标的）。
     // **必须同时把盒子宽度也收窄**：只按窄宽度算字号的话，一旦这行折行，
-    // 文字照样会排满 27mm 的盒子、压到条码身上（第一版实测就是这样重叠的）。
+    // 文字照样会排满 26mm 的盒子、压到条码身上（第一版实测就是这样重叠的）。
     const a = lineAvailPx(el, avail);
     el.style.width = el.dataset.availMm ? `${Number(el.dataset.availMm).toFixed(3)}mm` : '';
 
