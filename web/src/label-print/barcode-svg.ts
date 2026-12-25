@@ -22,13 +22,24 @@ export interface BarcodeSvg {
  * @param elements 元素宽度（条/空交替，首元素必须是条），单位=模块
  * @param xMm 期望的模块宽，会自动锁到 `LABEL.dotMm`（0.125mm = 203dpi 一个点）的整数倍
  * @param heightMm 条高
+ * @param opts.endQuietMm **末端**静区（默认与首端同量）。标签上条码的末端是贴着纸边那一头，
+ *   而纸边本身有 2mm 安全边距是空白的 —— 再画一段静区只是把黑条往回顶，
+ *   结果就是"黑条比二维码短一截、两条线对不齐"（他 2026-12-25 要求取消这一端）。
+ *   首端静区保留：那一头挨着文字，是激光枪进枪的一侧。
  */
-export function renderBarcodeSvg(elements: number[] | null, text: string, xMm: number, heightMm: number): BarcodeSvg | null {
+export function renderBarcodeSvg(
+  elements: number[] | null,
+  text: string,
+  xMm: number,
+  heightMm: number,
+  opts?: { endQuietMm?: number },
+): BarcodeSvg | null {
   if (!elements || !elements.length) return null;
   const x = Math.max(1, Math.round(xMm / LABEL.dotMm)) * LABEL.dotMm;
   const barsMm = elements.reduce((a, b) => a + b, 0) * x;
   const quiet = Math.max(10 * x, 0.25 * heightMm);
-  const total = barsMm + quiet * 2;
+  const quietEnd = opts?.endQuietMm ?? quiet;
+  const total = barsMm + quiet + quietEnd;
   let p = quiet;
   let rects = '';
   for (let i = 0; i < elements.length; i++) {

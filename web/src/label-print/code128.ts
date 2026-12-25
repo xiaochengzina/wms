@@ -99,6 +99,6 @@ export function moduleCount(text: string): number {
 }
 
 /** 生成内联 SVG（渲染规则与 Code 93 共用 `barcode-svg.ts`） */
-export function barcodeSvg(text: string, xMm: number, heightMm: number) {
-  return renderBarcodeSvg(modules(text), sanitize(text), xMm, heightMm);
+export function barcodeSvg(text: string, xMm: number, heightMm: number, opts?: { endQuietMm?: number }) {
+  return renderBarcodeSvg(modules(text), sanitize(text), xMm, heightMm, opts);
 }

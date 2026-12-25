@@ -139,11 +139,12 @@ check(!(mid?.overflows ?? false), '18 位的内容不许顶出纸外（长边溢
  * 整条长边 − 至少留给通宽文字的那段（`budgetMm` 就是当时量到的这个上限）；
  * 2 点塞得进就给 2 点，否则 1 点，都不行就不许画。
  *
- * 用占宽验码制，不去读 SVG 结构：Code 128 的 n 位 = (11n+35) 模块，2 点 = ×0.25 + 静区 5mm、
- * 1 点 = ×0.125 + 静区 2.5mm；Code 93 同位数只有 9n+46 模块，差得远，一验就露。
+ * 用占宽验码制，不去读 SVG 结构：Code 128 的 n 位 = (11n+35) 模块，2 点 = ×0.25 + 首端静区 2.5mm、
+ * 1 点 = ×0.125 + 首端静区 1.25mm（末端静区已取消）；Code 93 同位数只有 9n+46 模块，差得远，一验就露。
  */
 const lenOf = (snap) => Math.max(snap?.barBand?.w ?? 0, snap?.barBand?.h ?? 0);
-const wantWidth = (n, dots) => +(((11 * n + 35) * dots * 0.125) + 2 * Math.max(10 * dots * 0.125, 0.875)).toFixed(2);
+// 末端静区已取消（黑条要贴到纸边与二维码对齐），所以只加一份静区
+const wantWidth = (n, dots) => +(((11 * n + 35) * dots * 0.125) + Math.max(10 * dots * 0.125, 0.875)).toFixed(2);
 const checkDensity = (snap, len) => {
   const w2 = wantWidth(len, 2);
   const w1 = wantWidth(len, 1);
@@ -180,6 +181,38 @@ checkDensity(mid, MID_SN.length);
 checkDensity(edge, EDGE_SN.length);
 checkDensity(dense, DENSE_SN.length);
 checkDensity(maxed, MAX_SN.length);
+/**
+ * 二维码尺寸分两档判，别并成一句（并成"全部恒定"会把下面那档合法的缩小报成缺陷）：
+ * - **真实形状（≤25 位）必须恒定 18.5mm** —— 锁 `LABEL.qr.fixedVersion` = v5（37 模块 × 0.5mm）。
+ *   这一条抓的是"有人把版本循环改回从 v1 起找最小"：那种退化每张都能扫出来、肉眼也看不出问题。
+ * - 载荷大到锁的大版装不下（30 位 + 价格 → 64 字节 > v5-Q 的 60）时**允许缩小**，
+ *   但仍要落在 15~18.6mm：低于 15 是手机扫不动，高于槽宽是短边装不下。
+ */
+const qrOf = (snap) => snap?.qr?.w;
+const qrReal = [a, mid, edge, dense].map(qrOf);
+check(qrReal.every((v) => typeof v === 'number'), `四张都得有二维码，实得 ${qrReal.filter((v) => typeof v === 'number').length} 张有`);
+/**
+ * 黑条的**末端静区必须为 0**（贴到纸边、与二维码同一条线），首端静区必须还在
+ * （那一头挨着文字，也是激光进枪的一侧）。他 2026-12-25 在真机 PDF 上看到的正是
+ * "末端还留 2.5mm → 黑条比二维码短一截"，而量盒子边长量不出这件事（盒子是贴边的）。
+ */
+for (const [tag, snap] of [['10 位', a], ['18 位', mid], ['30 位', maxed]]) {
+  const q = snap?.barQuietMm;
+  check(!!q, `${tag}：读不到黑条两端的静区`);
+  if (q) {
+    check(q.end <= 0.01, `${tag}：黑条末端还留 ${q.end}mm 静区（应贴到纸边，与二维码对齐）`);
+    check(q.start >= 1.2, `${tag}：黑条首端静区只剩 ${q.start}mm（文字那一头要留够）`);
+  }
+}
+check(
+  qrReal.every((v) => Math.abs(v - 18.5) <= 0.3),
+  `≤25 位的二维码必须恒定 18.5mm（锁 v5 = 37 模块 × 0.5mm），实得 ${qrReal.join(' / ')}`,
+);
+const qrMax = qrOf(maxed);
+check(
+  typeof qrMax === 'number' && qrMax >= 15 && qrMax <= 18.6,
+  `30 位（超出锁的那一版）二维码可以缩小但仍要能用，实得 ${qrMax}mm（应在 15~18.6 之间）`,
+);
 check(!(maxed?.overflows ?? false), `${MAX_SN.length} 位的内容顶出纸外了`);
 check(!maxed?.lines?.some((l) => l.cut), `${MAX_SN.length} 位时出现了被截断的行：${(maxed?.lines ?? []).filter((l) => l.cut).map((l) => l.key).join('、')}`);
 

@@ -62,6 +62,22 @@ export const PRINT_STUB = () => {
       textMm: Number(pg.querySelector('.syms')?.dataset.text ?? -1),
       narrowRounds: Number(pg.querySelector('.syms')?.dataset.narrow ?? 0),
       /**
+       * 黑条两端到盒子边的距离（毫米），从 SVG 自己的 rect 读 —— **不能拿盒子边长当黑条长度**：
+       * 他 2026-12-25 在真机 PDF 上看到的"黑条比二维码短一截"，量盒子是量不出来的（盒子是贴边的，
+       * 短的是里面的墨）。SVG 的用户单位就是毫米，`width` 属性即 `totalMm`。
+       */
+      barQuietMm: (() => {
+        const svgEl = barHost?.querySelector('svg');
+        const rects = svgEl ? [...svgEl.querySelectorAll('rect')] : [];
+        if (!svgEl || !rects.length) return null;
+        const total = parseFloat(svgEl.getAttribute('width') || '0');
+        const first = rects[0];
+        const last = rects[rects.length - 1];
+        const start = parseFloat(first.getAttribute('x') || '0');
+        const end = total - (parseFloat(last.getAttribute('x') || '0') + parseFloat(last.getAttribute('width') || '0'));
+        return { start: +start.toFixed(3), end: +end.toFixed(3) };
+      })(),
+      /**
        * 画布坐标（**未变换**那套：X = 纸短边、Y = 纸长边）。条码带是绝对定位的，
        * 不占流式高度，所以"文字有没有压到条码身上"只能靠这两组矩形判，别用 rect
        * （容器整体转了 90°，rect 的两个轴会互换）。

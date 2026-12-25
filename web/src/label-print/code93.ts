@@ -63,7 +63,12 @@ export function modules(text: string): number[] | null {
  * 生成内联 SVG。渲染规则（模块宽锁栅格、静区、尺寸单位）在 `barcode-svg.ts`，
  * 与 Code 128 共用同一份 —— 两个码制各写一遍渲染的话，"忽宽忽窄"那种错只会修好一边。
  */
-export function barcodeSvg(text: string, xMm: number, heightMm: number): BarcodeSvg | null {
+export function barcodeSvg(
+  text: string,
+  xMm: number,
+  heightMm: number,
+  opts?: { endQuietMm?: number },
+): BarcodeSvg | null {
   const data = sanitize(text);
-  return renderBarcodeSvg(modules(text), data, xMm, heightMm);
+  return renderBarcodeSvg(modules(text), data, xMm, heightMm, opts);
 }

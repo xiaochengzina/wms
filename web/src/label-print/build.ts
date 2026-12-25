@@ -30,12 +30,16 @@ import { barcodeSvg as barcodeSvg93 } from './code93';
 import { barcodeSvg as barcodeSvg128 } from './code128';
 import { fitLabel } from './fit';
 
-/** 按当前档的码制取编码器（渲染规则两边共用 `barcode-svg.ts`，不会走样） */
+/**
+ * 按当前档的码制取编码器（渲染规则两边共用 `barcode-svg.ts`，不会走样）。
+ * 末端静区给 0：条码是钉在纸的远端那一条带里的，末端那一头本来就是 2mm 空白纸边，
+ * 再留一段静区只会把黑条往回顶、和二维码对不齐（他 2026-12-25 要的"右静区取消"）。
+ */
 function barcodeSvgOf(cfg: { symbology: 'code93' | 'code128'; moduleDots: number; heightMm: number }, text: string) {
   const xMm = cfg.moduleDots * LABEL.dotMm;
   return cfg.symbology === 'code128'
-    ? barcodeSvg128(text, xMm, cfg.heightMm)
-    : barcodeSvg93(text, xMm, cfg.heightMm);
+    ? barcodeSvg128(text, xMm, cfg.heightMm, { endQuietMm: 0 })
+    : barcodeSvg93(text, xMm, cfg.heightMm, { endQuietMm: 0 });
 }
 
 let paperApplied = false;
@@ -89,7 +93,10 @@ function lineText(data: LabelData, show: LabelShow, key: string): string {
 }
 
 /**
- * 生成 QR 的内联 SVG；返回 null 表示 v1..v25 都装不下。
+ * 生成 QR 的内联 SVG；返回 null 表示从 `LABEL.qr.fixedVersion` 起一路到 v25 都装不下。
+ * **版本是锁定的**（默认 v6 = 41 模块）：这样同一摞标签上的二维码物理尺寸恒定 20.5mm，
+ * 不会因为 SN 长短在 15.4 / 16.5 / 18.1 之间跳（他 2026-12-25 要的"最大的固定尺寸"）。
+ * 载荷大到锁的那一版装不下时自动往上找，模块宽跟着缩 —— 就是"大了就缩小"。
  * 模块宽锁到 203dpi 栅格（0.125mm）的整数倍且不超槽宽 —— 和一维码同一个道理。
  */
 export function qrSvg(text: string, ec: 'L' | 'M' | 'Q' | 'H', slotMm: number) {
@@ -98,7 +105,7 @@ export function qrSvg(text: string, ec: 'L' | 'M' | 'Q' | 'H', slotMm: number) {
   // 所以自己接上 —— 与库内 CJS 那份等价，且浏览器端一定有 TextEncoder。
   qrcode.stringToBytes = (s: string) => Array.from(new TextEncoder().encode(s));
   let q: ReturnType<typeof qrcode> | null = null;
-  for (let v = 1; v <= 25 && !q; v++) {
+  for (let v = LABEL.qr.fixedVersion; v <= 25 && !q; v++) {
     try {
       const t = qrcode(v as Parameters<typeof qrcode>[0], ec);
       t.addData(text);
@@ -125,12 +132,6 @@ export function qrSvg(text: string, ec: 'L' | 'M' | 'Q' | 'H', slotMm: number) {
     `width="${size}mm" height="${size}mm" shape-rendering="crispEdges">${rects}</svg>`;
   return { svg, mm: size, modules: n };
 }
-
-/**
- * 条码最多能伸多长 = 整条长边 − 必须留给**通宽文字**的那段。
- * 文字少时按文字实际占的算（短 SN 一张都不必让宽），文字多时按这个下限保住开头几行不断行。
- */
-const FULL_TEXT_KEEP_MM = 25;
 
 /** 挑点宽：2 点优先（好扫），装不进 `capMm` 才降 1 点；连 1 点都不行返回 null */
 function pickBar(cfg: BarcodeCfg, text: string, capMm: number) {
@@ -241,13 +242,14 @@ export function buildLabel(data: LabelData, show: LabelShow): HTMLElement {
  * 量过文字之后把码组装上。必须在 `buildLabel` 的节点已挂进文档、且 `fitLabel` 跑过之后调用。
  *
  * 版式（他 2026-12-25 定的三步，画面不留空角）：
- * 1. **先当没有条码**：文字通宽排、二维码跟在文字后面。短边槽 = 内容宽 26 − 条码带 7.5
- *    = 18.5mm → 二维码 18.125mm；两侧空白与点宽无关，所以**不管几位都是这个数**，
- *    这就是他"二维码不能被挤"那条硬约束的落点；
- * 2. 条码**插进纸远端那一条带**（绝对定位，贴着纸边往回伸），长度只受"至少给通宽文字留
- *    `FULL_TEXT_KEEP_MM`"这一条限制，因此 20 位以内都能拿到推荐的 2 点；
- * 3. 只有**与这条带相交的那几行文字**让宽到 18.5mm，其余行照旧通宽 —— 空出来的角落由
- *    条码自己填，所以既不留白、也不为了条码把整栏文字压窄。
+ * 1. **先当没有条码**：文字通宽排、二维码跟在文字后面。短边槽 = 内容宽 25.9 − 条带 7.4
+ *    = 18.6mm → 二维码 **恒定 18.5mm**（版本锁在 `LABEL.qr.fixedVersion`，两侧空白又与点宽无关，
+ *    所以既不随 SN 长短跳、也不随点宽降）—— 这是"二维码不能被挤"那条硬约束的落点；
+ * 2. 条码**插进纸远端那一条带**（绝对定位，黑条末端贴着纸边那侧、与二维码同一条线，
+ *    末端静区取消），长度几乎可以给到整条长边：文字不是必须通宽，与带子相交的行会让宽下来
+ *    跟它并排（他 2026-12-25："此时 100 的长度空间还没有用完，还可以继续挤占"）；
+ * 3. **与这条带相交的那几行文字与那条分隔线**让宽到 18.6mm，其余行照旧通宽 —— 角落由条码
+ *    自己填，所以既不留白、也不为了条码把整栏文字从头到尾压窄。
  */
 export function layoutCodes(page: HTMLElement): void {
   const pending = PENDING.get(page);
@@ -271,8 +273,19 @@ export function layoutCodes(page: HTMLElement): void {
 
   // ① 文字排到哪儿了（`.syms` 的 offsetTop 减去画布内边距）
   const usedByLines = pxToMm(syms.offsetTop - padPx);
-  // ② 条码长度上限：整条长边减去"至少留给通宽文字的那段"
-  const cap = cl - gap - Math.min(usedByLines, FULL_TEXT_KEEP_MM);
+  /**
+   * ② 二维码槽 = 短边 − 条带（条带两侧空白与点宽无关，所以这个数不随点宽变）。
+   *
+   * 条码的长度上限可以给到**整条长边**：文字不是必须通宽 —— 与带子相交的行会让宽到
+   * 二维码那一栏、跟条码并排站着（他 2026-12-25 指出："此时 100 的长度空间还没有用完，
+   * 还可以继续挤占"；上一版这里写死"至少留 25mm 通宽文字"，于是 22 位就白降到 1 点）。
+   * 只有一种情况要往回扣：全部让宽之后「文字 + 二维码」仍塞不进长边，那超出的一段留给文字
+   * —— 否则 fit 只能截断行，**标签缺型号比条码降密度更糟**。
+   * 让宽后的行高按"栏宽与行高成反比"估（折行粒度是粗的，但这里只用来定一个上限）。
+   */
+  const slot = cw - (barcodeBandMm(cfg) + cfg.gapToQrMm);
+  const overflow = Math.max(0, usedByLines * (cw / slot) + slot + gap - cl);
+  const cap = cl - gap - overflow;
   syms.dataset.text = usedByLines.toFixed(1);
   syms.dataset.budget = cap.toFixed(1);
 
@@ -292,13 +305,13 @@ export function layoutCodes(page: HTMLElement): void {
     else syms.dataset.dots = String(bar.dots);
   }
 
-  // ③ 二维码：槽 = 短边剩下整段（按条码**实际**点宽扣带，没条码就全给它的）
-  const band = bar ? barcodeBandMm({ ...cfg, moduleDots: bar.dots }) + cfg.gapToQrMm : 0;
-  const slot = cw - band;
+  // ③ 二维码：有条码时用 ② 算好的槽（两侧空白与点宽无关，所以点宽降不降都是这个数）；
+  //    没条码时整条短边都归它
+  const qrSlot = bar ? slot : cw;
   if (show.qr) {
-    if (slot <= 0) warn.push('短边没有余量给二维码了，二维码没生成');
+    if (qrSlot <= 0) warn.push('短边没有余量给二维码了，二维码没生成');
     else {
-      const r = qrSvg(qrText(data.sn, data.priceYuan), LABEL.qr.ec, slot);
+      const r = qrSvg(qrText(data.sn, data.priceYuan), LABEL.qr.ec, qrSlot);
       if (!r) warn.push('二维码内容超出 v25 容量，已跳过二维码');
       else {
         // 包一层 `.qr-wrap` 是给自检一个稳定锚点（`.syms > svg` 在只画一维码时会指错元素）
