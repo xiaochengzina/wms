@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import '../label-print/label.css';
 import { LABEL, type LabelData, type LabelShow } from '../label';
-import { buildLabel } from '../label-print/build';
+import { buildLabel, layoutCodes } from '../label-print/build';
 import { fitLabel } from '../label-print/fit';
 import { useLabelPrefs, type LabelPrefs } from '../label-print/prefs';
 
@@ -42,6 +42,10 @@ function LabelSheet({ data, show }: { data: LabelData; show: LabelShow }) {
     if (!el) return;
     const page = buildLabel(data, show);
     el.replaceChildren(page);
+    // 先 fit 一次把字号定下来，才能量出"文字占了长边多少"；
+    // 码组装上之后再 fit 一次，让空白摊进行间距（顺序反了条码会按错的预算去配）
+    fitLabel(page, false);
+    layoutCodes(page);
     fitLabel(page);
   }, [data, show]);
   return <div ref={host} />;

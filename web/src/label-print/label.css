@@ -47,6 +47,7 @@
   overflow: hidden;
   transform-origin: 0 0;
 }
+
 /* 画布原点在 (0, 纸高−画布高)：rot90 往右下折，rot270 往左上折 */
 .rot90 {
   transform: rotate(90deg) translate(calc(var(--canvasH) - var(--pageH)), calc(-1 * var(--canvasH)));
@@ -70,25 +71,29 @@
   margin: 0;
 }
 
-/* 码组：条码与二维码打包成一个块，内部固定间距——分开排会被 fit 的
-   space-between 摊到两端、彼此贴住（皮肤实测踩过） */
+/* 码组：流里只有二维码（跟在文字后面，位置与"没有条码"时一样）；一维码见下面 `.bar-rot`。
+   画布整体转了 90°，所以画布 X = 纸短边、Y = 纸长边。 */
 .syms {
   flex: none;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 2.5mm;
 }
 .syms svg {
   display: block;
 }
+.qr-wrap {
+  flex: none;
+}
 
 /* 「完整 SN」档：一维码自身转 90°，长度沿画布高（= 纸的 100mm 长边）走。
-   外层 .bar-rot 由 build.ts 按"转置后的外形"占位（宽 = 条高 + 上下静区，高 = 条码长度），
+   它**不参与流式排版**（绝对定位在纸的远端、二维码对侧那条带里）：
+   2026-12-25 定的三步版式 —— 先当没有条码排文字与二维码，再把条码插进这条带，
+   只让与它相交的几行文字改宽度（`build.ts` 的 `narrowCrossedLines`）。
+   这样角落由条码自己填掉，既不留白、也不为它把整栏文字压窄。
+   外层 .bar-rot 由 build.ts 按"转置后的外形"占位（宽 = 条高 + 上下留白，高 = 条码长度），
    里面的 SVG 只做旋转 —— 不这么拆的话，flex 会按未旋转的宽去排它，短边直接被撑爆。 */
 .bar-rot {
-  position: relative;
-  flex: none;
+  position: absolute;
+  right: var(--labelPad);
+  bottom: var(--labelPad);
 }
 .bar-rot svg {
   position: absolute;

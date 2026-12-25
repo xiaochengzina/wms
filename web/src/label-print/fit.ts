@@ -56,7 +56,7 @@ export function textPx(text: string, family: string, weight: string, sizePt: num
 }
 
 /**
- * 内容自然高度与可用长度（= 纸短边 − 上下内边距，100×30 纸上约 26mm）。
+ * 内容自然高度与可用长度（= 画布高 − 上下内边距 = 纸长边减边距，100×30 纸上约 97mm）。
  * 不能用 scrollHeight：内容比盒子短时 scrollHeight 恒等于 clientHeight，
  * 量不出「还剩多少空白」，撑满就永远不会触发。这里用首尾子元素的偏移来算。
  */
@@ -93,6 +93,12 @@ function applyWidthFit(lines: HTMLElement[], avail: number, factor: number): Fit
     const wrap = Number(el.dataset.wrap) * factor;
     const full = el.dataset.full || '';
     const key = el.dataset.key || '';
+    // 让宽行：条码带压在纸远端那一条，只有与它相交的行才改用一个更窄的可用宽
+    // （`label-print/build.ts` 的 `narrowCrossedLines` 标的）。
+    // **必须同时把盒子宽度也收窄**：只按窄宽度算字号的话，一旦这行折行，
+    // 文字照样会排满 27mm 的盒子、压到条码身上（第一版实测就是这样重叠的）。
+    const a = lineAvailPx(el, avail);
+    el.style.width = el.dataset.availMm ? `${Number(el.dataset.availMm).toFixed(3)}mm` : '';
 
     if (!full) {
       el.textContent = '';
@@ -116,9 +122,9 @@ function applyWidthFit(lines: HTMLElement[], avail: number, factor: number): Fit
     // 避免几十次试探（批量打印几十行时会明显卡）
     let size = base;
     const w = textPx(full, family, weight, size);
-    if (w > avail + 0.3) size = Math.max(wrap, ((size * avail) / w) * 0.99);
+    if (w > a + 0.3) size = Math.max(wrap, ((size * a) / w) * 0.99);
     let wrapped = false;
-    if (textPx(full, family, weight, size) > avail + 0.3) {
+    if (textPx(full, family, weight, size) > a + 0.3) {
       wrapped = true;
       el.style.whiteSpace = 'normal'; // 换行，高度由流式布局自然撑开
     }
@@ -126,6 +132,12 @@ function applyWidthFit(lines: HTMLElement[], avail: number, factor: number): Fit
     report.push({ key, base, size, wrapped });
   }
   return report;
+}
+
+/** 这一行的可用宽度（像素）：标了 `data-avail-mm` 的行让给条码带，其余用整栏宽 */
+function lineAvailPx(el: HTMLElement, fallback: number): number {
+  const mm = Number(el.dataset.availMm);
+  return mm > 0 ? (mm * 96) / 25.4 : fallback;
 }
 
 /** 把一行截成「单行 + 省略号」，是当前字号下能放下的最长前缀 */
@@ -162,22 +174,29 @@ function cutLine(el: HTMLElement, avail: number): void {
  *
  * 预览和打印走的是同一套计算（都在未缩放的树里量），所以「所见即所打」，不用等帧。
  */
+/**
+ * 缩到这儿仍放不下就停止缩字号、改为截断加省略号。
+ * （2026-12-25 之前 `build.ts` 还拿它算"条码最多能腾出多长"；那一版改成条码钉在纸远端
+ * 那条带里之后就不需要了，别把它再引回去当几何预算用。）
+ */
+const MIN_FIT_FACTOR = 0.55;
+
 export function fitLabel(page: HTMLElement, fill = true): FitResult {
-  const portrait = page.querySelector<HTMLElement>('.portrait')!;
+  const lane = page.querySelector<HTMLElement>('.portrait')!;
   const lines = [...page.querySelectorAll<HTMLElement>('.ln')];
-  const avail = availPx(portrait);
+  const avail = availPx(lane);
   let factor = 1;
   let report: FitLine[] = [];
 
   const apply = (f: number) => {
     report = applyWidthFit(lines, avail, f);
-    portrait.style.gap = `${(gapBaseMm() * Math.min(f, 1.35)).toFixed(3)}mm`;
-    portrait.style.justifyContent = 'flex-start';
+    lane.style.gap = `${(gapBaseMm() * Math.min(f, 1.35)).toFixed(3)}mm`;
+    lane.style.justifyContent = 'flex-start';
   };
 
   apply(1);
 
-  if (fill && countWrapped(lines) === 0 && !overflows(portrait)) {
+  if (fill && countWrapped(lines) === 0 && !overflows(lane)) {
     // 放大：只接受「不折行、也不超出」的系数，二分找最大可用值。
     // 宁可字号停在 1.2 倍、把剩下的空白摊进行间距，也不要为了撑大而把
     // 「CPU R7-7840」这种词拆成两行——那才是真的难看。
@@ -186,7 +205,7 @@ export function fitLabel(page: HTMLElement, fill = true): FitResult {
     for (let i = 0; i < 10 && hi - lo > 0.02; i++) {
       const mid = (lo + hi) / 2;
       apply(mid);
-      if (countWrapped(lines) === 0 && !overflows(portrait)) lo = mid;
+      if (countWrapped(lines) === 0 && !overflows(lane)) lo = mid;
       else hi = mid;
     }
     factor = lo;
@@ -194,13 +213,13 @@ export function fitLabel(page: HTMLElement, fill = true): FitResult {
 
   apply(factor);
 
-  if (overflows(portrait)) {
-    let lo = 0.55;
+  if (overflows(lane)) {
+    let lo = MIN_FIT_FACTOR;
     let hi = factor;
     for (let i = 0; i < 10 && hi - lo > 0.02; i++) {
       const mid = (lo + hi) / 2;
       apply(mid);
-      if (!overflows(portrait)) lo = mid;
+      if (!overflows(lane)) lo = mid;
       else hi = mid;
     }
     factor = lo;
@@ -209,19 +228,21 @@ export function fitLabel(page: HTMLElement, fill = true): FitResult {
 
   // 还是超出 → 逐行截断兜底
   let guard = 0;
-  while (overflows(portrait) && guard++ < 12) {
+  while (overflows(lane) && guard++ < 12) {
     const victim = lines
       .filter((el) => el.dataset.full && !el.dataset.cut)
       .sort((a, b) => b.offsetHeight - a.offsetHeight)[0];
     if (!victim) break;
-    cutLine(victim, avail);
+    cutLine(victim, lineAvailPx(victim, avail));
     apply(factor);
   }
 
-  const box = contentBox(portrait);
+  const box = contentBox(lane);
   const slack = box.avail - box.natural;
-  const spread = fill && slack > 2 && !overflows(portrait);
-  if (spread) portrait.style.justifyContent = 'space-between';
+  // 空白摊进行间距；码组是画布的最后一个子元素，space-between 会把整组顶到纸的那一头
+  // （条码因此贴着纸边伸，文字留在起笔那头）
+  const spread = fill && slack > 2 && !overflows(lane);
+  if (spread) lane.style.justifyContent = 'space-between';
 
   return { lines: report, factor, spread, overflow: box.natural > box.avail + 0.6 };
 }

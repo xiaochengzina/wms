@@ -11,20 +11,27 @@
  *    所以所有内容都是纯黑 #000，靠字号和粗细区分层次。
  * 2. 普通热敏打印机是 203dpi（约 8 点/毫米），1pt 的字大约 3 个点高。字号小于 5pt
  *    笔画会断；`LINES[].floor` 就是这条下限，fit 缩到 floor 仍放不下才截断。
- * 3. 一维码能放多少位，取决于**它的模块方向落在纸的哪条边**（2026-12-22 改过一次，别再改回去）：
- *    - 横着排（模块方向 = 短边，内容宽 30 − 2×1.5 = 27mm）：Code 93 每字符 9 模块、起停+双校验符
- *      再占 46 模块，2 点（0.25mm）模块宽下 **27mm 只装得下 6 个字符**（含静区已是 27.75mm，
- *      靠安全边距吸收）。这就是旧版 `maxLen: 6` 的由来 —— 它是几何上限，不是保守策略。
- *    - 现在：一维码**自身转 90°**，模块方向改走长边（内容长 100 − 2×1.5 = 97mm），
- *      短边方向只吃「条高 + 上下静区」= 3.5 + 2×2.5 = 8.5mm，与二维码相加仍在 27mm 内。
- *      长边能放多少位由 `barcodeMaxLen(cfg, 预算)` 反解：给一维码留 62mm（97 减掉文字栈约 35）
- *      → **Code 128 = 17 位**（每字符 11 模块）、Code 93 = 20 位（每字符 9 模块）。
- *      默认档选 Code 128 是因为**很多廉价激光枪默认不开 Code 93**，而 128 默认就开。
- *      再长就退化成一行提示文字（见 `barcode.maxLen`）——那条路径仍然必须有，别删。
- *      `label-check` 用 17 位与 18 位各跑一遍钉住这个数：17 必须画得出、18 必须退化。
- *    二维码大小由短边剩余决定：27 − 8.5 = 18.5mm 的槽，按 0.125mm 栅格取整后 **18.125mm**
- *    （真 payload 是 v3 = 29 模块 → 模块宽 0.625mm = 5 点，手机与扫码枪都够）。
- *    下一档要 21.75mm 的槽，等于把条高压到 0.25mm —— 所以 18.125mm 是这条布局的上限。
+ * 3. 一维码是**自身转 90°** 排的（2026-12-22 从横放改过来的，别再改回去）：模块方向走纸的长边
+ *    （内容长 100 − 2×1.5 = 97mm），短边只吃 8.5mm —— 那是 `.bar-rot` 盒子给的
+ *    「条高 3.5 + 上下留白 2.5×2」，SVG 本身只画 3.5mm 高的条（ANSI 的静区要求只在条码
+ *    两端的扫描方向，条高那两个方向不需要；这 5mm 要不要换成更高的条，见 CHANGELOG 待办 C1）。
+ *    横放时模块方向落在 27mm 的短边上：Code 93 每字符 9 模块、起停 + 双校验符再占 46 模块，
+ *    2 点（0.25mm）下 **27mm 只装得下 6 个字符**（含静区已是 27.75mm，靠安全边距吸收）——
+ *    旧版 `maxLen: 6` 就是这么来的，它是几何上限，不是保守策略。
+ *    现在能放多少位**不写死**，也不跟文字抢同一段长度（他 2026-12-25 把算法讲了一遍：
+ *    "先当条形码没有一样先排版，然后插入条形码，只挤占会影响的元素文字排版空间"）：
+ *    条码**绝对定位钉在纸的远端那一条带**里，往回伸多长只看一条限制 —— 至少给通宽文字留
+ *    `label-print/build.ts` 的 `FULL_TEXT_KEEP_MM`。所以点宽只看纸（Code 128 = 固定 35 模块
+ *    + 每字符 11 模块）：2 点（0.25mm）装得进这个上限就给 2 点，**实测 20 位以内都是 2 点**；
+ *    装不进才降 1 点（0.125mm，低于 ANSI 建议的 0.191mm，30 位实测 48.13mm）；
+ *    连 1 点都不行、或超过 `barcode.maxLen`（30 = 实际最长 18 位 + 余量）就退化成一行提示文字
+ *    —— 这条路径必须有，别删。与条码带在长边方向相交的那几行文字**让宽**到二维码那一栏的
+ *    宽度（其余行照旧通宽），所以画面不留空角，也不必为条码把整栏文字压窄。
+ *    默认码制选 Code 128 是因为**很多廉价激光枪默认不开 Code 93**，而 128 默认就开。
+ *    二维码与条码**共用短边那一段**（8.5 + 18.5 = 26.6 ≤ 27），槽宽按 0.125mm 栅格取整后
+ *    **18.125mm**（降到 1 点时条码带只有 6mm，槽跟着放宽到 21mm → 二维码 20.5mm）；
+ *    它不吃长边、也不论文字多少都不缩 —— 他 2026-12-25 的硬约束是"二维码不能被挤"。
+ *    真 payload 是 v3 = 29 模块 → 模块宽 0.625mm = 5 点，手机与扫码枪都够。
  *
  * 【mm 数只有一处事实源】
  * 这里的数字会在建标签时写进 `:root` 的 CSS 变量（见 `label-print/build.ts` 的
@@ -107,10 +114,8 @@ export interface BarcodeCfg {
   maxLen: number;
   /** 首选模块宽 = 几个点（2 点 = 0.25mm，203dpi 下能稳定识读的推荐值） */
   moduleDots: number;
-  /** 位数多到 2 点放不下时降到 1 点（0.125mm，低于 ANSI 的 0.191mm 建议但印得出来） */
+  /** 2 点腾不出长度时降到它（1 点 = 0.125mm，低于 ANSI 的 0.191mm 建议但印得出来） */
   minModuleDots: number;
-  /** 2 点能容纳的最大位数（超过就降到 minModuleDots） */
-  denseLenLimit: number;
   /** 条高（毫米）。3.5mm 按"激光是一条线扫过去"定的；ANSI 建议手持枪最低 6.35mm，偏矮 */
   heightMm: number;
   /** 一维码自身转 90°，长度沿纸长边（旧版横放档已在 0.2.1 删除） */
@@ -134,11 +139,6 @@ export const LABEL_LAYOUT: { paddingMm: number; barcode: BarcodeCfg } = {
     maxLen: 30,
     moduleDots: 2,
     minModuleDots: 1,
-    /**
-     * 20 = 公式给的 17 放宽到实测值：fit.ts 会把文字缩到下限（6pt）给条码让路，
-     * 实测 20 位（含静区 68.7mm）放得下且不截断；21~30 位降到 1 点。
-     */
-    denseLenLimit: 20,
     heightMm: 3.5,
     alongLongEdge: true,
     gapToQrMm: 0,
@@ -217,9 +217,11 @@ export function barcodeText(sn: string): string {
 }
 
 /**
- * 一维码在**短边方向**吃掉多宽 = 条高 + 上下静区。
- * 静区按 ANSI 的 max(10X, 25% 条高)：2 点模块宽下 10X = 2.5mm，比 25% 条高（0.875mm）大，
- * 所以 `full` 档是 3.5 + 2×2.5 = 8.5mm。`label-print/build.ts` 用它算二维码槽宽，
+ * 一维码在**短边方向**吃掉多宽 = 条高 + 上下留白（各取一个静区的量）。
+ * 留白按 ANSI 的 max(10X, 25% 条高)：2 点模块宽下 10X = 2.5mm，比 25% 条高（0.875mm）大，
+ * 所以是 3.5 + 2×2.5 = 8.5mm。SVG 本身只画 3.5mm 高的条（ANSI 的静区只要求条码两端），
+ * 这 5mm 是**留给旁边文字与二维码的呼吸位**，不是印出来的东西。
+ * `label-print/build.ts` 用它算二维码槽宽与让宽行的可用宽，
  * `scripts/label-shot.mjs` 用它算"短边装不装得下"—— 同一件事不许有第二份算法。
  */
 export function barcodeBandMm(cfg: BarcodeCfg = labelTemplate().barcode): number {
@@ -228,42 +230,11 @@ export function barcodeBandMm(cfg: BarcodeCfg = labelTemplate().barcode): number
 
 /**
  * 一维码两端的静区（毫米）= ANSI 的 max(10X, 25% 条高)。
- * 叠放档里二维码要**让开这一段**才能和第一条黑条起笔齐平
- * （他 2026-12-22 实机看图提的就是这个：两者各贴各的边，看着是歪的）。
+ * 它已经算在 `totalMm` 里（`barcode-svg.ts` 画在两端），所以条码"占多长"必须带上它；
+ * 短边方向的 `barcodeBandMm` 也按这个量各留一份空白，让旁边的文字不至于贴着黑条。
  */
 export function barcodeQuietMm(cfg: BarcodeCfg = labelTemplate().barcode): number {
   return Math.max(10 * cfg.moduleDots * LABEL.dotMm, 0.25 * cfg.heightMm);
-}
-
-/**
- * 按位数选模块宽：≤ `denseLenLimit` 用首选宽度（2 点，好扫），
- * 更长的降到 `minModuleDots`（1 点，能印但更难扫），再长就交给调用方退化。
- *
- * 为什么这样切：Code 128 的 30 位在 2 点下要 96.25mm，等于把整条 100mm 长边全给条码，
- * 文字与二维码无处安放；降到 1 点只要 50.6mm。真实序列号最长 18 位（2 点区，63.25mm），
- * 所以**这台机器实际打出来的码仍然是好扫的 2 点**，30 位只是"再长也不至于印不出"的兜底。
- */
-export function barcodeDotsFor(cfg: BarcodeCfg, len: number): number {
-  if (cfg.minModuleDots && cfg.denseLenLimit && len > cfg.denseLenLimit) return cfg.minModuleDots;
-  return cfg.moduleDots;
-}
-
-/**
- * 一维码最多能编几个字符 —— 由几何反解，不是拍脑袋：
- * - Code 93：总模块 = 46（起停 + 双校验符）+ 9 × 位数
- * - Code 128：总模块 = 35（起始 + 校验 + 终止 13）+ 11 × 位数
- * 占宽 = 总模块 × 模块宽 + 两端静区，反解 `n = (⌊(预算 − 2×静区)/模块宽⌋ − 常数) / 每字符模块`。
- *
- * 叠放档给一维码的预算是 **62mm**（长边 97 减掉文字栈约 35）→ Code 128 得 **17 位**、
- * Code 93 得 20 位。旧版横放档按公式只有 4 位，但实测 6 位（27.75mm）能被两侧安全边距吸收，
- * 所以那一档保留经验值 6 —— 它本来就不是给人装长 SN 用的。
- */
-export function barcodeMaxLen(cfg: BarcodeCfg, budgetMm: number): number {
-  const x = cfg.moduleDots * LABEL.dotMm;
-  const quiet = barcodeQuietMm(cfg);
-  const usable = Math.floor((budgetMm - 2 * quiet) / x);
-  const [fixed, perChar] = cfg.symbology === 'code128' ? [35, 11] : [46, 9];
-  return Math.max(1, Math.floor((usable - fixed) / perChar));
 }
 
 /**

@@ -4,7 +4,8 @@
  * 守住的几件事：
  *   - 一张标签只占一页（多页 = 同一张纸重复打印）
  *   - 纸面行集与设置页三项开关一致（默认只印 6 行，勾了才多）
- *   - 完整 SN（10 位，真实形状）出一维码；超过 12 位的 SN 走"提示行"而不是硬画一条扫不出来的码
+ *   - 一维码的点宽按**当时量到的预算**现算（2 点优先，塞不进"文字之后"就让文字缩，缩到底仍
+ *     不够才降 1 点）；超过 `barcode.maxLen`（30 位）走"提示行"而不是硬画一条扫不出来的码
  *     （2026-12-22 之前这条写的是"短 SN 出码、超 6 位退化"—— 那是横放档的几何上限，
  *     改成转置档后如果还用 6 位 SN 测，maxLen 被改回 6 也照样全绿）
  *   - 二维码恒在，且模块宽锁在 203dpi 栅格上
@@ -116,7 +117,7 @@ check(b?.lines.some((l) => l.key === 'price' && l.text.includes('¥3,800')), '�
 check(!b?.lines.some((l) => l.cut), '九行仍然放得下（100×30 纸）');
 
 // ---------------------------------------------------------------- ③ 长 SN：20 位仍画得出、21 位才退化
-console.log('\n③ 18 位（他实际最长）与 20 位用 2 点、25/30 位降到 1 点、31 位才退化');
+console.log('\n③ 点宽按当时量到的预算现算（判据见 checkDensity），只有超过 maxLen 的 31 位才退化成提示行');
 // 上一步跳去了设置页与单据中心，回到入库页再走一次粘贴入库
 await page.locator('.ant-menu-item', { hasText: '收货入库' }).first().click();
 await page.getByText('粘贴 Excel 里的一整行').first().waitFor({ timeout: 45_000 });
@@ -130,48 +131,57 @@ check(!(edge?.overflows ?? false), `${EDGE_SN.length} 位的内容顶出纸外�
 console.log(`  20 位时最小字号 ${Math.min(...(edge?.lines ?? []).map((l) => parseFloat(l.pt) || 99)).toFixed(2)}pt（热敏纸下限约 5pt），条码长 ${Math.max(edge?.barBand?.w ?? 0, edge?.barBand?.h ?? 0)}mm`);
 check(!edge?.lines?.some((l) => l.cut), `${EDGE_SN.length} 位时出现了被截断的行：${(edge?.lines ?? []).filter((l) => l.cut).map((l) => l.key).join('、')}`);
 check(!mid?.lines?.some((l) => l.key === '条码'), '画出了一维码就不该再有"未生成条码"那一行');
-check(!!mid?.qr, '17 位时二维码仍然在');
-check(!(mid?.overflows ?? false), '17 位的内容不许顶出纸外（长边溢出说明预算算错）');
+check(!!mid?.qr, '18 位时二维码仍然在');
+check(!(mid?.overflows ?? false), '18 位的内容不许顶出纸外（长边溢出说明预算算错）');
 /**
- * 码制确实在用 Code 128 —— 用占宽验，不去读 SVG 结构：
- * 128B 是 11×位数 + 35 模块，93 是 9×位数 + 46；2 点模块宽 + 两端静区 2.5mm 下
- * 17 位分别是 60.5mm 与 54.75mm，差 5.75mm，足够区分。
- */
-const want128 = +(((11 * MID_SN.length + 35) * 0.25) + 5).toFixed(2);
-// 打印容器整体转了 90°，getBoundingClientRect 给的是轴对齐外接框 → 长度落在 w 还是 h
-// 取决于旋转方向，所以取两者里大的那个
-const barLen = Math.max(mid?.barBand?.w ?? 0, mid?.barBand?.h ?? 0);
-check(
-  barLen > 0 && Math.abs(barLen - want128) <= 0.6,
-  `一维码长度 ${barLen}mm，Code 128 的 17 位应为 ${want128}mm（Code 93 会是 54.75mm）`,
-);
-
-const dense = await inboundRow(page, row(MODEL_B, DENSE_SN));
-const maxed = await inboundRow(page, row(MODEL_A, MAX_SN));
-/**
- * 密度自适应：≤20 位用 2 点（0.25mm，推荐），21~30 位降到 1 点（0.125mm，能印但更难扫）。
- * 用占宽验，不去读 SVG 结构：128 的 n 位 = (11n+35) 模块，
- * 2 点 = ×0.25 + 静区 5mm；1 点 = ×0.125 + 静区 2.5mm。两者差一倍以上，足够区分。
+ * 点宽的判据 = `label-print/build.ts` 那条规则的另一种写法，**不写死"几位该几点"**
+ * （写死的数字换一种纸、换一行文案就假红）。规则：条码带钉在纸的远端，长度上限 =
+ * 整条长边 − 至少留给通宽文字的那段（`budgetMm` 就是当时量到的这个上限）；
+ * 2 点塞得进就给 2 点，否则 1 点，都不行就不许画。
+ *
+ * 用占宽验码制，不去读 SVG 结构：Code 128 的 n 位 = (11n+35) 模块，2 点 = ×0.25 + 静区 5mm、
+ * 1 点 = ×0.125 + 静区 2.5mm；Code 93 同位数只有 9n+46 模块，差得远，一验就露。
  */
 const lenOf = (snap) => Math.max(snap?.barBand?.w ?? 0, snap?.barBand?.h ?? 0);
 const wantWidth = (n, dots) => +(((11 * n + 35) * dots * 0.125) + 2 * Math.max(10 * dots * 0.125, 0.875)).toFixed(2);
-check(!!dense?.barcode, `${DENSE_SN.length} 位（降到 1 点）必须仍然画得出一维码`);
-check(
-  Math.abs(lenOf(dense) - wantWidth(DENSE_SN.length, 1)) <= 0.8,
-  `${DENSE_SN.length} 位的条码宽 ${lenOf(dense)}mm，1 点应为 ${wantWidth(DENSE_SN.length, 1)}mm（2 点是 ${wantWidth(DENSE_SN.length, 2)}mm，塞不下）`,
-);
-check(!!maxed?.barcode, `${MAX_SN.length} 位（maxLen 本身）必须画得出一维码`);
-check(
-  Math.abs(lenOf(maxed) - wantWidth(MAX_SN.length, 1)) <= 0.8,
-  `${MAX_SN.length} 位的条码宽 ${lenOf(maxed)}mm，1 点应为 ${wantWidth(MAX_SN.length, 1)}mm`,
-);
+const checkDensity = (snap, len) => {
+  const w2 = wantWidth(len, 2);
+  const w1 = wantWidth(len, 1);
+  const want = w2 <= snap.budgetMm ? 2 : w1 <= snap.budgetMm ? 1 : 0;
+  check(
+    snap.dots === want,
+    `${len} 位在上限 ${snap.budgetMm}mm（文字 ${snap.textMm}mm）里应给 ${want} 点，实得 ${snap.dots} 点：2 点要 ${w2}mm、1 点要 ${w1}mm`,
+  );
+  check(!!snap.barcode === want > 0, `${len} 位：${want > 0 ? '必须画得出一维码' : '不该硬画一条扫不出来的码'}`);
+  if (want) {
+    check(
+      Math.abs(lenOf(snap) - wantWidth(len, want)) <= 0.8,
+      `${len} 位的条码长 ${lenOf(snap)}mm，${want} 点应为 ${wantWidth(len, want)}mm`,
+    );
+  }
+  /**
+   * 条码带钉在纸远端那一条，**与它相交的文字行必须已经让宽** —— 压上去就是印出一坨糊的。
+   * 这条判据抓的是"让宽迭代没收敛 / 让宽算错了可用宽度"，屏幕上看不出来，只有量矩形才知道。
+   */
+  const rects = snap.lineRects ?? [];
+  if (snap.barRect) {
+    const hit = rects.filter((l) => l.top + l.h > snap.barRect.top && l.w > snap.barRect.left + 0.3);
+    check(
+      hit.length === 0,
+      `${len} 位：${hit.length} 行文字压到条码带上（${hit.map((h) => `${h.key} 宽 ${h.w}mm > 带边 ${snap.barRect.left}mm`).join('、')}）`,
+    );
+    const over = rects.filter((l) => l.avail && l.w > Number(l.avail) + 0.3);
+    check(over.length === 0, `${len} 位：让宽的行仍超出可用宽 ${over.map((o) => `${o.key} ${o.w}>${o.avail}`).join('、')}`);
+  }
+};
+const dense = await inboundRow(page, row(MODEL_B, DENSE_SN));
+const maxed = await inboundRow(page, row(MODEL_A, MAX_SN));
+checkDensity(mid, MID_SN.length);
+checkDensity(edge, EDGE_SN.length);
+checkDensity(dense, DENSE_SN.length);
+checkDensity(maxed, MAX_SN.length);
 check(!(maxed?.overflows ?? false), `${MAX_SN.length} 位的内容顶出纸外了`);
 check(!maxed?.lines?.some((l) => l.cut), `${MAX_SN.length} 位时出现了被截断的行：${(maxed?.lines ?? []).filter((l) => l.cut).map((l) => l.key).join('、')}`);
-// 20 位仍应是 2 点（他实际最长 18 位，落在推荐密度区）
-check(
-  Math.abs(lenOf(edge) - wantWidth(EDGE_SN.length, 2)) <= 0.8,
-  `${EDGE_SN.length} 位的条码宽 ${lenOf(edge)}mm，2 点应为 ${wantWidth(EDGE_SN.length, 2)}mm（不该提前降到 1 点）`,
-);
 
 const c = await inboundRow(page, row(MODEL_B, LONG_SN));
 console.log(`  ${LONG_SN.length} 位：一维码 ${c?.barcode ? '画了' : '没画'}；warn ${c?.warn || '(无)'}`);

@@ -1,14 +1,18 @@
 /**
- * 建一张标签：竖版 30×100 画布 → 行 → 分隔线 → 码组，排完交给 fit.ts 自适应。
+ * 建一张标签：竖版 30×100 画布 → 文字行 → 码组，排完交给 fit.ts 自适应。
  *
- * 这里只**建 DOM 并量纸**，不做缩放（缩放是 fitLabel 的事，调用方负责在它之后跑）。
+ * 分两步是 2026-12-25 定的：
+ * 1. `buildLabel` 只排文字，留一个空的 `.syms` 占位；
+ * 2. `layoutCodes` 在**已经量过文字实际占掉多长**之后才生成码组 —— 一维码能伸多长
+ *    取决于剩下的那段，而不是先划一条通长的带把文字压窄。
+ *    调用顺序必须是 建 → 挂进文档 → fit → layoutCodes → 再 fit（量不到就不配码）。
+ *
  * mm 数全部来自 `web/src/label.ts` 的 LABEL：applyPaper 把它们写进 :root 的 CSS 变量，
  * label.css 里同名变量只是兜底，@page 也从这里生成 —— 换纸不需要改第二个地方。
  */
 import qrcode from 'qrcode-generator';
 import {
   barcodeBandMm,
-  barcodeDotsFor,
   barcodeText,
   FONT_MONO,
   FONT_SANS,
@@ -18,11 +22,13 @@ import {
   labelTemplate,
   LINES,
   qrText,
+  type BarcodeCfg,
   type LabelData,
   type LabelShow,
 } from '../label';
 import { barcodeSvg as barcodeSvg93 } from './code93';
 import { barcodeSvg as barcodeSvg128 } from './code128';
+import { fitLabel } from './fit';
 
 /** 按当前档的码制取编码器（渲染规则两边共用 `barcode-svg.ts`，不会走样） */
 function barcodeSvgOf(cfg: { symbology: 'code93' | 'code128'; moduleDots: number; heightMm: number }, text: string) {
@@ -54,9 +60,14 @@ export function applyPaper(): void {
   paperApplied = true;
 }
 
-/** 内容区宽（毫米）= 纸短边 − 2×内边距。码组与行的可用宽度都受它限制 */
+/** 内容区长（毫米）= 纸短边 − 2×内边距。文字行宽与码组的短边预算都受它限制 */
 function contentWidthMm(): number {
   return LABEL.heightMm - 2 * labelTemplate().paddingMm;
+}
+
+/** 内容区长（毫米）= 纸长边 − 2×内边距。文字 + 码组的总长度预算 */
+function contentLengthMm(): number {
+  return LABEL.widthMm - 2 * labelTemplate().paddingMm;
 }
 
 /** 一维码放不下的兜底文字（它自己会走 fit 逐级缩字号，绝不会印到纸外） */
@@ -125,116 +136,57 @@ export function qrSvg(text: string, ec: 'L' | 'M' | 'Q' | 'H', slotMm: number) {
   return { svg, mm: size, modules: n };
 }
 
-function buildSymbols(data: LabelData, show: LabelShow, skipped: string[]): HTMLElement | DocumentFragment | null {
-  if (!show.qr && !show.barcode) return null;
-  const contentW = contentWidthMm();
-  if (contentW <= 0) return null;
-  const cfg = labelTemplate().barcode;
-  /**
-   * 一维码转 90° 时，短边方向先被它吃掉一条带（条高 + 上下静区），
-   * 二维码只能用剩下的那段 —— 这就是"完整 SN 与 18mm 二维码能同张共存"的全部代价分配。
-   *
-   * **先定序列号与模块宽，再算条带**：静区 = max(10X, 25% 条高) 随模块宽变
-   * （2 点时 2.5mm、1 点时 1.25mm），所以条带宽度也跟着变 —— 超长号降到 1 点后
-   * 二维码反而能更大一点。顺序写反会得到"按 2 点留了 8.5mm、实际只用了 6mm"的空带。
-   */
-  const stacked = show.barcode && cfg.alongLongEdge;
-  const barText = show.barcode ? barcodeText(data.sn) : '';
-  const eff: typeof cfg = { ...cfg, moduleDots: barText ? barcodeDotsFor(cfg, barText.length) : cfg.moduleDots };
-  const band = stacked ? barcodeBandMm(eff) + eff.gapToQrMm : 0;
-  const slot = contentW - band;
+/**
+ * 条码最多能伸多长 = 整条长边 − 必须留给**通宽文字**的那段。
+ * 文字少时按文字实际占的算（短 SN 一张都不必让宽），文字多时按这个下限保住开头几行不断行。
+ */
+const FULL_TEXT_KEEP_MM = 25;
 
-  const g = document.createElement('div');
-  g.className = 'syms';
-  g.style.width = `${contentW.toFixed(2)}mm`;
-  // 静区本身就是间隔，另留间距只是从二维码身上扣肉（见 label.ts 注意事项 3）
-  if (stacked) {
-    g.style.gap = `${eff.gapToQrMm}mm`;
-    /**
-     * **叠放靠的是画布横排**：画布整体转了 90°，所以画布的 X 轴 = 纸的短边、画布的 Y 轴 = 纸的长边。
-     * `.syms` 默认是 column（沿画布 Y 排 = 纸面上左右并排），那正是第一版打错的样子
-     * —— 一维码跑到二维码的左边而不是上面。改成 row 让两者沿纸短边相加；
-     * 再用 `row-reverse` 是因为画布 +X 落在纸的**下方**，DOM 顺序 [一维码, 二维码] 直接排
-     * 会得到"码在下、条在上"的反效果。
-     * 交叉轴 `flex-start` = 画布顶 = 纸面靠左（贴着文字那一侧），不会把码甩到纸边外。
-     */
-    g.style.flexDirection = 'row-reverse';
-    // 交叉轴（画布 Y = 纸的长边）**居中**：二维码落在一维码的正中间，
-    // 而不是贴着某一头 —— 他 2026-12-22 画草图点名的就是这个（先要求起笔对齐，后改成居中）
-    g.style.alignItems = 'center';
+/** 挑点宽：2 点优先（好扫），装不进 `capMm` 才降 1 点；连 1 点都不行返回 null */
+function pickBar(cfg: BarcodeCfg, text: string, capMm: number) {
+  for (const dots of [cfg.moduleDots, cfg.minModuleDots]) {
+    if (!dots) continue;
+    const r = barcodeSvgOf({ ...cfg, moduleDots: dots }, text);
+    if (r && r.totalMm <= capMm) return { dots, totalMm: r.totalMm, svg: r.svg };
   }
-  const warn: string[] = [];
-  let tooLong = false;
-
-  if (show.barcode) {
-    const text = barText;
-    if (!text) {
-      skipped.push('条码');
-    } else if (text.length > cfg.maxLen) {
-      // 超过上限就放弃条码：再长必然顶出纸外或挤掉二维码。
-      // 不静默跳过——在原位置放一行提示，它会走 fit 自动缩字号，绝不会印到纸外
-      tooLong = true;
-      warn.push(`SN「${text}」${text.length} 位 > ${cfg.maxLen}，未生成条码`);
-    } else {
-      const r = barcodeSvgOf(eff, text);
-      if (r) {
-        const box = document.createElement('div');
-        if (eff.alongLongEdge) {
-          // 容器按"转置后"的外形占位：宽 = 条高 + 静区，长 = 条码长度（沿画布高 = 纸长边）
-          box.className = 'bar-rot';
-          box.style.width = `${barcodeBandMm(eff)}mm`;
-          box.style.height = `${r.totalMm.toFixed(2)}mm`;
-        } else {
-          box.style.height = `${eff.heightMm}mm`;
-          box.style.width = `${r.totalMm.toFixed(2)}mm`;
-        }
-        box.innerHTML = r.svg;
-        g.appendChild(box);
-      } else {
-        warn.push('条码生成失败（内容含不支持字符？）');
-      }
-    }
-  }
-
-  if (show.qr) {
-    if (slot <= 0) warn.push('一维码把短边占满了，二维码没生成');
-    else {
-      const r = qrSvg(qrText(data.sn, data.priceYuan), LABEL.qr.ec, slot);
-      if (!r) warn.push('二维码内容超出 v25 容量，已跳过二维码');
-      else if (stacked) {
-        // 叠放档包一层是为了让自检能稳定找到它（`.syms > svg` 在旧版档里既可能是二维码
-        // 也可能是一维码的占位 div）；居中对齐由容器的 alignItems 负责，这里不再加 margin
-        const wrap = document.createElement('div');
-        wrap.className = 'qr-wrap';
-        wrap.innerHTML = r.svg;
-        g.appendChild(wrap);
-      } else g.insertAdjacentHTML('beforeend', r.svg);
-    }
-  }
-
-  if (!g.childNodes.length && !tooLong) return null;
-  if (warn.length) g.dataset.warn = warn.join(' / ');
-  if (!tooLong) return g;
-
-  const frag = document.createDocumentFragment();
-  const msg = document.createElement('div');
-  msg.className = 'ln';
-  msg.dataset.key = '条码';
-  msg.dataset.full = BARCODE_TOO_LONG_MSG;
-  msg.textContent = BARCODE_TOO_LONG_MSG;
-  msg.style.fontFamily = FONT_SANS;
-  msg.style.fontWeight = '700';
-  // 基准给足，放不下交给 fit 逐级缩到 floor
-  msg.dataset.base = '9';
-  msg.dataset.max = '9';
-  msg.dataset.wrap = '7';
-  msg.dataset.floor = '5.5';
-  frag.appendChild(msg);
-  if (g.childNodes.length) frag.appendChild(g);
-  return frag;
+  return null;
 }
 
-/** 建一张标签（未 fit）。空掉的行记在 dataset.skipped 上，给自检读 */
+/** 按"转置后的外形"占位：宽 = 条高 + 上下留白，高 = 条码实际长度（沿纸长边） */
+function barBox(cfg: BarcodeCfg, dots: number, totalMm: number, svg: string) {
+  const eff = { ...cfg, moduleDots: dots };
+  const box = document.createElement('div');
+  box.className = 'bar-rot';
+  box.dataset.dots = String(dots);
+  box.style.width = `${barcodeBandMm(eff).toFixed(3)}mm`;
+  box.style.height = `${totalMm.toFixed(2)}mm`;
+  box.innerHTML = svg;
+  return box;
+}
+
+/**
+ * 与条码带在长边方向相交的文字行**让宽**（他 2026-12-25 定的做法：先当没有条码排一遍，
+ * 再把条码插进纸远端那一条带里，只挤真正被挤到的那几行，其余文字照旧通宽）。
+ * 只加不减：让宽会把那些行撑高、后面的行往下推，而 fit 的"撑满"又会把行距摊开 ——
+ * 来回改就可能在两轮之间震荡。单调新增既保证收敛，也保证最后一轮之后无论怎么摊行距，
+ * 都不会有文字压到条码上。
+ */
+function narrowCrossedLines(portrait: HTMLElement, barTopPx: number, availMm: number): boolean {
+  let added = false;
+  for (const el of [...portrait.querySelectorAll<HTMLElement>('.ln')]) {
+    if (el.offsetTop + el.offsetHeight <= barTopPx) continue;
+    if (el.dataset.availMm !== String(availMm)) {
+      el.dataset.availMm = String(availMm);
+      added = true;
+    }
+  }
+  return added;
+}
+
+/** 待配码的标签：`buildLabel` 记下数据，`layoutCodes` 量过之后才用 */
+const PENDING = new WeakMap<HTMLElement, { data: LabelData; show: LabelShow; skipped: string[] }>();
+
+/** 建一张标签（未 fit、码组待配）。空掉的行记在 dataset.skipped 上，给自检读 */
 export function buildLabel(data: LabelData, show: LabelShow): HTMLElement {
   applyPaper();
   const skipped: string[] = [];
@@ -274,10 +226,118 @@ export function buildLabel(data: LabelData, show: LabelShow): HTMLElement {
     portrait.appendChild(el);
   }
 
-  const syms = buildSymbols(data, show, skipped);
-  if (syms) portrait.appendChild(syms);
+  // 码组先占个空位：它的位置（文字之后）与"文字占了多长"都要等挂进文档、fit 过才知道
+  const syms = document.createElement('div');
+  syms.className = 'syms';
+  portrait.appendChild(syms);
 
   page.appendChild(portrait);
   page.dataset.skipped = skipped.join('、');
+  PENDING.set(page, { data, show, skipped });
   return page;
+}
+
+/**
+ * 量过文字之后把码组装上。必须在 `buildLabel` 的节点已挂进文档、且 `fitLabel` 跑过之后调用。
+ *
+ * 版式（他 2026-12-25 定的三步，画面不留空角）：
+ * 1. **先当没有条码**：文字通宽排、二维码跟在文字后面（短边槽 = 27 − 条码带 = 18.5mm，
+ *    条码降到 1 点时槽放宽到 21mm —— 二维码只从短边取格，**永远不缩**，那是他的硬约束）；
+ * 2. 条码**插进纸远端那一条带**（绝对定位，贴着纸边往回伸），长度只受"至少给通宽文字留
+ *    `FULL_TEXT_KEEP_MM`"这一条限制，因此 20 位以内都能拿到推荐的 2 点；
+ * 3. 只有**与这条带相交的那几行文字**让宽到 18.5mm，其余行照旧通宽 —— 空出来的角落由
+ *    条码自己填，所以既不留白、也不为了条码把整栏文字压窄。
+ */
+export function layoutCodes(page: HTMLElement): void {
+  const pending = PENDING.get(page);
+  const portrait = page.querySelector<HTMLElement>('.portrait');
+  const syms = page.querySelector<HTMLElement>('.syms');
+  if (!pending || !portrait || !syms) return;
+  const { data, show, skipped } = pending;
+  const warn: string[] = [];
+  const cfg = labelTemplate().barcode;
+  const cw = contentWidthMm();
+  const cl = contentLengthMm();
+  const gap = LABEL.gapMm;
+  const pxToMm = (v: number) => (v / 96) * 25.4;
+  const mmToPx = (v: number) => (v * 96) / 25.4;
+  const padPx = parseFloat(getComputedStyle(portrait).paddingTop) || 0;
+
+  // ① 文字排到哪儿了（`.syms` 的 offsetTop 减去画布内边距）
+  const usedByLines = pxToMm(syms.offsetTop - padPx);
+  // ② 条码长度上限：整条长边减去"至少留给通宽文字的那段"
+  const cap = cl - gap - Math.min(usedByLines, FULL_TEXT_KEEP_MM);
+  syms.dataset.text = usedByLines.toFixed(1);
+  syms.dataset.budget = cap.toFixed(1);
+
+  const barText = show.barcode ? barcodeText(data.sn) : '';
+  let bar: { dots: number; totalMm: number; svg: string } | null = null;
+
+  if (!show.barcode) {
+    skipped.push('条码');
+  } else if (!barText) {
+    skipped.push('条码');
+  } else if (barText.length > cfg.maxLen) {
+    warn.push(`SN「${barText}」${barText.length} 位 > ${cfg.maxLen}，未生成条码`);
+    portrait.insertBefore(tooLongLine(), syms);
+  } else {
+    bar = pickBar(cfg, barText, cap);
+    if (!bar) warn.push(`SN ${barText.length} 位在 ${cap.toFixed(1)}mm 里连 1 点都放不下，未生成条码`);
+    else syms.dataset.dots = String(bar.dots);
+  }
+
+  // ③ 二维码：槽 = 短边剩下整段（按条码**实际**点宽扣带，没条码就全给它的）
+  const band = bar ? barcodeBandMm({ ...cfg, moduleDots: bar.dots }) + cfg.gapToQrMm : 0;
+  const slot = cw - band;
+  if (show.qr) {
+    if (slot <= 0) warn.push('短边没有余量给二维码了，二维码没生成');
+    else {
+      const r = qrSvg(qrText(data.sn, data.priceYuan), LABEL.qr.ec, slot);
+      if (!r) warn.push('二维码内容超出 v25 容量，已跳过二维码');
+      else {
+        // 包一层 `.qr-wrap` 是给自检一个稳定锚点（`.syms > svg` 在只画一维码时会指错元素）
+        const wrap = document.createElement('div');
+        wrap.className = 'qr-wrap';
+        wrap.dataset.mm = String(r.mm);
+        wrap.innerHTML = r.svg;
+        syms.appendChild(wrap);
+      }
+    }
+  }
+
+  // ④ 条码挂进带子里（绝对定位 → 不占流式高度，二维码与文字的位置都不因它而变），
+  //    然后逐轮把与这条带相交的文字行让宽，直到不再新增（让宽只会往下推，单调收敛）
+  if (bar) {
+    syms.appendChild(barBox(cfg, bar.dots, bar.totalMm, bar.svg));
+    const barTopPx = padPx + mmToPx(cl - bar.totalMm);
+    // 先按最终模式（撑满摊行距）排一次，再判"哪些行压到带子上"：
+    // 紧凑排版下不相交的行，摊开行距之后会掉进带子里（第一版实测漏了 4 行就是这么来的）
+    fitLabel(page, true);
+    let narrow = 0;
+    for (let i = 0; i < 4 && narrowCrossedLines(portrait, barTopPx, slot); i++) {
+      fitLabel(page, true);
+      narrow++;
+    }
+    syms.dataset.narrow = String(narrow);
+  }
+
+  if (!syms.querySelector('.qr-wrap') && !syms.querySelector('.bar-rot')) syms.remove();
+  if (warn.length) portrait.dataset.warn = warn.join(' / ');
+  page.dataset.skipped = skipped.join('、');
+}
+
+/** 「SN长度超出无法生成」那一行（它自己会走 fit 逐级缩字号，绝不会印到纸外） */
+function tooLongLine(): HTMLElement {
+  const msg = document.createElement('div');
+  msg.className = 'ln';
+  msg.dataset.key = '条码';
+  msg.dataset.full = BARCODE_TOO_LONG_MSG;
+  msg.textContent = BARCODE_TOO_LONG_MSG;
+  msg.style.fontFamily = FONT_SANS;
+  msg.style.fontWeight = '700';
+  msg.dataset.base = '9';
+  msg.dataset.max = '9';
+  msg.dataset.wrap = '7';
+  msg.dataset.floor = '5.5';
+  return msg;
 }

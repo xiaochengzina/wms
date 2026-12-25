@@ -52,7 +52,37 @@ export const PRINT_STUB = () => {
       barcode: box(barHost?.querySelector('svg')),
       barBand: box(barHost),
       qr: box(qrEl),
-      warn: pg.querySelector('.syms')?.dataset.warn ?? '',
+      /**
+       * 点宽与当时量到的两段预算（`label-print/build.ts` 记在 `.syms` 上）。
+       * label-check 用它按**规则**判该给几点，而不是写死"18 位 = 2 点"——
+       * 写死的数字换一种纸、换一行文案就会假红。
+       */
+      dots: Number(barHost?.dataset.dots ?? 0),
+      budgetMm: Number(pg.querySelector('.syms')?.dataset.budget ?? -1),
+      textMm: Number(pg.querySelector('.syms')?.dataset.text ?? -1),
+      narrowRounds: Number(pg.querySelector('.syms')?.dataset.narrow ?? 0),
+      /**
+       * 画布坐标（**未变换**那套：X = 纸短边、Y = 纸长边）。条码带是绝对定位的，
+       * 不占流式高度，所以"文字有没有压到条码身上"只能靠这两组矩形判，别用 rect
+       * （容器整体转了 90°，rect 的两个轴会互换）。
+       */
+      barRect: barHost
+        ? {
+            top: mm(barHost.offsetTop),
+            left: mm(barHost.offsetLeft),
+            w: mm(barHost.offsetWidth),
+            h: mm(barHost.offsetHeight),
+          }
+        : null,
+      lineRects: [...portrait.querySelectorAll('.ln')].map((e) => ({
+        key: e.dataset.key,
+        top: mm(e.offsetTop),
+        h: mm(e.offsetHeight),
+        w: mm(e.scrollWidth),
+        avail: e.dataset.availMm ?? null,
+      })),
+      // 告警写在画布上（码组那一格在"两个码都没画成"时会被整个摘掉，挂那儿就丢消息）
+      warn: portrait.dataset.warn ?? '',
       // 长边方向：内容总长 vs 画布可用长（超了会被 overflow:hidden 静默裁掉）
       overflows: natural > portrait.clientHeight - 2 * pad + 1.5,
       longUsedMm: mm(natural),
