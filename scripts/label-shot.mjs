@@ -84,14 +84,14 @@ const MEASURE = () => {
       return +(((alongLen ? q.left : q.top) - (alongLen ? b.left : b.top)) / (96 / 25.4)).toFixed(2);
     })(),
     /**
-     * 文字不许压到条码带上（带子是绝对定位插进来的，只有与它相交的那几行让宽）。
+     * 文字与**分隔线**都不许压到条码带上（带子是绝对定位插进来的，只有与它相交的元素让宽）。
      * 量**未变换**的画布坐标：X = 纸短边、Y = 纸长边，`offsetTop/offsetLeft` 才是排版用的那套。
      */
     textOnBar: (() => {
       if (!barBox) return [];
-      return [...pg.querySelectorAll('.ln')]
+      return [...pg.querySelectorAll('.ln, .divider')]
         .filter((e) => e.offsetTop + e.offsetHeight > barBox.offsetTop + 0.75 && pad + e.scrollWidth > barBox.offsetLeft + 0.75)
-        .map((e) => e.dataset.key || e.textContent.slice(0, 8));
+        .map((e) => e.dataset.key || (e.classList.contains('divider') ? '分隔线' : e.textContent.slice(0, 8)));
     })(),
     barAboveQr: (() => {
       const b = barBox?.getBoundingClientRect();

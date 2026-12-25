@@ -74,12 +74,17 @@ export const PRINT_STUB = () => {
             h: mm(barHost.offsetHeight),
           }
         : null,
-      lineRects: [...portrait.querySelectorAll('.ln')].map((e) => ({
-        key: e.dataset.key,
+      /**
+       * 通宽的块（文字行 **与分隔线**）的画布矩形。分隔线也得进来：它不是 `.ln`、
+       * 不在 fit 的行清单里，漏判的话"线穿过条码带"这种缺陷只有肉眼看得见
+       * （2026-12-25 他拿真机打的 PDF 报的就是这条）。
+       */
+      lineRects: [...portrait.querySelectorAll('.ln, .divider')].map((e) => ({
+        key: e.dataset.key || 'divider',
         top: mm(e.offsetTop),
         h: mm(e.offsetHeight),
         w: mm(e.scrollWidth),
-        avail: e.dataset.availMm ?? null,
+        avail: e.dataset.availMm ?? (e.classList.contains('divider') ? parseFloat(e.style.width) || null : null),
       })),
       // 告警写在画布上（码组那一格在"两个码都没画成"时会被整个摘掉，挂那儿就丢消息）
       warn: portrait.dataset.warn ?? '',

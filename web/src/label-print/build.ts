@@ -155,16 +155,26 @@ function barBox(cfg: BarcodeCfg, dots: number, totalMm: number, svg: string) {
 }
 
 /**
- * 与条码带在长边方向相交的文字行**让宽**（他 2026-12-25 定的做法：先当没有条码排一遍，
- * 再把条码插进纸远端那一条带里，只挤真正被挤到的那几行，其余文字照旧通宽）。
- * 只加不减：让宽会把那些行撑高、后面的行往下推，而 fit 的"撑满"又会把行距摊开 ——
- * 来回改就可能在两轮之间震荡。单调新增既保证收敛，也保证最后一轮之后无论怎么摊行距，
- * 都不会有文字压到条码上。
+ * 与条码带在长边方向相交的元素**让宽**（他 2026-12-25 定的做法：先当没有条码排一遍，
+ * 再把条码插进纸远端那一条带里，只挤真正被挤到的那几行，其余照旧通宽）。
+ * 文字行走 `data-avail-mm`（`fit.ts` 里既改可用宽也改盒子宽度）；**分隔线不是文字、
+ * 不在 fit 的行清单里，必须自己写宽度** —— 漏了它那条线会直直穿过条码带
+ * （他 2026-12-25 拿真机打的 PDF 报的就是这个）。
+ * 只加不减：让宽会把元素撑高、后面的往下推，而 fit 的"撑满"又会摊行距 ——
+ * 来回改就可能震荡。单调新增既保证收敛，也保证最后一轮之后无论怎么摊行距都不会压上去。
  */
 function narrowCrossedLines(portrait: HTMLElement, barTopPx: number, availMm: number): boolean {
   let added = false;
-  for (const el of [...portrait.querySelectorAll<HTMLElement>('.ln')]) {
+  for (const el of [...portrait.querySelectorAll<HTMLElement>('.ln, .divider')]) {
     if (el.offsetTop + el.offsetHeight <= barTopPx) continue;
+    if (el.classList.contains('divider')) {
+      const want = `${availMm.toFixed(3)}mm`;
+      if (el.style.width !== want) {
+        el.style.width = want;
+        added = true;
+      }
+      continue;
+    }
     if (el.dataset.availMm !== String(availMm)) {
       el.dataset.availMm = String(availMm);
       added = true;
