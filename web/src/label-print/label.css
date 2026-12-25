@@ -6,11 +6,16 @@
   --labelPad: 2mm; /* 竖版画布内边距（兜底值；真值由 build.ts 按当前版式档写进 :root） */
   --labelGap: 0.9mm; /* 行间距，整体缩小时会跟着缩 */
 
-  /* 换纸只改这两行。页面盒子比纸小 0.1mm，免得边缘压线被挤到下下页 */
+  /* 换纸只改这两行（真值由 build.ts 的 applyPaper 从 LABEL 写进来，这里是兜底）。
+     页面盒子比纸小一点，免得边缘压线被挤到下下页 —— 这个收缩量是**几何的一部分**：
+     二维码槽 = 短边 − 2×内边距 − 条带 − 间距，少算这 0.1mm 就会让模块宽掉一整档
+     （20.5 的槽算成 20.4，41 模块就从 0.5mm 掉到 0.375mm）。所以它是个变量，
+     与 `LABEL.pageShrinkMm` 同一个数，别在别处再写死一份。 */
   --sheetW: 100mm;
   --sheetH: 30mm;
-  --pageW: calc(var(--sheetW) - 0.1mm);
-  --pageH: calc(var(--sheetH) - 0.1mm);
+  --pageShrink: 0.1mm;
+  --pageW: calc(var(--sheetW) - var(--pageShrink));
+  --pageH: calc(var(--sheetH) - var(--pageShrink));
 
   /* 竖版画布 = 纸的短边当宽、长边当高，排完再整体旋转 90° 折进纸里。
      取 **页面盒子**而不是纸张尺寸：盒子故意比纸小 0.1mm（见上面），画布若按整 100×30 排，

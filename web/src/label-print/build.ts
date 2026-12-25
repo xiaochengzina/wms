@@ -53,6 +53,7 @@ export function applyPaper(): void {
   root.setProperty('--sheetH', `${LABEL.heightMm}mm`);
   root.setProperty('--labelPad', `${t.paddingMm}mm`);
   root.setProperty('--labelGap', `${LABEL.gapMm}mm`);
+  root.setProperty('--pageShrink', `${LABEL.pageShrinkMm}mm`);
 
   let style = document.getElementById('wms-label-page');
   if (!style) {
@@ -118,7 +119,9 @@ export function qrSvg(text: string, ec: 'L' | 'M' | 'Q' | 'H', slotMm: number) {
   if (!q) return null;
   const n = q.getModuleCount();
   const dot = LABEL.dotMm;
-  const x = Math.max(1, Math.floor(slotMm / n / dot)) * dot;
+  // +1e-9：槽宽正好等于某个模块宽的整数倍时（20.5 / 41 / 0.125 = 4），浮点会给出
+  // 3.9999999999999996，floor 之后就掉到 3 点 → 二维码从 20.5 缩成 15.375
+  const x = Math.max(1, Math.floor((slotMm / n / dot) + 1e-9)) * dot;
   const size = +(n * x).toFixed(3);
   let rects = '';
   for (let y = 0; y < n; y++) {
@@ -261,14 +264,23 @@ export function layoutCodes(page: HTMLElement): void {
   const cfg = labelTemplate().barcode;
   const pxToMm = (v: number) => (v / 96) * 25.4;
   const mmToPx = (v: number) => (v * 96) / 25.4;
-  const padPx = parseFloat(getComputedStyle(portrait).paddingTop) || 0;
   /**
-   * 内容框从**画布本身**量，不用 `LABEL.widthMm/heightMm` 减边距：
-   * 页面盒子故意比纸小 0.1mm（防 Chrome 分页），画布现在按盒子排，
-   * 拿整纸尺寸算会每边多算 0.05mm，条码就会顶到安全边距外面。
+   * 内容框用 **毫米常量**算，不从像素反推：`LABEL − 2×内边距 − 页面盒子的收缩量`。
+   *
+   * 反推踩过两次：`clientWidth` 是整数（25.9mm 被抹成 25.65），computed 的 `width` 在
+   * `border-box` 下是边框盒（113px = 29.93）而且 Chrome 已经把 29.9mm 取整成 113px，
+   * 于是算出 25.898 —— 槽 20.498，`20.498 / 41 / 0.125 = 3.9996`，floor 之后二维码从
+   * 0.5mm 掉到 0.375mm（20.5 → 15.375）。**二维码槽是"正好等于某个模块宽的整数倍"的设计，
+   * 差 0.002mm 就跨档**，所以这里只能用精确的毫米数。
+   * 位置类量（文字占到多长、条码顶到哪）仍然量像素 —— 那些不需要精确到 0.01mm。
    */
-  const cw = pxToMm(portrait.clientWidth - 2 * padPx);
-  const cl = pxToMm(portrait.clientHeight - 2 * padPx);
+  const cs = getComputedStyle(portrait);
+  const px = (v: string) => parseFloat(v) || 0;
+  const padPx = px(cs.paddingTop);
+  const shrink = LABEL.pageShrinkMm;
+  const padMm = labelTemplate().paddingMm;
+  const cw = LABEL.heightMm - shrink - 2 * padMm;
+  const cl = LABEL.widthMm - shrink - 2 * padMm;
   const gap = LABEL.gapMm;
 
   // ① 文字排到哪儿了（`.syms` 的 offsetTop 减去画布内边距）
@@ -288,6 +300,11 @@ export function layoutCodes(page: HTMLElement): void {
   const cap = cl - gap - overflow;
   syms.dataset.text = usedByLines.toFixed(1);
   syms.dataset.budget = cap.toFixed(1);
+  // 排查用：短边这三段到底各分到多少（槽算错时，二维码会整档掉一级模块宽）
+  syms.dataset.band = barcodeBandMm(cfg).toFixed(2);
+  syms.dataset.gap = String(cfg.gapToQrMm);
+  syms.dataset.cw = cw.toFixed(2);
+  syms.dataset.slot = slot.toFixed(2);
 
   const barText = show.barcode ? barcodeText(data.sn) : '';
   let bar: { dots: number; totalMm: number; svg: string } | null = null;

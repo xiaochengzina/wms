@@ -183,10 +183,11 @@ checkDensity(dense, DENSE_SN.length);
 checkDensity(maxed, MAX_SN.length);
 /**
  * 二维码尺寸分两档判，别并成一句（并成"全部恒定"会把下面那档合法的缩小报成缺陷）：
- * - **真实形状（≤25 位）必须恒定 18.5mm** —— 锁 `LABEL.qr.fixedVersion` = v5（37 模块 × 0.5mm）。
+ * - **真实形状（≤25 位）必须恒定 20.5mm** —— 锁 `LABEL.qr.fixedVersion` = v6（41 模块 × 0.5mm），
+ *   而且正好等于槽宽（短边 25.9 = 黑条 3.5 + 间距 1.9 + 槽 20.5）。
  *   这一条抓的是"有人把版本循环改回从 v1 起找最小"：那种退化每张都能扫出来、肉眼也看不出问题。
- * - 载荷大到锁的大版装不下（30 位 + 价格 → 64 字节 > v5-Q 的 60）时**允许缩小**，
- *   但仍要落在 15~18.6mm：低于 15 是手机扫不动，高于槽宽是短边装不下。
+ * - 载荷大到锁的那一版装不下（>32 位的 SN）时**允许缩小**，但仍要落在 15~20.6mm：
+ *   低于 15 是手机扫不动，高于槽宽是短边装不下。
  */
 const qrOf = (snap) => snap?.qr?.w;
 const qrReal = [a, mid, edge, dense].map(qrOf);
@@ -205,13 +206,13 @@ for (const [tag, snap] of [['10 位', a], ['18 位', mid], ['30 位', maxed]]) {
   }
 }
 check(
-  qrReal.every((v) => Math.abs(v - 18.5) <= 0.3),
-  `≤25 位的二维码必须恒定 18.5mm（锁 v5 = 37 模块 × 0.5mm），实得 ${qrReal.join(' / ')}`,
+  qrReal.every((v) => Math.abs(v - 20.5) <= 0.3),
+  `≤25 位的二维码必须恒定 20.5mm（锁 v6 = 41 模块 × 0.5mm），实得 ${qrReal.join(' / ')}`,
 );
 const qrMax = qrOf(maxed);
 check(
-  typeof qrMax === 'number' && qrMax >= 15 && qrMax <= 18.6,
-  `30 位（超出锁的那一版）二维码可以缩小但仍要能用，实得 ${qrMax}mm（应在 15~18.6 之间）`,
+  typeof qrMax === 'number' && qrMax >= 15 && qrMax <= 20.6,
+  `载荷超出锁的那一版时二维码可以缩小但仍要能用，实得 ${qrMax}mm（应在 15~20.6 之间）`,
 );
 check(!(maxed?.overflows ?? false), `${MAX_SN.length} 位的内容顶出纸外了`);
 check(!maxed?.lines?.some((l) => l.cut), `${MAX_SN.length} 位时出现了被截断的行：${(maxed?.lines ?? []).filter((l) => l.cut).map((l) => l.key).join('、')}`);

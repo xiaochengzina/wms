@@ -48,11 +48,16 @@ const MEASURE = () => {
   const barSvg = barBox ? barBox.querySelector('svg') : null;
   // 二维码外面套一层 .qr-wrap（自检需要一个稳定锚点，见 build.ts 注释）
   const qrSvg = pg.querySelector('.syms .qr-wrap > svg');
-  // 短边方向吃掉多宽 = .bar-rot 容器的宽（条高 + 上下静区）
+  // 短边方向吃掉多宽 = .bar-rot 容器的宽（**就是条高**：黑条贴内容边，另一侧的间距单独算）
   const barBandMm = barBox ? mm(barBox.offsetWidth) : null;
+  const symsEl = pg.querySelector('.syms');
   const barLenMm = barSvg ? svgMm(barSvg) : null;
   const qr = svgMm(qrSvg);
   return {
+    // build.ts 挂出来的短边四段（内容宽 / 条带 / 间距 / 槽），用来判「短边有没有白留」
+    slotMm: symsEl?.dataset.slot ?? null,
+    cwMm: symsEl?.dataset.cw ?? null,
+    gapMm: symsEl?.dataset.gap ?? null,
     text: pg.innerText,
     widthMm: mm(pg.offsetWidth),
     heightMm: mm(pg.offsetHeight),
@@ -207,7 +212,8 @@ console.log('');
 console.log(`  尺寸 ${info.widthMm}×${info.heightMm} mm（应为 100.0×30.0）`);
 console.log(
   `  一维码 ${info.barcode?.w}×${info.barcode?.h}mm（宽=条带、高=长度沿长边）、二维码 ${info.qr?.w}×${info.qr?.h}mm · ` +
-    `短边合计 ${info.shortEdgeMm}/${info.contentWmm}mm · 长边用 ${info.longUsedMm}/${info.longAvailMm}mm · 尾差 ${info.endOffsetMm}mm（起笔差 ${info.startOffsetMm}mm）· 压码行 ${info.textOnBar?.length ?? 0} · 条在码上方 ${String(info.barAboveQr)}`,
+    `短边四段 内容${info.cwMm} = 黑条${info.barcode?.w} + 间距${info.gapMm} + 槽${info.slotMm}（二维码占 ${info.qr?.w}）· ` +
+    `长边用 ${info.longUsedMm}/${info.longAvailMm}mm · 尾差 ${info.endOffsetMm}mm（起笔差 ${info.startOffsetMm}mm）· 压码行 ${info.textOnBar?.length ?? 0} · 条在码上方 ${String(info.barAboveQr)}`,
 );
 if (Math.abs(info.widthMm - 100) > 0.6) problems.push(`宽度 ${info.widthMm}mm 不对`);
 if (Math.abs(info.heightMm - 30) > 0.6) problems.push(`高度 ${info.heightMm}mm 不对`);
@@ -219,7 +225,18 @@ if (info.shortEdgeMm != null && info.shortEdgeMm > info.contentWmm + 0.2) {
 if (info.overflowsLong) {
   problems.push(`长边内容 ${info.longUsedMm}mm 超出画布可用 ${info.longAvailMm}mm —— 会被 overflow:hidden 静默裁掉`);
 }
-if (info.qr && info.qr.w < 15) problems.push(`二维码只有 ${info.qr.w}mm（完整 SN 档应约 18mm，说明条带吃太多）`);
+if (info.qr && info.qr.w < 15) problems.push(`二维码只有 ${info.qr.w}mm（锁 v6 应 20.5mm，说明条带吃太多）`);
+/**
+ * **二维码必须正好填满它的槽**（他 2026-12-25："两个码都正好有一边贴在内容区边上，
+ * 空间就不浪费了"）。差得多只有两种可能：短边白留，或者模块宽掉了一档 ——
+ * 后者这一版实测踩过：槽被算成 20.498 时 `20.498/41/0.125 = 3.9996`，floor 之后
+ * 模块宽从 0.5 掉到 0.375，二维码从 20.5 缩成 15.375。
+ */
+if (info.qr && info.slotMm != null) {
+  const slack = +(Number(info.slotMm) - info.qr.w).toFixed(3);
+  if (slack > 0.6) problems.push(`二维码只占 ${info.qr.w}mm 但槽有 ${info.slotMm}mm（白留 ${slack}mm，多半是模块宽掉了一档）`);
+  if (slack < -0.05) problems.push(`二维码 ${info.qr.w}mm 超出槽 ${info.slotMm}mm（短边被超分）`);
+}
 if (info.barAboveQr !== true) problems.push(`纸面上「一维码在二维码上面」没成立（量到 ${String(info.barAboveQr)}）—— 画布转了 90°，码组必须横排才是叠放`);
 // 尾对齐判据：有余量时两个码都要贴着纸的远端（差 >0.6mm = 角落又空出来了）。
 // 内容本来就排满（没余量）时不要求 —— 那时二维码本来就该紧跟文字。
