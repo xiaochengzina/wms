@@ -325,6 +325,8 @@ export function layoutCodes(page: HTMLElement): void {
   // ③ 二维码：有条码时用 ② 算好的槽（两侧空白与点宽无关，所以点宽降不降都是这个数）；
   //    没条码时整条短边都归它
   const qrSlot = bar ? slot : cw;
+  // 记**实际用上的**槽（没条码时就是整条内容宽），自检判"仅二维码档有没有独享短边"靠它
+  syms.dataset.slot = qrSlot.toFixed(2);
   if (show.qr) {
     if (qrSlot <= 0) warn.push('短边没有余量给二维码了，二维码没生成');
     else {

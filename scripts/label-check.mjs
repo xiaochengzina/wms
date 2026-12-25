@@ -46,6 +46,7 @@ if (
 const MODEL_A = `版式检查型号甲${stamp}`;
 const MODEL_B = `版式检查型号乙${stamp}`;
 const MODEL_D = `版式检查型号丁${stamp}`;
+const MODEL_E = `版式检查型号戊${stamp}`;
 // 换纸那一段必须用一个**没入库过**的号：复用 SHORT_SN 会被「序列号已存在」拦下，
 // 「确认入库」按钮一直是禁用态 —— 红得像是换纸把界面弄坏了
 const SIZE_SN = `S${stamp}ZKQ91`;
@@ -296,6 +297,50 @@ check(['model', 'cpu', 'gpu', 'memory', 'sn', 'date'].every((k) => small?.lines.
 // 复原：后面的清理与别的自检都按默认纸跑
 await setSize(100, 30);
 
+/**
+ * ⑥ 第二张模板：设置里关掉「纸面印条形码」→ 不画一维码，二维码独享整条短边。
+ * 他 2026-12-25 要的就是这一档（"这个模板是没有条形码的，二维码独享内容区（30−2个安全间距）"）。
+ */
+console.log('\n⑥ 仅二维码那一档（关掉一维码开关）');
+const setBarcode = async (on) => page.evaluate(async (v) => {
+  const r = await fetch('/api/system/ui-settings', {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ labelBarcode: v }),
+  });
+  return { status: r.status, body: await r.text() };
+}, on);
+const barOff = await setBarcode(false);
+check(barOff.status === 200 && /"labelBarcode":false/.test(barOff.body),
+  `关掉一维码应成功并回显（实际 ${barOff.status}：${barOff.body.slice(0, 70)}）`);
+// 与换纸那一档同理：正在开的页面要重新 mount 才会重新 hydrate 设置
+await page.goto(BASE, { waitUntil: 'domcontentloaded' });
+await page.waitForTimeout(2000);
+await page.goto(`${BASE}/inbound`, { waitUntil: 'domcontentloaded' });
+await page.waitForTimeout(1500);
+const QRONLY_SN = `R${stamp}ZKQ92`;
+const qrOnly = await inboundRow(page, row(MODEL_E, QRONLY_SN));
+console.log(`  仅二维码档：一维码 ${qrOnly?.barcode ? '画了' : '没画'}、二维码 ${qrOnly?.qr?.w}mm、`
+  + `短边 内容${qrOnly?.cwMm}/槽${qrOnly?.slotMm}`);
+check(!qrOnly?.barcode && !qrOnly?.barRect, '关掉开关后一维码这一格必须整个不存在（不是画一条短的）');
+check(/条码/.test(qrOnly?.skipped ?? ''), '原因要记在 skipped 上（"用户关的"与"几何算不出来"是两回事）');
+check(!!qrOnly?.qr, '二维码仍在');
+// 内容宽 25.9 → v6 的 41 模块 × 0.625mm = 25.625（模块宽自动放大一档，正是"小了就扩大"）
+check(
+  (qrOnly?.qr?.w ?? 0) >= 25.4 && (qrOnly?.qr?.w ?? 0) <= 25.9,
+  `二维码要独享整条短边（25.4~25.9mm），实得 ${qrOnly?.qr?.w}mm`,
+);
+check(qrOnly?.slotMm === undefined || Math.abs(qrOnly.slotMm - qrOnly.cwMm) < 0.05,
+  `无条码时槽应等于内容宽（${qrOnly?.cwMm}），实得 ${qrOnly?.slotMm}`);
+check(!(qrOnly?.overflows ?? false), '仅二维码档的内容顶出纸外了');
+check(
+  ['model', 'cpu', 'gpu', 'memory', 'sn', 'date'].every((k) => qrOnly?.lines.some((l) => l.key === k)),
+  '仅二维码档的六行基本内容都还在',
+);
+// 复原：默认档（带一维码）才是发布出去的那张
+await setBarcode(true);
+
 check(errors.length === 0, `页面无脚本异常（实得 ${errors[0] ?? '无'}）`);
 await browser.close();
 
@@ -323,7 +368,7 @@ const { PrismaClient } = await import('@prisma/client');
 // 同 ui-check：清理段跟着本次实跑的库走，不能钉死在默认库
 process.env.DATABASE_URL = cleanupDbUrl();
 const prisma = new PrismaClient();
-for (const name of [MODEL_A, MODEL_B]) {
+for (const name of [MODEL_A, MODEL_B, MODEL_D, MODEL_E]) {
   const stale = await prisma.product.findMany({ where: { name: { startsWith: name } } });
   for (const p of stale) {
     const used = await prisma.serialItem.count({ where: { productId: p.id } });

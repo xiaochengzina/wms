@@ -61,6 +61,9 @@ export const PRINT_STUB = () => {
       budgetMm: Number(pg.querySelector('.syms')?.dataset.budget ?? -1),
       textMm: Number(pg.querySelector('.syms')?.dataset.text ?? -1),
       narrowRounds: Number(pg.querySelector('.syms')?.dataset.narrow ?? 0),
+      // 短边四段（内容宽 / 条带 / 间距 / 槽）：判"仅二维码那一档有没有独享整条短边"靠它
+      cwMm: Number(pg.querySelector('.syms')?.dataset.cw ?? -1),
+      slotMm: Number(pg.querySelector('.syms')?.dataset.slot ?? -1),
       /**
        * 黑条两端到盒子边的距离（毫米），从 SVG 自己的 rect 读 —— **不能拿盒子边长当黑条长度**：
        * 他 2026-12-25 在真机 PDF 上看到的"黑条比二维码短一截"，量盒子是量不出来的（盒子是贴边的，

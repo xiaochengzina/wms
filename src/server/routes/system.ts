@@ -34,6 +34,8 @@ export const uiSettingsSchema = z.object({
   labelPrice: z.boolean().optional(),
   labelHandler: z.boolean().optional(),
   labelRemark: z.boolean().optional(),
+  /** 关掉 = 「仅二维码」那一档标签（不画一维码，二维码独享整条短边） */
+  labelBarcode: z.boolean().optional(),
   allowNoLocation: z.boolean().optional(),
   // 标签纸尺寸（毫米，整数）。上下限与"长边>短边"这类配对规则在
   // `shared/label-size.ts` 与服务层里判 —— 这里只挡明显越界的单个数。

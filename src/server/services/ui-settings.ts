@@ -25,6 +25,13 @@ export interface UiSettings {
   labelHandler: boolean;
   /** 标签纸面印备注（0.2.1 起默认开：备注里是掉漆/磕碰这类收货时必须看见的信息） */
   labelRemark: boolean;
+  /**
+   * 标签纸面印一维码（Code 128）。**关掉就是「仅二维码」那一档模板**：
+   * 不画一维码，整条短边（内容宽 25.9mm）全给二维码 → 二维码从 20.5 放大到 25.625mm。
+   * 2026-12-25 他要的第二张模板，落点就是这个开关（几何代码本来就支持"没条码时槽=整条短边"，
+   * 做成两份模板只会让同一件事有两份真相）。
+   */
+  labelBarcode: boolean;
   /** 入库允许不指定库位（先收货再上架的仓库要开着它） */
   allowNoLocation: boolean;
   /**
@@ -40,6 +47,7 @@ export const UI_DEFAULTS: UiSettings = {
   labelPrice: false,
   labelHandler: false,
   labelRemark: true,
+  labelBarcode: true,
   allowNoLocation: false,
   labelWidthMm: LABEL_SIZE_DEFAULT.widthMm,
   labelHeightMm: LABEL_SIZE_DEFAULT.heightMm,
@@ -49,6 +57,7 @@ const KEY: Record<keyof UiSettings, string> = {
   labelPrice: 'ui.labelShow.price',
   labelHandler: 'ui.labelShow.handler',
   labelRemark: 'ui.labelShow.remark',
+  labelBarcode: 'ui.labelShow.barcode',
   allowNoLocation: 'ui.inbound.allowNoLocation',
   labelWidthMm: 'ui.label.size.width',
   labelHeightMm: 'ui.label.size.height',

@@ -19,10 +19,12 @@ import { useAllowNoLocation } from '../inbound/allowNoLocation';
 import { useUiSettings } from '../../ui-settings';
 import { LABEL_SIZE_DEFAULT, LABEL_SIZE_RANGE, labelSizeError, labelSizeText } from '@shared/label-size';
 
-const ROWS: { key: 'price' | 'handler' | 'remark'; label: string; hint: string }[] = [
+const ROWS: { key: 'price' | 'handler' | 'remark' | 'barcode'; label: string; hint: string }[] = [
   { key: 'price', label: '纸面印价格', hint: '入库价打在标签上（混淆进二维码的那份价格不受影响，一直有）' },
   { key: 'handler', label: '纸面印入库人', hint: '谁收的这台机器' },
   { key: 'remark', label: '纸面印备注', hint: '掉漆/磕碰这类收货时必须看见的信息（0.2.1 起默认开）' },
+  // 关掉 = 第二张模板「仅二维码」：整条短边都给二维码（20.5 → 25.6mm），一维码那一格不画
+  { key: 'barcode', label: '纸面印条形码（一维码）', hint: '关掉就是「仅二维码」那一档标签' },
 ];
 
 export default function LabelSection() {

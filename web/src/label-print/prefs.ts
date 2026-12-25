@@ -1,5 +1,7 @@
 /**
- * 标签的三项纸面开关（价格 / 入库人 / 备注）。
+ * 标签的纸面开关（价格 / 入库人 / 备注 / 一维码）。
+ * 「一维码」关掉就是第二张模板（仅二维码），它的值由 `../ui-settings` 的 `applyLabelPrefs`
+ * 直接灌进 `LABEL.show.barcode`（那里还要落纸尺寸，同一份读取层做同一件事）。
  *
  * 0.2.1 起**存在服务器上**（全局一份，见 `src/server/services/ui-settings.ts`）：
  * 它决定的是"这台仓库的标签长什么样"。存在浏览器里的后果是换台电脑一切回默认 ——
@@ -11,12 +13,14 @@
 import { LABEL } from '../label';
 import { getUiSettings, useUiSettings, type UiSettings } from '../ui-settings';
 
-export type UserPrefKey = 'price' | 'handler' | 'remark';
+export type UserPrefKey = 'price' | 'handler' | 'remark' | 'barcode';
 
 export interface LabelPrefs {
   price: boolean;
   handler: boolean;
   remark: boolean;
+  /** 关掉 = 「仅二维码」那一档：不画一维码，二维码独享整条短边 */
+  barcode: boolean;
 }
 
 /** 服务端键名与界面键名的对应（就三处，写成表比 `[...]` 拼字符串好读也好查） */
@@ -24,10 +28,11 @@ const FIELD: Record<UserPrefKey, keyof UiSettings> = {
   price: 'labelPrice',
   handler: 'labelHandler',
   remark: 'labelRemark',
+  barcode: 'labelBarcode',
 };
 
 function toPrefs(s: UiSettings): LabelPrefs {
-  return { price: s.labelPrice, handler: s.labelHandler, remark: s.labelRemark };
+  return { price: s.labelPrice, handler: s.labelHandler, remark: s.labelRemark, barcode: s.labelBarcode };
 }
 
 /**
