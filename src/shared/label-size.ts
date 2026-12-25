@@ -16,8 +16,14 @@ export interface LabelSize {
   heightMm: number;
 }
 
-/** 出厂默认：100×30mm（与桌面皮肤 `wms-label-print` 1.1.0 一致） */
-export const LABEL_SIZE_DEFAULT: LabelSize = { widthMm: 100, heightMm: 30 };
+/**
+ * 出厂默认：**80×30mm**。
+ * 2026-12-25 从 100×30 改过来 —— 仓库实际用的就是 80×30 的纸（他直接要求把默认值改掉，
+ * 包括设置页那个「恢复 W×H」按钮，这样新装的机器与点"恢复"都回到现场真正用的尺寸）。
+ * 短边没变，所以二维码/黑条那套短边分配（25.9 = 3.5 + 1.9 + 20.5）不受影响；
+ * 变的是长边：内容长从 95.9 缩到 75.9，条码能保住推荐密度（2 点）的位数从 30 位降到 23 位。
+ */
+export const LABEL_SIZE_DEFAULT: LabelSize = { widthMm: 80, heightMm: 30 };
 
 /**
  * 可填范围。取的是市面热敏标签纸的常见跨度：

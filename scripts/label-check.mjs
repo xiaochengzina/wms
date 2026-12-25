@@ -1,5 +1,5 @@
 /**
- * 标签打印效果检查（100×30mm 版式）。
+ * 标签打印效果检查（出厂纸 `LABEL_SIZE_DEFAULT`，2026-12-25 起是 80×30mm）。
  *
  * 守住的几件事：
  *   - 一张标签只占一页（多页 = 同一张纸重复打印）
@@ -17,6 +17,12 @@ import { checkTarget } from './lib/instance.mjs';
 import { cleanupDbUrl } from './lib/db-url.mjs';
 import { PRINT_STUB, loginToInbound, inboundRow } from './lib/label-flow.mjs';
 import fs from 'node:fs';
+import { LABEL_SIZE_DEFAULT } from '../src/shared/label-size.ts';
+
+/** 页面盒子比纸小 0.1mm（防 Chrome 分页），所以量到的是这个数 */
+const PAGE_W = +(LABEL_SIZE_DEFAULT.widthMm - 0.1).toFixed(1);
+const PAGE_H = +(LABEL_SIZE_DEFAULT.heightMm - 0.1).toFixed(1);
+const MM_PX = (mm) => Math.round((mm * 96) / 25.4);
 import path from 'node:path';
 
 // 标签版式是渲染出来的结果，必须跑在当前前端代码上：自建临时实例 + 按需重建 dist/web
@@ -72,7 +78,10 @@ const check = (ok, msg) => {
 console.log('\n① 默认纸面（价格 / 入库人 关着，备注 0.2.1 起默认开）');
 const a = await inboundRow(page, row(MODEL_A, SHORT_SN));
 console.log(`  标签 ${a?.page.w}×${a?.page.h}mm，行：${a?.lines.map((l) => l.key).join('、')}`);
-check(a?.page.w === 99.9 && a?.page.h === 29.9, `纸张应为 100×30mm（量得 ${a?.page.w}×${a?.page.h}）`);
+check(
+  a?.page.w === PAGE_W && a?.page.h === PAGE_H,
+  `纸张应为 ${LABEL_SIZE_DEFAULT.widthMm}×${LABEL_SIZE_DEFAULT.heightMm}mm（量得 ${a?.page.w}×${a?.page.h}）`,
+);
 check(
   ['model', 'cpu', 'gpu', 'memory', 'sn', 'date'].every((k) => a?.lines.some((l) => l.key === k)),
   '型号 / CPU / 显卡 / 配置 / SN / 入库时间 六行都要在',
@@ -115,7 +124,7 @@ check(
   '勾上之后价格 / 入库人 / 备注 三行进版式',
 );
 check(b?.lines.some((l) => l.key === 'price' && l.text.includes('¥3,800')), '价格行用界面的金额口径（¥3,800）');
-check(!b?.lines.some((l) => l.cut), '九行仍然放得下（100×30 纸）');
+check(!b?.lines.some((l) => l.cut), `九行仍然放得下（${LABEL_SIZE_DEFAULT.widthMm}×${LABEL_SIZE_DEFAULT.heightMm} 纸）`);
 
 // ---------------------------------------------------------------- ③ 长 SN：20 位仍画得出、21 位才退化
 console.log('\n③ 点宽按当时量到的预算现算（判据见 checkDensity），只有超过 maxLen 的 31 位才退化成提示行');
@@ -236,7 +245,7 @@ await page.evaluate((html) => {
   if (root) root.innerHTML = html;
 }, b.html);
 await page.emulateMedia({ media: 'print' });
-await page.setViewportSize({ width: 378, height: 113 }); // 100×30mm @96dpi
+await page.setViewportSize({ width: MM_PX(LABEL_SIZE_DEFAULT.widthMm), height: MM_PX(LABEL_SIZE_DEFAULT.heightMm) }); // 出厂纸 @96dpi
 await page.waitForTimeout(300);
 await page.screenshot({ path: path.join(OUT, '13-label-printed.png') });
 const pdf = await page.pdf({ preferCSSPageSize: true, printBackground: true });
@@ -246,8 +255,11 @@ const media = /\/MediaBox\s*\[\s*0\s+0\s+([\d.]+)\s+([\d.]+)/.exec(pdf.toString(
 const ptToMm = (v) => +((Number(v) * 25.4) / 72).toFixed(1);
 console.log(`\n④ 打印页数: ${pages}，PDF 纸张 ${media ? `${ptToMm(media[1])}×${ptToMm(media[2])}mm` : '(读不到)'}`);
 check(pages === 1, `单张标签必须只占一页（实得 ${pages} 页）`);
-check(media && Math.abs(ptToMm(media[1]) - 100) < 0.6 && Math.abs(ptToMm(media[2]) - 30) < 0.6,
-  `PDF 纸张应为 100×30mm（实得 ${media ? `${ptToMm(media[1])}×${ptToMm(media[2])}` : '读不到'}）`);
+check(
+  media && Math.abs(ptToMm(media[1]) - LABEL_SIZE_DEFAULT.widthMm) < 0.6
+    && Math.abs(ptToMm(media[2]) - LABEL_SIZE_DEFAULT.heightMm) < 0.6,
+  `PDF 纸张应为 ${LABEL_SIZE_DEFAULT.widthMm}×${LABEL_SIZE_DEFAULT.heightMm}mm（实得 ${media ? `${ptToMm(media[1])}×${ptToMm(media[2])}` : '读不到'}）`,
+);
 await page.evaluate(() => {
   const root = document.getElementById('print-root');
   if (root) root.innerHTML = '';
@@ -269,10 +281,10 @@ const setSize = async (w, h) => page.evaluate(async (v) => {
 }, { w, h });
 
 // 长边 ≤ 短边：版式里"一维码沿长边排"这个前提不成立，服务端必须拒
-const bad = await setSize(50, 60);
+const bad = await setSize(50, 60); // 长边小于短边：与默认值无关的一条规则
 check(bad.status === 400 && /长边/.test(bad.body), `长边小于短边应被拒（实际 ${bad.status}：${bad.body.slice(0, 70)}）`);
 // 越界（短边 8mm 装不下"条带 + 二维码"并排）
-const tiny = await setSize(100, 8);
+const tiny = await setSize(LABEL_SIZE_DEFAULT.widthMm, 8);
 check(tiny.status === 400, `短边低于 15mm 应被拒（实际 ${tiny.status}）`);
 
 const okSet = await setSize(80, 40);
@@ -295,7 +307,7 @@ check(['model', 'cpu', 'gpu', 'memory', 'sn', 'date'].every((k) => small?.lines.
   '换纸后六行基本内容都还在');
 
 // 复原：后面的清理与别的自检都按默认纸跑
-await setSize(100, 30);
+await setSize(LABEL_SIZE_DEFAULT.widthMm, LABEL_SIZE_DEFAULT.heightMm);
 
 /**
  * ⑥ 第二张模板：设置里关掉「纸面印条形码」→ 不画一维码，二维码独享整条短边。

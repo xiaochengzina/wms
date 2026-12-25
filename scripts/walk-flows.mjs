@@ -12,6 +12,7 @@
 import fs from 'node:fs';
 import { readNav } from './lib/nav.mjs';
 import { RESPEC_LEG_BIZ_TYPES, SERIAL_EDIT_LABELS } from '../src/shared/serial-edit.ts';
+import { LABEL_SIZE_DEFAULT } from '../src/shared/label-size.ts';
 import { specLine } from '../src/shared/spec.ts';
 import { pagesForRole } from './lib/walk.mjs';
 
@@ -408,7 +409,8 @@ export const FLOWS = [
       // 0.2.1 起这里**没有**「标签版式」可选：旧版（横放）档已删除，只留一档。
       //
       // 纸的尺寸（0.2.2 起可以在这里改）：填一个新值 → 点「应用」→ 读接口确认写进去了 →
-      // 再点「恢复 100×30」回到出厂值。这四格（两个输入框 + 应用 + 恢复）都是这一轮新增的，
+      // 再点「恢复 W×H」（文案由 `LABEL_SIZE_DEFAULT` 拼出来）回到出厂值。这四格（两个输入框 +
+      // 应用 + 恢复）都是那一轮新增的，
       // 不点就会变成"界面看得见却没人操作过"的欠账，而它们恰恰是换纸这件事的唯一入口。
       // 走 `fillAria` 而不是 `getByRole('spinbutton')` 裸填：后者填得上但台账不知道，
       // 这两格就会被棘轮算成"没人操作过"（本轮实测红在这里）
@@ -434,7 +436,7 @@ export const FLOWS = [
         return h === 40;
       });
       if (!appliedH) t.fail(`填了短边 40 按回车之后接口里还是 ${(await readSize()).join('×')}`);
-      await t.tap('/settings', '恢复 100×30');
+      await t.tap('/settings', `恢复 ${LABEL_SIZE_DEFAULT.widthMm}×${LABEL_SIZE_DEFAULT.heightMm}`);
       const restored = await until(async () => {
         const [w, h] = await readSize();
         return w === w0 && h === h0;

@@ -74,7 +74,7 @@ export function PrintLabel({ items }: { items: LabelData[] | null }) {
 }
 
 /**
- * 序列号标签：100×30mm 热敏纸，版式见 `web/src/label.ts`（换纸改那里）。
+ * 序列号标签：热敏纸（出厂 80×30mm，尺寸在设置页可改），版式见 `web/src/label.ts`。
  *
  * 屏上是预览：按真实毫米建好、量好字号，再用 transform 缩到放得下。
  * 缩放必须用 transform 而不是 zoom —— fit 要量 clientWidth / offsetTop，

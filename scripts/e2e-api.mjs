@@ -10,6 +10,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cleanupDbUrl } from './lib/db-url.mjs';
 import { encryptLabelPayload, labelPayloadText } from '../src/shared/label-payload.ts';
+import { LABEL_SIZE_DEFAULT } from '../src/shared/label-size.ts';
 
 /**
  * 今天（**本地**日历天）的 YYYY-MM-DD。
@@ -3965,8 +3966,9 @@ async function main() {
     check('未知键报 400（不静默收下）', badKey.status === 400, `${badKey.status} ${JSON.stringify(badKey.data).slice(0, 70)}`);
     // ---------- 标签纸尺寸（换纸只改这两个数，版式自适应） ----------
     const sizeDefault = await call('/system/ui-settings');
-    check('默认纸是 100×30mm 且随整份设置一起返回',
-      sizeDefault.data?.labelWidthMm === 100 && sizeDefault.data?.labelHeightMm === 30,
+    check(`默认纸是 ${LABEL_SIZE_DEFAULT.widthMm}×${LABEL_SIZE_DEFAULT.heightMm}mm 且随整份设置一起返回`,
+      sizeDefault.data?.labelWidthMm === LABEL_SIZE_DEFAULT.widthMm
+      && sizeDefault.data?.labelHeightMm === LABEL_SIZE_DEFAULT.heightMm,
       JSON.stringify([sizeDefault.data?.labelWidthMm, sizeDefault.data?.labelHeightMm]));
     const sizeSet = await call('/system/ui-settings', 'POST', { labelWidthMm: 90, labelHeightMm: 50 });
     const sizeRead = await call('/system/ui-settings');

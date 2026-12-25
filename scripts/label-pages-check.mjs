@@ -120,7 +120,7 @@ await page.waitForTimeout(600);
 const labelHtml = await page.evaluate(() => (document.querySelector('#print-root')?.textContent ?? '').trim());
 const pagesInDom = await page.evaluate(() => document.querySelectorAll('#print-root .page').length);
 
-// 按打印媒体生成 PDF（preferCSSPageSize 让 @page 的 100×30mm 生效）
+// 按打印媒体生成 PDF（preferCSSPageSize 让 @page 的出厂纸尺寸生效）
 await page.emulateMedia({ media: 'print' });
 const pdf = await page.pdf({ preferCSSPageSize: true, printBackground: true });
 

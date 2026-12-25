@@ -1,11 +1,11 @@
 /**
- * 标签版式自检 + 高清截图（100×30mm 版式）。
+ * 标签版式自检 + 高清截图（出厂纸 `LABEL_SIZE_DEFAULT`，2026-12-25 起 80×30mm）。
  *
  * 先在设置页把纸面三项勾上，再走一次入库（粘贴一行 → 选库位 → 确认），
  * 然后把标签预览元素放大截图，并逐项核对：
  *   - 该有的 9 行都在（型号/CPU/显卡/配置/SN/价格/入库时间/入库人/备注）
  *   - 不该有的（库位）没有
- *   - 尺寸确实是 100×30mm
+ *   - 尺寸确实是出厂纸尺寸（减去那 0.1mm 的打印盒子收缩）
  *   - 短边方向「一维码条带 + 二维码」相加不超过内容宽，长边方向总长不超出画布（超了会被裁）
  *
  * 运行：node scripts/label-shot.mjs
@@ -15,6 +15,11 @@ import { checkTarget } from './lib/instance.mjs';
 import { PRINT_STUB, loginToInbound } from './lib/label-flow.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
+import { LABEL_SIZE_DEFAULT } from '../src/shared/label-size.ts';
+
+/** 打印盒子比纸小 0.1mm（防 Chrome 分页），量到的就是它 */
+const PAGE_W = +(LABEL_SIZE_DEFAULT.widthMm - 0.1).toFixed(1);
+const PAGE_H = +(LABEL_SIZE_DEFAULT.heightMm - 0.1).toFixed(1);
 
 const OUT = path.resolve('.artifacts');
 fs.mkdirSync(OUT, { recursive: true });
@@ -209,14 +214,14 @@ console.log(`  ${notHaveLocation ? '✓' : '✗'} 不含库位（要求去掉）
 if (!notHaveLocation) problems.push('仍然印了库位');
 
 console.log('');
-console.log(`  尺寸 ${info.widthMm}×${info.heightMm} mm（应为 100.0×30.0）`);
+console.log(`  尺寸 ${info.widthMm}×${info.heightMm} mm（应为 ${PAGE_W}×${PAGE_H}）`);
 console.log(
   `  一维码 ${info.barcode?.w}×${info.barcode?.h}mm（宽=条带、高=长度沿长边）、二维码 ${info.qr?.w}×${info.qr?.h}mm · ` +
     `短边四段 内容${info.cwMm} = 黑条${info.barcode?.w} + 间距${info.gapMm} + 槽${info.slotMm}（二维码占 ${info.qr?.w}）· ` +
     `长边用 ${info.longUsedMm}/${info.longAvailMm}mm · 尾差 ${info.endOffsetMm}mm（起笔差 ${info.startOffsetMm}mm）· 压码行 ${info.textOnBar?.length ?? 0} · 条在码上方 ${String(info.barAboveQr)}`,
 );
-if (Math.abs(info.widthMm - 100) > 0.6) problems.push(`宽度 ${info.widthMm}mm 不对`);
-if (Math.abs(info.heightMm - 30) > 0.6) problems.push(`高度 ${info.heightMm}mm 不对`);
+if (Math.abs(info.widthMm - PAGE_W) > 0.6) problems.push(`宽度 ${info.widthMm}mm 不对（应为 ${PAGE_W}）`);
+if (Math.abs(info.heightMm - PAGE_H) > 0.6) problems.push(`高度 ${info.heightMm}mm 不对（应为 ${PAGE_H}）`);
 if (!info.barcode) problems.push('10 位 SN 却没画出一维码（默认档的 maxLen 被改回去了？）');
 if (!info.qr) problems.push('二维码没画出来');
 if (info.shortEdgeMm != null && info.shortEdgeMm > info.contentWmm + 0.2) {

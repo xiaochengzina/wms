@@ -66,7 +66,7 @@ export function textPx(text: string, family: string, weight: string, sizePt: num
 }
 
 /**
- * 内容自然高度与可用长度（= 画布高 − 上下内边距 = 纸长边减边距，100×30 纸上约 96mm）。
+ * 内容自然高度与可用长度（= 画布高 − 上下内边距 = 纸长边减边距；80×30 纸上约 75.9mm）。
  * 不能用 scrollHeight：内容比盒子短时 scrollHeight 恒等于 clientHeight，
  * 量不出「还剩多少空白」，撑满就永远不会触发。这里用首尾子元素的偏移来算。
  */
